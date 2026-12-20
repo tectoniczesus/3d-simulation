@@ -58,7 +58,10 @@ export const CONFIG = {
     stallDragMult: 2.5,
     turbulence: 1.2, // gusts at high speed (m/s^2 at ~100 m/s)
     drag: 0.0088,
-    brakeDragMult: 5, // S in flight = air brake
+    brakeDragMult: 2.2, // S in flight = flare: body swings upright and catches the air...
+    brakeLeanMax: 1.15, // ...leaning back up to ~66 degrees at high speed, feet first...
+    brakeLeanMin: 0.75, // ...easing to ~43 degrees as you slow (matches hover's lean, so the handoff is seamless)
+    brakeBlendTime: 0.5, // seconds to swing from head-first flight into the flare
     alignCoef: 0.12, // lift: how fast (rad/s per m/s) your velocity swings toward where the body points
     alignMax: 6,
     inducedDrag: 1.5, // speed lost when flying at an angle to your motion (turning costs energy)
@@ -109,6 +112,13 @@ export const CONFIG = {
     sensitivity: 0.0022,
   },
 
+  graphics: {
+    cascadedShadows: true, // sun shadows across the whole visible city (turn off if it runs slow)
+    shadowCascades: 3,
+    shadowMapSize: 2048,
+    shadowDistance: 1000, // how far out buildings still cast shadows
+    lensFlare: true,
+  },
   city: {
     seed: 1337,
     blocksPerSide: 22,

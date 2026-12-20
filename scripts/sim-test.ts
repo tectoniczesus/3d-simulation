@@ -399,5 +399,46 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('hard turn at speed stalls', stalled && p.speed < before * 0.8, `speed ${before.toFixed(0)} -> ${p.speed.toFixed(0)} m/s, stalled=${stalled}`);
 }
 
+// flare braking from boost speed: keeps altitude, smooth body handoff to hover, ends upright
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 400, 600));
+  input.hold('Space');
+  run(p, input, 0.1, 0);
+  input.let('Space');
+  input.hold('ShiftLeft');
+  run(p, input, 5, 0);
+  input.let('ShiftLeft');
+  const v0 = p.speed;
+  const y0 = p.pos.y;
+  input.hold('KeyS');
+  const q = new THREE.Quaternion();
+  const prev = new THREE.Quaternion();
+  p.bodyRotation(prev);
+  let maxJump = 0;
+  let t = 0;
+  let stopTime = -1;
+  let minY = y0;
+  run(p, input, 5, 0, 0, () => {
+    t += 1 / CONFIG.physicsHz;
+    p.bodyRotation(q);
+    if (stopTime < 0 && p.state === 'hover') {
+      stopTime = t;
+      maxJump = q.angleTo(prev); // the flight -> hover handoff must not pop
+    }
+    prev.copy(q);
+    minY = Math.min(minY, p.pos.y);
+  });
+  input.let('KeyS');
+  run(p, input, 2, 0);
+  p.bodyRotation(q);
+  const tilt = new THREE.Vector3(0, 1, 0).applyQuaternion(q).angleTo(new THREE.Vector3(0, 1, 0));
+  check(
+    'flare brake from boost',
+    stopTime > 0 && stopTime < 3.5 && y0 - minY < 15 && maxJump < 0.03 && tilt < 0.08,
+    `${v0.toFixed(0)} m/s -> hover in ${stopTime.toFixed(2)} s, dropped ${(y0 - minY).toFixed(1)} m, body jump at handoff ${(maxJump * 57.3).toFixed(1)}°, tilt after ${(tilt * 57.3).toFixed(1)}°`,
+  );
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -179,3 +179,13 @@ canvas {
 .charge.full div {
   background: #fff;
 }
+
+/* wash of light when looking into the sun */
+.sun-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  background: radial-gradient(circle at var(--x, 50%) var(--y, 50%), rgba(255, 246, 225, 0.95), rgba(255, 220, 170, 0.35) 22%, rgba(255, 200, 150, 0) 60%);
+}

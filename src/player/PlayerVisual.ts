@@ -289,8 +289,9 @@ export class PlayerVisual {
       // turbulent flicker, different for every nozzle
       const ph = n.anchor.id * 1.7;
       const flicker = 0.85 + Math.sin(this.time * 47 + ph) * 0.07 + Math.sin(this.time * 31 + ph * 2) * 0.05 + Math.random() * 0.12;
-      const len = (0.25 + a * 0.55) * flicker * (player.boosting ? 1.6 : 1);
-      const width = 0.8 + a * 0.25 + this.ignitionKick * 0.6;
+      // compact, hot jets: length grows gently with thrust and is capped
+      const len = Math.min(0.9, (0.18 + a * 0.16) * flicker * (player.boosting ? 1.25 : 1));
+      const width = 0.75 + a * 0.12 + this.ignitionKick * 0.5;
       n.flame.scale.set(width, len, width);
     }
     for (const d of this.diamonds) {
@@ -331,7 +332,7 @@ export class PlayerVisual {
         const bob = Math.sin(this.time * 2.2) * 0.05;
         set(this.armL, 0.15 + fwd * 1.1 + bob, -0.38 - side * 0.9);
         set(this.armR, 0.15 + fwd * 1.1 - bob, 0.38 - side * 0.9);
-        if (player.stateTime < 0.35) {
+        if (player.tookOff && player.stateTime < 0.35) {
           // takeoff: knees bent from the push
           set(this.legL, -0.7);
           set(this.legR, -0.5);
@@ -342,21 +343,19 @@ export class PlayerVisual {
         break;
       }
       case 'flight': {
-        if (player.braking) {
-          // air brake: swing the palms forward and fire them against the direction of travel
-          set(this.armL, -2.5, -0.35);
-          set(this.armR, -2.5, 0.35);
-          set(this.legL, -1.1, -0.1);
-          set(this.legR, -0.9, 0.1);
-          break;
-        }
-        // arms back along the body (palms push backwards), tighter when boosting
+        // head-first pose: arms back along the body (palms push backwards), tighter when boosting
         const spread = player.boosting ? 0.08 : 0.28;
         const wob = Math.sin(this.time * 9) * 0.03 + (player.stalling ? Math.sin(this.time * 31) * 0.15 : 0);
-        set(this.armL, 0.12 + wob, -spread);
-        set(this.armR, 0.12 - wob, spread);
-        set(this.legL, 0.05 + wob, -0.04);
-        set(this.legR, 0.12 - wob, 0.04);
+        // flare pose: palms aimed along your motion (in the body's frame that's
+        // lean - 90 degrees), legs straight out front so the boots fire forward too
+        const b = player.brakeBlend * player.brakeBlend * (3 - 2 * player.brakeBlend);
+        const armBrake = player.brakeLean - Math.PI / 2 - 0.1;
+        const shake = Math.sin(this.time * 23) * 0.04 * b; // buffeting against the air
+        const L = THREE.MathUtils.lerp;
+        set(this.armL, L(0.12 + wob, armBrake + shake, b), L(-spread, -0.45, b));
+        set(this.armR, L(0.12 - wob, armBrake - shake, b), L(spread, 0.45, b));
+        set(this.legL, L(0.05 + wob, -0.3 + shake, b), L(-0.04, -0.12, b));
+        set(this.legR, L(0.12 - wob, -0.18 - shake, b), L(0.04, 0.12, b));
         break;
       }
       case 'landing':

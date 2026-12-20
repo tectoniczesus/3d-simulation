@@ -8,6 +8,7 @@ import { FollowCamera } from './camera/FollowCamera';
 import { Hud } from './ui/Hud';
 import { GameAudio } from './audio/GameAudio';
 import { makeRayHit } from './world/Collision';
+import { Sun } from './fx/Sun';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 
 const app = document.getElementById('app')!;
@@ -29,20 +30,6 @@ scene.fog = new THREE.Fog(SKY, 200, 1300);
 const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.1, 3500);
 
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4238, 1.1));
-const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
-const SUN_DIR = new THREE.Vector3(-0.45, 1, 0.3).normalize();
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-const sc = sun.shadow.camera;
-sc.left = -90;
-sc.right = 90;
-sc.top = 90;
-sc.bottom = -90;
-sc.near = 1;
-sc.far = 600;
-sun.shadow.bias = -0.0005;
-sun.shadow.normalBias = 0.05;
-scene.add(sun, sun.target);
 
 // --- world
 const layout = generateCity();
@@ -75,6 +62,10 @@ const shockwaves = new Shockwave(scene);
 const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
+
+// --- sun: cascaded shadows over the whole city, lens flare, glare
+const sun = new Sun(scene, camera, world, app);
+sun.setupMaterials(scene); // after everything that should receive shadows exists
 
 const _p = new THREE.Vector3();
 const _d = new THREE.Vector3();
@@ -181,9 +172,11 @@ function frame(now: number) {
     n.anchor.getWorldPosition(_p);
     n.anchor.getWorldQuaternion(_q);
     _d.set(0, -1, 0).applyQuaternion(_q);
-    const count = Math.floor(flame * 1.5 + Math.random() * 1.5);
-    _v.copy(_d).multiplyScalar(14 + flame * 10).addScaledVector(player.vel, 0.6);
-    exhaust.emit(_p, _v, count, 2, 0.18, 0.4 + flame * 0.06, player.vel);
+    // exhaust mostly rides along with you and dies quickly, so jets stay short at any speed
+    const count = Math.floor(flame * 1.2 + Math.random() * 1.5);
+    _v.copy(_d).multiplyScalar(7 + flame * 3).addScaledVector(player.vel, 0.92);
+    const life = 0.22 / (1 + speed / 35);
+    exhaust.emit(_p, _v, count, 1.2, life * 0.6, life, player.vel);
   }
 
   // thruster wash: dust blown off the ground below you
@@ -234,9 +227,7 @@ function frame(now: number) {
     charge: player.charge,
   });
 
-  // keep the shadow area centered on the player
-  sun.target.position.copy(renderPos);
-  sun.position.copy(renderPos).addScaledVector(SUN_DIR, 300);
+  sun.update(dt, renderPos);
 
   hud.update(dt, player);
   renderer.render(scene, camera);

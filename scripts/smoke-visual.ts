@@ -6,6 +6,7 @@ import { buildCityCollision, buildCityMeshes, generateCity } from '../src/world/
 import { Player } from '../src/player/Player';
 import { PlayerVisual } from '../src/player/PlayerVisual';
 import { FollowCamera } from '../src/camera/FollowCamera';
+import { Sun } from '../src/fx/Sun';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from '../src/fx/Effects';
 
 const layout = generateCity();
@@ -23,7 +24,14 @@ const shock = new Shockwave(scene);
 const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
-const cam = new FollowCamera(new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 2000), world);
+const cam = new FollowCamera(new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world);
+const sun = new Sun(scene, cam.camera, world, null);
+sun.setupMaterials(scene);
+let csmMaterials = 0;
+scene.traverse((o) => {
+  const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+  if (m && !Array.isArray(m) && m.defines && 'USE_CSM' in m.defines) csmMaterials++;
+});
 let booms = 0;
 let shots = 0;
 let debrisHits = 0;
@@ -96,6 +104,8 @@ for (let i = 0; i < 21 / dt; i++) {
   });
   vapor.update(dt, player.pos, player.vel, 0.5);
   for (const fx of [exhaust, sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
+  cam.camera.updateMatrixWorld();
+  sun.update(dt, player.pos);
   seen.add(player.state);
   for (const v of [cam.camera.position, visual.root.position, player.pos]) {
     if (!Number.isFinite(v.x + v.y + v.z) || !Number.isFinite(cam.camera.fov)) throw new Error(`NaN at t=${t.toFixed(2)} in state ${player.state}`);
@@ -106,4 +116,6 @@ for (let i = 0; i < 21 / dt; i++) {
 player.onRepulsor!({ origin: new THREE.Vector3(0, 3, 0), end: new THREE.Vector3(0, 0, 0), normal: new THREE.Vector3(0, 1, 0), power: 1, hand: 1 });
 for (let i = 0; i < 4 / dt; i++) for (const fx of [sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
 console.log('states visited:', [...seen].join(', '), `| sonic booms: ${booms} | repulsor shots: ${shots} (${debrisHits} hit something)`);
+console.log(`cascaded shadows on ${csmMaterials} meshes`);
+if (csmMaterials < 3) throw new Error('cascaded shadows were not set up on the city materials');
 console.log('OK, no runtime errors, no NaN');

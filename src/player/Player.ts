@@ -51,6 +51,17 @@ const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _hit = makeRayHit();
 const _axis = new THREE.Vector3();
+const _qFlight = new THREE.Quaternion();
+const _bm = new THREE.Matrix4();
+const _bx = new THREE.Vector3();
+
+/** Quaternion for a body whose head points along up and chest along fwd (fwd is made perpendicular). */
+function basisQuat(up: THREE.Vector3, fwd: THREE.Vector3, out: THREE.Quaternion) {
+  const f = fwd.clone().addScaledVector(up, -fwd.dot(up)).normalize();
+  _bx.crossVectors(up, f).normalize();
+  _bm.makeBasis(_bx, up, f);
+  return out.setFromRotationMatrix(_bm);
+}
 const _rq = new THREE.Quaternion();
 
 /** Rotates unit vector v toward unit vector target by at most maxAngle radians (a true rotation, not a blend). */
@@ -88,6 +99,12 @@ export class Player {
   boosting = false;
   /** air-braking in flight (S) */
   braking = false;
+  /** 0 = head-first flight, 1 = fully flared upright (feet first) for braking */
+  brakeBlend = 0;
+  /** how far the body leans back from vertical while flaring (radians) */
+  brakeLean = 0;
+  /** hover started by jumping off the ground (the visual plays a push-off crouch) */
+  tookOff = false;
   /** acceleration the hover thrusters are producing (for leaning the body) */
   readonly hoverAccel = new THREE.Vector3();
 
@@ -159,6 +176,11 @@ export class Player {
       this.onIgnite();
     }
     this.stalling = false;
+    this.tookOff = false;
+    if (s !== 'flight') {
+      this.brakeBlend = 0;
+      this.braking = false;
+    }
   }
 
   step(dt: number, input: Controls, view: View) {
@@ -256,9 +278,10 @@ export class Player {
         const g = CONFIG.gravity;
         _up.set(this.hoverAccel.x / g, 1, this.hoverAccel.z / g);
         const lean = Math.hypot(_up.x, _up.z);
-        if (lean > 0.5) {
-          _up.x *= 0.5 / lean;
-          _up.z *= 0.5 / lean;
+        const maxLean = Math.tan(CONFIG.flight.brakeLeanMin);
+        if (lean > maxLean) {
+          _up.x *= maxLean / lean;
+          _up.z *= maxLean / lean;
         }
         _up.normalize();
         break;
@@ -271,6 +294,19 @@ export class Player {
         _fwd.normalize().negate(); // chest faces away from the sky
         _tmp.crossVectors(_up, _fwd);
         _fwd.multiplyScalar(Math.cos(this.bank)).addScaledVector(_tmp, Math.sin(this.bank));
+        if (this.brakeBlend > 0.001) {
+          // flare: swing upright, chest toward the direction of travel, leaning back
+          // so boots and palms fire forward against your motion
+          const b = this.brakeBlend * this.brakeBlend * (3 - 2 * this.brakeBlend); // smoothstep
+          basisQuat(_up, _fwd, _qFlight);
+          _tmp.set(v.x, 0, v.z);
+          if (_tmp.lengthSq() < 0.01) _tmp.copy(this.facing);
+          _tmp.normalize();
+          _up.copy(UP).multiplyScalar(Math.cos(this.brakeLean)).addScaledVector(_tmp, -Math.sin(this.brakeLean));
+          _fwd.copy(_tmp).multiplyScalar(Math.cos(this.brakeLean)).addScaledVector(UP, Math.sin(this.brakeLean));
+          basisQuat(_up, _fwd, out);
+          return out.slerp(_qFlight.clone(), 1 - b).normalize();
+        }
         break;
       }
       case 'freefall':
@@ -308,6 +344,7 @@ export class Player {
     this.vel.y = CONFIG.flight.takeoffSpeed;
     this.pos.y += 0.05;
     this.setState('hover');
+    this.tookOff = true;
   }
 
   private stepHover(dt: number, input: Controls, view: View, wish: THREE.Vector3) {
@@ -375,14 +412,25 @@ export class Player {
     // thrust along the body
     const braking = input.isDown('KeyS');
     this.braking = braking;
+    // the flare takes a moment to swing into (and out of)
+    this.brakeBlend = THREE.MathUtils.clamp(this.brakeBlend + (braking ? dt : -dt * 1.5) / F.brakeBlendTime, 0, 1);
+    const bb = this.brakeBlend;
+    this.brakeLean = THREE.MathUtils.lerp(F.brakeLeanMin, F.brakeLeanMax, THREE.MathUtils.clamp((sp - F.brakeExitSpeed) / 80, 0, 1));
     this.boosting = !braking && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
     const target = braking ? 0 : this.boosting ? F.boostThrust : input.isDown('KeyW') ? F.highThrust : F.cruiseThrust;
     // thrust spools toward the target instead of jumping (boost takes longer to wind up)
     const spoolTime = target > this.flightThrust && this.boosting ? F.boostSpoolTime : F.spoolTime;
     this.flightThrust += (target - this.flightThrust) * Math.min(1, dt / spoolTime);
     const thrust = this.flightThrust;
-    this.thrust = braking ? 0.6 : Math.min(3, thrust / F.cruiseThrust);
-    _acc.copy(this.flightDir).multiplyScalar(thrust);
+    // reverse thrust while flared: the suit holds you up (g) and the lean turns the
+    // rest into braking, g*tan(lean) - exactly what a body leaning that far can push
+    const reverse = g / Math.cos(this.brakeLean);
+    this.thrust = THREE.MathUtils.lerp(Math.min(3, thrust / F.cruiseThrust), reverse / g, bb);
+    _acc.copy(this.flightDir).multiplyScalar(thrust * (1 - bb));
+    if (bb > 0 && sp > 0.5) {
+      _tmp.copy(this.vel).divideScalar(sp);
+      _acc.addScaledVector(_tmp, -g * Math.tan(this.brakeLean) * bb);
+    }
 
     // strafe and vertical nudges
     _right.crossVectors(this.flightDir, UP);
@@ -394,11 +442,12 @@ export class Player {
     // across your path the suit's lift and thrusters cancel most of it
     const gAlong = -g * this.flightDir.y;
     _tmp2.set(0, -g, 0).addScaledVector(this.flightDir, -gAlong); // gravity across the path
-    _acc.addScaledVector(_tmp2, 1 - F.gravityComp);
-    _acc.addScaledVector(this.flightDir, gAlong * F.gravityAlong);
+    // (while flared the thrusters carry your weight instead)
+    _acc.addScaledVector(_tmp2, (1 - F.gravityComp) * (1 - bb));
+    _acc.addScaledVector(this.flightDir, gAlong * F.gravityAlong * (1 - bb));
 
-    // drag (air brake when holding S, extra when stalled)
-    const k = F.drag * (braking ? F.brakeDragMult : 1) * (this.stalling ? F.stallDragMult : 1);
+    // drag: the upright body catches far more air than head-first; extra when stalled
+    const k = F.drag * (1 + (F.brakeDragMult - 1) * bb) * (this.stalling ? F.stallDragMult : 1);
     _acc.addScaledVector(this.vel, -k * sp);
 
     // turbulence: smooth random gusts that grow with speed
@@ -410,7 +459,7 @@ export class Player {
     _acc.z += (Math.sin(gt * 1.9 + 4.0) + Math.sin(gt * 3.7 + 2.6) * 0.5) * gust;
 
     this.vel.addScaledVector(_acc, dt);
-    this.applyLift(dt);
+    this.applyLift(dt, 1 - bb);
     if (this.movePowered(dt)) return;
 
     const nsp = this.vel.length();
@@ -420,7 +469,11 @@ export class Player {
     }
     if ((braking && nsp < F.brakeExitSpeed) || nsp < F.stallSpeed) {
       this.bank = 0;
+      // hand over to hover already pushing against your motion, so the lean carries on smoothly
+      _acc.set(-this.vel.x, 0, -this.vel.z).multiplyScalar(F.hoverGain);
+      if (_acc.length() > F.hoverMaxAccel) _acc.setLength(F.hoverMaxAccel);
       this.setState('hover');
+      this.hoverAccel.copy(_acc);
     }
   }
 
@@ -429,7 +482,7 @@ export class Player {
    * speed. Rotating doesn't add energy; flying at an angle to your motion costs
    * speed (induced drag, ~ sin^2 of the angle). Past the stall angle lift collapses.
    */
-  private applyLift(dt: number) {
+  private applyLift(dt: number, amount = 1) {
     const F = CONFIG.flight;
     const sp = this.vel.length();
     if (sp < 1) {
@@ -439,8 +492,9 @@ export class Player {
     _tmp.copy(this.vel).divideScalar(sp); // direction of travel
     const cosA = THREE.MathUtils.clamp(_tmp.dot(this.flightDir), -1, 1);
     const aoa = Math.acos(cosA); // angle of attack
-    this.stalling = sp > F.stallMinSpeed && aoa > (F.stallAngleDeg * Math.PI) / 180;
-    let rate = Math.min(F.alignMax, sp * F.alignCoef);
+    // (no stall while flaring on purpose: the body is meant to be broadside to the air)
+    this.stalling = amount > 0.7 && sp > F.stallMinSpeed && aoa > (F.stallAngleDeg * Math.PI) / 180;
+    let rate = Math.min(F.alignMax, sp * F.alignCoef) * amount;
     if (this.stalling) rate *= F.stallLiftMult;
     rotateToward(_tmp, this.flightDir, aoa * Math.min(1, rate * dt));
     const sin2 = 1 - cosA * cosA;
