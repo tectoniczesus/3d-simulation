@@ -2,28 +2,24 @@ import type { Player } from '../player/Player';
 
 const STATE_LABEL: Record<string, string> = {
   grounded: 'On foot',
+  landing: 'Landing',
   rolling: 'Rolling',
-  airborne: 'In the air',
-  freefall: 'Freefall',
+  airborne: 'Falling (thrusters off)',
+  freefall: 'Freefall (thrusters off)',
+  hover: 'Hovering',
+  flight: 'Flying',
   ragdoll: 'Ragdoll',
-  diving: 'Diving',
-  swinging: 'Swinging',
-  wallrun: 'On the wall',
-  zipping: 'Web zip',
 };
 
 const CONTROLS = `
-  <div><b>Mouse</b> look</div>
-  <div><b>W A S D</b> move · <b>Shift</b> sprint · <b>Space</b> jump</div>
-  <div><b>Hold Left Click</b> web swing (let go to fly)</div>
-  <div><b>Space</b> while swinging: launch</div>
-  <div><b>Right Click / E</b> web zip to where you aim</div>
-  <div><b>Hold Space</b> as a zip lands: point launch</div>
-  <div><b>C</b> in the air: dive · on a wall: let go</div>
-  <div><b>Run/jump into a wall</b> to climb · <b>Space</b> wall jump</div>
-  <div><b>Fall hard and you ragdoll</b> · tap <b>Space</b> just before landing to stick it</div>
-  <div><b>G</b> go limp (ragdoll) · <b>Space</b> get up / recover</div>
-  <div><b>R</b> respawn · <b>F1</b> debug · <b>Esc</b> pause</div>`;
+  <div><b>Mouse</b> look / aim where you fly</div>
+  <div><b>Space</b> take off · in hover: hold to climb · <b>C</b> descend</div>
+  <div><b>W A S D</b> move in hover · <b>hold W</b> to start flying</div>
+  <div><b>In flight:</b> steer with the mouse · <b>W</b> more thrust · <b>A/D</b> strafe</div>
+  <div><b>Shift</b> boost (break the sound barrier!) · <b>S</b> air brake back to hover</div>
+  <div><b>F</b> cut / relight thrusters · <b>Space</b> while falling: relight</div>
+  <div><b>Crash or land too hard</b> and you ragdoll · <b>G</b> go limp</div>
+  <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>F1</b> debug · <b>Esc</b> pause</div>`;
 
 /** Plain DOM overlay: start/pause screen, crosshair, speed/state readout, messages. */
 export class Hud {
@@ -46,8 +42,8 @@ export class Hud {
        <div class="debug"></div>
        <div class="overlay">
          <div class="panel">
-           <h1>Skyline Swing</h1>
-           <p class="sub">Prototype · Phase 1</p>
+           <h1>Skyline Flight</h1>
+           <p class="sub">Prototype · jet suit</p>
            <div class="controls">${CONTROLS}</div>
            <button class="play">Click to play</button>
          </div>
@@ -74,7 +70,8 @@ export class Hud {
     const kmh = Math.round(player.speed * 3.6);
     this.stats.innerHTML =
       `<div class="speed">${kmh}<span> km/h</span></div>` +
-      `<div>${STATE_LABEL[player.state]}</div>` +
+      (player.speed > 60 ? `<div class="mach">Mach ${(player.speed / 110).toFixed(2)}</div>` : '') +
+      `<div>${STATE_LABEL[player.state]}${player.boosting ? ' · BOOST' : ''}</div>` +
       `<div>Height ${Math.round(player.pos.y)} m</div>`;
 
     if (this.messageTimer > 0) {
@@ -98,7 +95,7 @@ export class Hud {
         `pos ${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}\n` +
         `vel ${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.z.toFixed(1)}\n` +
         `state ${player.state}` +
-        (player.state === 'swinging' ? `\nrope ${player.swing.length.toFixed(1)} m` : '');
+        `\nthrust ${player.thrust.toFixed(2)} · bank ${Math.round(player.bank * 57.3)}°`;
     }
   }
 }

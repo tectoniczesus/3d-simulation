@@ -134,3 +134,9 @@ canvas {
 .play:hover {
   background: #26a6a8;
 }
+
+.stats .mach {
+  font-size: 18px;
+  font-weight: 700;
+  color: #7ff0ff;
+}

@@ -1,146 +1,185 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import type { Player } from './Player';
+import { BODY_CENTER, type Player } from './Player';
 import { J } from './Ragdoll';
 
 const UP = new THREE.Vector3(0, 1, 0);
-const _up = new THREE.Vector3();
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const _v = new THREE.Vector3();
+const _center = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _rollQ = new THREE.Quaternion();
-const AXIS_X = new THREE.Vector3(1, 0, 0);
-const _center = new THREE.Vector3();
 
-/** Body center height above the feet. */
-const CENTER = 0.95;
+/** A spot that shoots thruster flame along its local -Y axis. */
+export interface Nozzle {
+  anchor: THREE.Object3D;
+  flame: THREE.Group;
+}
 
 /**
- * Placeholder hero: simple shapes with procedural poses per state.
- * (Phase 2 will swap this for a rigged, animated model.)
- * Local axes: +Y = head, +Z = facing direction.
+ * The armored hero, built from simple shapes, with procedural poses per state.
+ * Local axes: +Y = head, +Z = chest/facing, +X = right.
  */
 export class PlayerVisual {
   readonly root = new THREE.Group();
-  readonly rope: THREE.Line;
-  private ropeGeo: THREE.BufferGeometry;
+  readonly nozzles: Nozzle[] = [];
   private armL = new THREE.Group();
   private armR = new THREE.Group();
   private legL = new THREE.Group();
   private legR = new THREE.Group();
-  private handR = new THREE.Object3D();
-  private torso: THREE.Mesh;
+  private glowLight: THREE.PointLight;
   private runPhase = 0;
   private time = 0;
+  private flameAmount = 0;
 
-  // ragdoll body (separate meshes placed between the ragdoll's joints)
+  // ragdoll version of the body (separate meshes placed between the ragdoll joints)
   private ragdollGroup = new THREE.Group();
   private ragTorso = new THREE.Group();
   private ragHead = new THREE.Group();
-  private ragGloveL: THREE.Mesh;
-  private ragGloveR: THREE.Mesh;
-  private ragBones: { a: number; b: number; mesh: THREE.Mesh }[] = [];
+  private ragBones: { a: number; b: number; mesh: THREE.Object3D }[] = [];
   private wasRagdoll = false;
 
   constructor(scene: THREE.Scene) {
-    const suit = new THREE.MeshStandardMaterial({ color: 0x1f8a8c, roughness: 0.5 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x1b1e2b, roughness: 0.6 });
-    const accent = new THREE.MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.4, emissive: 0x401800 });
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xaaffff, emissiveIntensity: 0.6 });
+    const armor = new THREE.MeshStandardMaterial({ color: 0x4a5260, metalness: 0.85, roughness: 0.32 });
+    const plate = new THREE.MeshStandardMaterial({ color: 0x9aa6b8, metalness: 0.9, roughness: 0.25 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x1c2028, metalness: 0.6, roughness: 0.5 });
+    const glow = new THREE.MeshStandardMaterial({ color: 0x9ff4ff, emissive: 0x38e0ff, emissiveIntensity: 2.2 });
 
-    this.torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.45, 4, 10), suit);
-    this.torso.position.y = 0.2;
-    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.08, 12), accent);
-    belt.position.y = -0.05;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 16, 12), dark);
-    head.position.y = 0.72;
-    const eyeGeo = new THREE.BoxGeometry(0.09, 0.05, 0.04);
-    const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-    eyeL.position.set(-0.07, 0.74, 0.16);
-    eyeL.rotation.z = 0.25;
-    const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-    eyeR.position.set(0.07, 0.74, 0.16);
-    eyeR.rotation.z = -0.25;
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.06, 0.03), accent);
-    chest.position.set(0, 0.38, 0.24);
-
-    const limb = (len: number, r: number, mat: THREE.Material) => {
-      const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 8), mat);
-      m.position.y = -len / 2 - r / 2;
+    const box = (w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
       m.castShadow = true;
       return m;
     };
-    this.armL.position.set(-0.33, 0.45, 0);
-    this.armR.position.set(0.33, 0.45, 0);
-    this.armL.add(limb(0.5, 0.08, suit));
-    this.armR.add(limb(0.5, 0.08, suit));
-    const gloveGeo = new THREE.SphereGeometry(0.09, 8, 6);
-    const gloveL = new THREE.Mesh(gloveGeo, dark);
-    gloveL.position.y = -0.66;
-    const gloveR = new THREE.Mesh(gloveGeo, dark);
-    gloveR.position.y = -0.66;
-    this.armL.add(gloveL);
-    this.armR.add(gloveR);
-    this.handR.position.y = -0.7;
-    this.armR.add(this.handR);
 
-    this.legL.position.set(-0.13, -0.12, 0);
-    this.legR.position.set(0.13, -0.12, 0);
-    this.legL.add(limb(0.62, 0.1, dark));
-    this.legR.add(limb(0.62, 0.1, dark));
+    // --- torso and head
+    const torsoParts = () => {
+      const g = new THREE.Group();
+      g.add(box(0.5, 0.42, 0.3, armor, 0, 0.3, 0)); // chest
+      g.add(box(0.42, 0.26, 0.06, plate, 0, 0.33, 0.16)); // chest plate
+      const v1 = box(0.2, 0.035, 0.02, glow, -0.07, 0.3, 0.195);
+      v1.rotation.z = -0.55;
+      const v2 = box(0.2, 0.035, 0.02, glow, 0.07, 0.3, 0.195);
+      v2.rotation.z = 0.55;
+      g.add(v1, v2); // glowing V on the chest
+      g.add(box(0.36, 0.22, 0.24, dark, 0, 0.0, 0)); // abdomen
+      g.add(box(0.4, 0.1, 0.27, armor, 0, -0.1, 0)); // belt
+      g.add(box(0.2, 0.14, 0.2, armor, -0.35, 0.47, 0), box(0.2, 0.14, 0.2, armor, 0.35, 0.47, 0)); // shoulders
+      g.add(box(0.3, 0.22, 0.1, armor, 0, 0.32, -0.19)); // back pack
+      return g;
+    };
+    const headParts = () => {
+      const g = new THREE.Group();
+      g.add(box(0.25, 0.28, 0.27, armor));
+      g.add(box(0.2, 0.12, 0.04, plate, 0, -0.06, 0.135)); // jaw plate
+      g.add(box(0.19, 0.035, 0.02, glow, 0, 0.03, 0.14)); // visor slit
+      g.add(box(0.04, 0.1, 0.2, plate, 0, 0.15, -0.01)); // crest
+      return g;
+    };
+    const torso = torsoParts();
+    const head = headParts();
+    head.position.y = 0.72;
+    this.root.add(torso, head);
 
-    for (const m of [this.torso, belt, head, chest]) m.castShadow = true;
-    this.root.add(this.torso, belt, head, eyeL, eyeR, chest, this.armL, this.armR, this.legL, this.legR);
+    // --- arms (hand thrusters in the palms) and legs (boot thrusters)
+    const arm = (side: number, group: THREE.Group) => {
+      group.position.set(side * 0.36, 0.45, 0);
+      group.add(box(0.13, 0.3, 0.13, dark, 0, -0.17, 0)); // upper arm
+      group.add(box(0.16, 0.3, 0.16, armor, 0, -0.48, 0)); // gauntlet
+      group.add(box(0.12, 0.12, 0.12, plate, 0, -0.68, 0)); // hand
+      const palm = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.02, 10), glow);
+      palm.position.y = -0.745;
+      group.add(palm);
+      this.addNozzle(group, -0.75, 0.55);
+    };
+    const leg = (side: number, group: THREE.Group) => {
+      group.position.set(side * 0.13, -0.15, 0);
+      group.add(box(0.17, 0.38, 0.18, armor, 0, -0.2, 0)); // thigh
+      group.add(box(0.16, 0.34, 0.17, dark, 0, -0.55, 0)); // shin
+      group.add(box(0.12, 0.1, 0.04, plate, 0, -0.5, 0.1)); // knee plate
+      group.add(box(0.19, 0.13, 0.26, armor, 0, -0.78, 0.03)); // boot
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.03, 12), glow);
+      ring.position.y = -0.855;
+      group.add(ring);
+      this.addNozzle(group, -0.86, 1);
+    };
+    arm(-1, this.armL);
+    arm(1, this.armR);
+    leg(-1, this.legL);
+    leg(1, this.legR);
+    this.root.add(this.armL, this.armR, this.legL, this.legR);
+
+    this.glowLight = new THREE.PointLight(0x5ae8ff, 0, 9, 2);
+    this.glowLight.position.y = -1.0;
+    this.root.add(this.glowLight);
     scene.add(this.root);
 
-    // --- ragdoll version of the same body
-    const rt = new THREE.Mesh(this.torso.geometry, suit);
-    const rBelt = belt.clone();
-    rBelt.position.y = -0.275;
-    const rChest = chest.clone();
-    rChest.position.set(0, 0.155, 0.24);
-    this.ragTorso.add(rt, rBelt, rChest);
-    const rHead = head.clone();
-    rHead.position.set(0, 0, 0);
-    const rEyeL = eyeL.clone();
-    rEyeL.position.set(-0.07, 0.02, 0.16);
-    const rEyeR = eyeR.clone();
-    rEyeR.position.set(0.07, 0.02, 0.16);
-    this.ragHead.add(rHead, rEyeL, rEyeR);
-    const bone = (a: number, b: number, len: number, r: number, mat: THREE.Material) => {
-      const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 8), mat);
-      mesh.castShadow = true;
-      this.ragBones.push({ a, b, mesh });
-      this.ragdollGroup.add(mesh);
+    // --- ragdoll body: same parts, placed on the ragdoll joints each frame
+    const rTorso = torsoParts();
+    rTorso.position.y = -0.225; // the group sits between neck and pelvis, the parts are relative to the body center
+    this.ragTorso.add(rTorso);
+    this.ragHead.add(headParts());
+    const bone = (a: number, b: number, w: number, len: number, mat: THREE.Material) => {
+      const m = box(w, len, w, mat);
+      this.ragBones.push({ a, b, mesh: m });
+      this.ragdollGroup.add(m);
     };
-    bone(J.shL, J.elL, 0.25, 0.08, suit);
-    bone(J.elL, J.haL, 0.25, 0.075, suit);
-    bone(J.shR, J.elR, 0.25, 0.08, suit);
-    bone(J.elR, J.haR, 0.25, 0.075, suit);
-    bone(J.hipL, J.knL, 0.3, 0.1, dark);
-    bone(J.knL, J.ftL, 0.28, 0.09, dark);
-    bone(J.hipR, J.knR, 0.3, 0.1, dark);
-    bone(J.knR, J.ftR, 0.28, 0.09, dark);
-    this.ragGloveL = new THREE.Mesh(gloveGeo, dark);
-    this.ragGloveR = new THREE.Mesh(gloveGeo, dark);
-    for (const m of [rt, rHead, this.ragGloveL, this.ragGloveR]) m.castShadow = true;
-    this.ragdollGroup.add(this.ragTorso, this.ragHead, this.ragGloveL, this.ragGloveR);
+    bone(J.shL, J.elL, 0.13, 0.32, dark);
+    bone(J.elL, J.haL, 0.16, 0.36, armor);
+    bone(J.shR, J.elR, 0.13, 0.32, dark);
+    bone(J.elR, J.haR, 0.16, 0.36, armor);
+    bone(J.hipL, J.knL, 0.17, 0.4, armor);
+    bone(J.knL, J.ftL, 0.17, 0.42, dark);
+    bone(J.hipR, J.knR, 0.17, 0.4, armor);
+    bone(J.knR, J.ftR, 0.17, 0.42, dark);
+    this.ragdollGroup.add(this.ragTorso, this.ragHead);
     this.ragdollGroup.visible = false;
     scene.add(this.ragdollGroup);
+  }
 
-    this.ropeGeo = new THREE.BufferGeometry();
-    this.ropeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-    this.rope = new THREE.Line(this.ropeGeo, new THREE.LineBasicMaterial({ color: 0xf2f2f2 }));
-    this.rope.frustumCulled = false;
-    this.rope.visible = false;
-    scene.add(this.rope);
+  /** Flame cones (outer blue + inner white core) pointing down the limb's -Y. */
+  private addNozzle(parent: THREE.Group, y: number, size: number) {
+    const anchor = new THREE.Object3D();
+    anchor.position.y = y;
+    parent.add(anchor);
+    const flame = new THREE.Group();
+    const cone = (r: number, color: number, opacity: number) => {
+      const g = new THREE.ConeGeometry(r, 1, 12, 1, true);
+      g.rotateX(Math.PI); // tip pointing down -Y
+      g.translate(0, -0.5, 0); // base at the nozzle
+      const m = new THREE.Mesh(
+        g,
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      m.renderOrder = 5;
+      return m;
+    };
+    flame.add(cone(0.075 * size, 0x2fa8ff, 0.65), cone(0.035 * size, 0xe8fbff, 0.9));
+    flame.visible = false;
+    anchor.add(flame);
+    this.nozzles.push({ anchor, flame });
+  }
+
+  /** 0 = off, ~1 = hovering, 3 = full boost. Read by the particle effects. */
+  get flame() {
+    return this.flameAmount;
   }
 
   update(dt: number, player: Player, renderPos: THREE.Vector3) {
+    this.time += dt;
     if (player.state === 'ragdoll') {
       this.root.visible = false;
-      this.rope.visible = false;
       this.ragdollGroup.visible = true;
       this.updateRagdoll(player);
       this.wasRagdoll = true;
+      this.flameAmount = 0;
       return;
     }
     if (this.wasRagdoll) {
@@ -151,7 +190,7 @@ export class PlayerVisual {
       player.ragdoll.torsoRotation(this.root.quaternion);
     }
 
-    _center.set(renderPos.x, renderPos.y + CENTER, renderPos.z);
+    _center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
     player.bodyRotation(_q);
     if (player.state === 'rolling') {
       // forward roll: spin around the shoulder axis and duck low
@@ -160,35 +199,37 @@ export class PlayerVisual {
       _center.y -= 0.45 * Math.sin(Math.PI * t);
       this.root.quaternion.copy(_q);
     } else {
-      this.root.quaternion.slerp(_q, 1 - Math.exp(-14 * dt));
+      this.root.quaternion.slerp(_q, 1 - Math.exp(-(player.state === 'flight' ? 8 : 12) * dt));
+    }
+    if (player.state === 'landing') {
+      // crouch down into the landing, then rise
+      const t = Math.min(1, player.stateTime / CONFIG.flight.heroLandingTime);
+      _center.y -= 0.42 * (t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
     }
     this.root.position.copy(_center);
 
-    this.time += dt;
     this.pose(dt, player);
-    this.updateRope(player);
+    this.updateFlames(dt, player);
   }
 
-  private updateRagdoll(player: Player) {
-    const p = player.ragdoll.p;
-    player.ragdoll.torsoRotation(_q);
-    this.ragTorso.position.addVectors(p[J.neck], p[J.pelvis]).multiplyScalar(0.5);
-    this.ragTorso.quaternion.copy(_q);
-    this.ragHead.position.copy(p[J.head]);
-    this.ragHead.quaternion.copy(_q);
-    for (const bone of this.ragBones) {
-      const a = p[bone.a];
-      const b = p[bone.b];
-      bone.mesh.position.addVectors(a, b).multiplyScalar(0.5);
-      _up.subVectors(b, a).normalize();
-      bone.mesh.quaternion.setFromUnitVectors(UP, _up);
+  private updateFlames(dt: number, player: Player) {
+    const target = player.powered ? Math.max(0.35, player.thrust) : 0;
+    this.flameAmount += (target - this.flameAmount) * Math.min(1, dt * 12);
+    const a = this.flameAmount;
+    const on = a > 0.05;
+    for (const n of this.nozzles) {
+      n.flame.visible = on;
+      if (!on) continue;
+      const flicker = 0.85 + Math.random() * 0.3;
+      const len = (0.25 + a * 0.55) * flicker * (player.boosting ? 1.6 : 1);
+      const width = 0.8 + a * 0.25;
+      n.flame.scale.set(width, len, width);
     }
-    this.ragGloveL.position.copy(p[J.haL]);
-    this.ragGloveR.position.copy(p[J.haR]);
+    this.glowLight.intensity = on ? 2 + a * 4 : 0;
   }
 
   private pose(dt: number, player: Player) {
-    const k = 1 - Math.exp(-14 * dt);
+    const k = 1 - Math.exp(-12 * dt);
     const set = (g: THREE.Group, x: number, z = 0) => {
       g.rotation.x += (x - g.rotation.x) * k;
       g.rotation.z += (z - g.rotation.z) * k;
@@ -201,26 +242,37 @@ export class PlayerVisual {
         const s = Math.sin(this.runPhase) * amp;
         set(this.legL, -s);
         set(this.legR, s);
-        set(this.armL, s * 0.9, -0.1);
-        set(this.armR, -s * 0.9, 0.1);
+        set(this.armL, s * 0.9, -0.12);
+        set(this.armR, -s * 0.9, 0.12);
         break;
       }
-      case 'swinging':
-        set(this.armR, -Math.PI + 0.15, 0.25); // reaching up the web
-        set(this.armL, 0.4, -0.7);
-        set(this.legL, 0.5);
-        set(this.legR, -0.2);
-        break;
-      case 'wallrun': {
-        const climbing = Math.abs(player.wall.climbInput) + Math.abs(player.wall.alongInput) > 0.1;
-        if (climbing) this.runPhase += dt * 9;
-        const s = Math.sin(this.runPhase);
-        set(this.armL, -2.4 + s * 0.6, -0.3);
-        set(this.armR, -2.4 - s * 0.6, 0.3);
-        set(this.legL, -0.9 - s * 0.5);
-        set(this.legR, -0.9 + s * 0.5);
+      case 'hover': {
+        // arms down and a little out, palms aimed at the ground; legs dangle with the lean
+        const bob = Math.sin(this.time * 2.2) * 0.05;
+        const lean = player.hoverAccel.length() / 30;
+        set(this.armL, 0.15 + bob, -0.38);
+        set(this.armR, 0.15 - bob, 0.38);
+        set(this.legL, 0.1 + lean * 0.3, -0.06);
+        set(this.legR, 0.25 + lean * 0.3, 0.06);
         break;
       }
+      case 'flight': {
+        // arms back along the body (palms push backwards), tighter when boosting
+        const spread = player.boosting ? 0.1 : 0.28;
+        const wob = Math.sin(this.time * 9) * 0.03;
+        set(this.armL, 0.12 + wob, -spread);
+        set(this.armR, 0.12 - wob, spread);
+        set(this.legL, 0.05, -0.04);
+        set(this.legR, 0.12, 0.04);
+        break;
+      }
+      case 'landing':
+        // hero landing: one knee down, fist to the ground, other arm out
+        set(this.legL, -1.5);
+        set(this.legR, 0.7);
+        set(this.armR, -0.35, 0.15);
+        set(this.armL, 0.5, -0.9);
+        break;
       case 'freefall': {
         // skydiver arch: arms spread toward the head, knees bent, a bit of flailing
         const w = Math.sin(this.time * 13) * 0.18;
@@ -237,20 +289,8 @@ export class PlayerVisual {
         set(this.legL, -1.7);
         set(this.legR, -1.5);
         break;
-      case 'diving':
-        set(this.armL, 0.2, -0.15);
-        set(this.armR, 0.2, 0.15);
-        set(this.legL, 0.1);
-        set(this.legR, 0.1);
-        break;
-      case 'zipping':
-        set(this.armL, -1.5, -0.1);
-        set(this.armR, -1.5, 0.1);
-        set(this.legL, 0.4);
-        set(this.legR, 0.6);
-        break;
       default: {
-        // airborne: tuck if going up, spread if falling
+        // falling with thrusters off: arms out for balance
         const up = player.vel.y > 0;
         set(this.armL, up ? -0.6 : -0.2, -1.2);
         set(this.armR, up ? -0.6 : -0.2, 1.2);
@@ -260,17 +300,19 @@ export class PlayerVisual {
     }
   }
 
-  private updateRope(player: Player) {
-    let target: THREE.Vector3 | null = null;
-    if (player.state === 'swinging') target = player.swing.attachPoint;
-    else if (player.state === 'zipping') target = player.zipTarget;
-    this.rope.visible = target !== null;
-    if (!target) return;
-    this.root.updateMatrixWorld(true);
-    const hand = this.handR.getWorldPosition(_up);
-    const arr = this.ropeGeo.attributes.position as THREE.BufferAttribute;
-    arr.setXYZ(0, hand.x, hand.y, hand.z);
-    arr.setXYZ(1, target.x, target.y, target.z);
-    arr.needsUpdate = true;
+  private updateRagdoll(player: Player) {
+    const p = player.ragdoll.p;
+    player.ragdoll.torsoRotation(_q);
+    this.ragTorso.position.addVectors(p[J.neck], p[J.pelvis]).multiplyScalar(0.5);
+    this.ragTorso.quaternion.copy(_q);
+    this.ragHead.position.copy(p[J.head]);
+    this.ragHead.quaternion.copy(_q);
+    for (const bone of this.ragBones) {
+      const a = p[bone.a];
+      const b = p[bone.b];
+      bone.mesh.position.addVectors(a, b).multiplyScalar(0.5);
+      _v.subVectors(b, a).normalize();
+      bone.mesh.quaternion.setFromUnitVectors(UP, _v);
+    }
   }
 }

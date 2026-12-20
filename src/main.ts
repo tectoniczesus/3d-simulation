@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import { Input } from './core/Input';
 import { buildCityCollision, buildCityMeshes, generateCity } from './world/City';
-import { Player, HAND_HEIGHT } from './player/Player';
-import { findAnchor } from './player/WebSwing';
+import { Player } from './player/Player';
+import { SonicBoom, ThrusterParticles } from './fx/Effects';
 import { PlayerVisual } from './player/PlayerVisual';
 import { FollowCamera } from './camera/FollowCamera';
 import { Hud } from './ui/Hud';
@@ -22,9 +22,9 @@ app.appendChild(renderer.domElement);
 const SKY = 0x9cc4e4;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 150, 900);
+scene.fog = new THREE.Fog(SKY, 200, 1300);
 
-const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.1, 2500);
+const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.1, 3500);
 
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4238, 1.1));
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
@@ -61,17 +61,17 @@ input.onLockChange = (locked) => {
 player.onMessage = (t) => hud.flash(t);
 player.onImpact = (speed) => cam.shake(speed);
 
-// marker showing where a web would stick right now
-const anchorMarker = new THREE.Mesh(
-  new THREE.SphereGeometry(0.5, 12, 8),
-  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthTest: false }),
-);
-anchorMarker.renderOrder = 10;
-scene.add(anchorMarker);
-const _anchor = new THREE.Vector3();
-const _anchorN = new THREE.Vector3();
-const _hand = new THREE.Vector3();
-let anchorFrame = 0;
+// effects
+const particles = new ThrusterParticles(scene);
+const sonicBoom = new SonicBoom(scene);
+const _nozzlePos = new THREE.Vector3();
+const _nozzleDir = new THREE.Vector3();
+const _nozzleQ = new THREE.Quaternion();
+player.onSonicBoom = () => {
+  cam.shake(70);
+  hud.flash('SONIC BOOM');
+  sonicBoom.trigger(player.pos.clone().setY(player.pos.y + 1), player.vel.clone().normalize());
+};
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -108,25 +108,27 @@ function frame(now: number) {
   renderPos.lerpVectors(player.prevPos, player.pos, paused ? 1 : acc / STEP);
 
   // wind buffeting when falling fast
-  const fallRumble = player.state === 'freefall' || player.state === 'diving' ? Math.min(1, player.speed / 70) : 0;
+  const fast = player.state === 'freefall' || player.boosting;
+  const fallRumble = fast ? Math.min(1, player.speed / 90) : 0;
   cam.rumble += (fallRumble - cam.rumble) * Math.min(1, dt * 3);
 
   const [mx, my] = input.consumeMouse();
   cam.update(dt, mx, my, renderPos, player.speed);
   visual.update(dt, player, renderPos);
 
-  // anchor preview (a few times per second is plenty)
-  if (++anchorFrame % 4 === 0) {
-    const canSwing = player.state !== 'swinging' && player.state !== 'zipping';
-    _hand.set(player.pos.x, player.pos.y + HAND_HEIGHT, player.pos.z);
-    const side = player.swing.sinceRelease < 2 ? player.swing.lastSide : 0;
-    anchorMarker.visible = canSwing && findAnchor(world, _hand, cam.yaw, player.vel, _anchor, _anchorN, side);
-    if (anchorMarker.visible) anchorMarker.position.copy(_anchor);
+  // thruster exhaust from each nozzle (hands and boots)
+  const flame = visual.flame;
+  if (flame > 0.05) {
+    for (const n of visual.nozzles) {
+      n.anchor.getWorldPosition(_nozzlePos);
+      n.anchor.getWorldQuaternion(_nozzleQ);
+      _nozzleDir.set(0, -1, 0).applyQuaternion(_nozzleQ);
+      const count = Math.floor(flame * 1.5 + Math.random() * 1.5);
+      particles.emit(_nozzlePos, _nozzleDir, player.vel, count, flame);
+    }
   }
-  if (anchorMarker.visible) {
-    const d = camera.position.distanceTo(anchorMarker.position);
-    anchorMarker.scale.setScalar(Math.max(0.4, d * 0.012));
-  }
+  particles.update(dt);
+  sonicBoom.update(dt);
 
   // keep the shadow area centered on the player
   sun.target.position.copy(renderPos);

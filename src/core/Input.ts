@@ -5,7 +5,7 @@ export interface Controls {
   wasPressed(code: string): boolean;
 }
 
-const BLOCK_DEFAULT = new Set(['Space', 'Tab', 'F1', 'Backquote', 'KeyC', 'KeyG', 'ShiftLeft', 'ShiftRight']);
+const BLOCK_DEFAULT = new Set(['Space', 'Tab', 'F1', 'Backquote', 'KeyC', 'KeyG', 'KeyF', 'ShiftLeft', 'ShiftRight']);
 
 /**
  * Keyboard + mouse. Mouse buttons use the codes "Mouse0" (left) and "Mouse2" (right).

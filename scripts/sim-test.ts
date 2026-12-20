@@ -87,96 +87,144 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('no clipping into buildings', inside === 0, `steps inside a box: ${inside}, final ${fmt(p.pos)} state=${p.state}`);
 }
 
-// 3. swing chain down the street
+// 3. take off, climb, hover steady
 {
   const input = new FakeControls();
-  const p = new Player(world, new THREE.Vector3(0, 40, 200));
-  p.vel.set(0, 0, -15);
-  let attaches = 0;
-  let maxSpeed = 0;
-  let minY = Infinity;
-  let streetHits = 0;
-  let inside = 0;
-  let last = p.state;
-  const start = p.pos.clone();
-  const t0Phase = 1.4; // hold
-  for (let cycle = 0; cycle < 8; cycle++) {
-    input.hold('Mouse0');
-    input.hold('KeyW');
-    run(p, input, t0Phase, 0, 0, () => {
-      if (p.state === 'swinging' && last !== 'swinging') attaches++;
-      if (p.state === 'grounded' && p.pos.y < 1) streetHits++;
-      if (insideAnyBox(p.pos)) inside++;
-      last = p.state;
-      maxSpeed = Math.max(maxSpeed, p.speed);
-      minY = Math.min(minY, p.pos.y);
-    });
-    input.let('Mouse0');
-    run(p, input, 0.45, 0, 0, () => {
-      if (p.state === 'grounded' && p.pos.y < 1) streetHits++;
-      if (insideAnyBox(p.pos)) inside++;
-      last = p.state;
-      minY = Math.min(minY, p.pos.y);
-    });
-  }
-  const traveled = start.distanceTo(p.pos);
-  check('swing chain attaches', attaches >= 5, `attached ${attaches}/8 times`);
-  check('swing chain travels', traveled > 200, `traveled ${traveled.toFixed(0)} m in ${(8 * 1.85).toFixed(1)} s, max speed ${maxSpeed.toFixed(1)} m/s`);
-  check('swing chain never hits the street', streetHits === 0 && minY > 1, `street steps ${streetHits}, min height ${minY.toFixed(1)} m, end ${fmt(p.pos)} ${p.state}`);
-  check('swing no clipping', inside === 0, `steps inside a box: ${inside}`);
-}
+  const p = new Player(world, new THREE.Vector3(0, 0, 160));
+  run(p, input, 0.3, 0);
+  input.hold('Space');
+  run(p, input, 3, 0);
+  const climbed = p.pos.y;
+  input.let('Space');
+  run(p, input, 2, 0);
+  const y0 = p.pos.y;
+  let drift = 0;
+  run(p, input, 2, 0, 0, () => (drift = Math.max(drift, Math.abs(p.pos.y - y0))));
+  check('takeoff and climb', p.state === 'hover' && climbed > 25, `state ${p.state}, height after 3 s climbing ${climbed.toFixed(1)} m`);
+  check('hover holds altitude', drift < 1 && p.speed < 1.5, `drift ${drift.toFixed(2)} m, speed ${p.speed.toFixed(2)} m/s`);
 
-// 4. dive then swing: speed carries over
-{
-  const input = new FakeControls();
-  const p = new Player(world, new THREE.Vector3(0, 150, 300));
-  input.hold('KeyC');
-  run(p, input, 2.2, 0, -0.6);
-  const diveSpeed = p.speed;
-  input.let('KeyC');
-  input.hold('Mouse0');
-  let maxSwing = 0;
-  let attached = false;
-  run(p, input, 1.5, 0, 0, () => {
-    if (p.state === 'swinging') attached = true;
-    maxSwing = Math.max(maxSwing, p.speed);
-  });
-  check('dive builds speed', diveSpeed > 45, `dive speed ${diveSpeed.toFixed(1)} m/s at height ${p.pos.y.toFixed(0)}`);
-  check('dive into swing keeps speed', attached && maxSwing > 35, `attached=${attached}, max swing speed ${maxSwing.toFixed(1)} m/s, state ${p.state}`);
-}
-
-// 5. wall climb: run at a building, climb to the top, end up on the roof
-{
-  // pick a tall-ish building next to the x=0 street
-  const b = world.boxes
-    .filter((b) => b.minY === 0 && Math.abs(b.minX - (CONFIG.city.streetWidth / 2 + CONFIG.city.sidewalk)) < 0.5 && b.maxY > 30 && b.maxY < 90)
-    .sort((a, b) => Math.abs(a.minZ) - Math.abs(b.minZ))[0];
-  const input = new FakeControls();
-  const startZ = (b.minZ + b.maxZ) / 2;
-  const p = new Player(world, new THREE.Vector3(b.minX - 6, 0, startZ));
+  // 4. hold W: hover -> flight, then level cruise down the street
   input.hold('KeyW');
-  input.hold('ShiftLeft');
-  let wallTime = 0;
-  // yaw so that forward = +x: forward = (-sin(yaw), 0, -cos(yaw)) -> yaw = -PI/2
-  run(p, input, 12, -Math.PI / 2, 0, () => p.state === 'wallrun' && (wallTime += dt));
-  const onRoof = p.pos.y > b.maxY - 0.5 && p.pos.x > b.minX;
-  check('wall climb to roof', wallTime > 1 && onRoof, `building height ${b.maxY.toFixed(0)} m, wall time ${wallTime.toFixed(1)} s, end ${fmt(p.pos)} ${p.state}`);
+  let entered = -1;
+  run(p, input, 1.5, 0, 0, (t) => entered < 0 && p.state === 'flight' && (entered = t));
+  input.let('KeyW');
+  const ya = p.pos.y;
+  run(p, input, 5, 0, 0);
+  check('W in hover starts flight', entered > 0 && entered < 1.2, `flight after ${entered.toFixed(2)} s`);
+  check('level cruise', p.state === 'flight' && Math.abs(p.pos.y - ya) < 12 && p.speed > 40 && p.speed < 60, `speed ${p.speed.toFixed(1)} m/s, altitude change ${(p.pos.y - ya).toFixed(1)} m, state ${p.state}`);
 
-  // 6. zip from the street to a wall high up, then cling
-  const q = new Player(world, new THREE.Vector3(b.minX - 30, 0, startZ));
-  const zin = new FakeControls();
-  run(q, zin, 0.3, -Math.PI / 2, 0);
-  zin.hold('KeyE');
-  // camera looks up the wall
-  let zipped = false;
-  run(q, zin, 0.05, -Math.PI / 2, 0.5);
-  zin.let('KeyE');
-  run(q, zin, 3, -Math.PI / 2, 0.5, () => q.state === 'zipping' && (zipped = true));
-  check('zip to wall then cling', zipped && q.state === 'wallrun' && q.pos.y > 5, `end ${fmt(q.pos)} ${q.state}`);
 }
 
+// 4. turning and braking, above the rooftops
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 320, 500));
+  input.hold('Space');
+  run(p, input, 0.1, 0);
+  input.let('Space');
+  input.hold('KeyW');
+  run(p, input, 1, 0);
+  input.let('KeyW');
+  run(p, input, 3, 0);
+  // turn 90 degrees right: velocity follows the aim, body banks into the turn
+  let maxBank = 0;
+  let turnTime = -1;
+  const startSpeed = p.speed;
+  run(p, input, 3, -Math.PI / 2, 0, (t) => {
+    maxBank = Math.max(maxBank, Math.abs(p.bank));
+    if (turnTime < 0 && p.vel.x / p.speed > 0.95) turnTime = t;
+  });
+  check('carving turn', turnTime > 0 && turnTime < 2 && p.speed > startSpeed * 0.75 && maxBank > 0.4, `90° turn in ${turnTime.toFixed(2)} s, speed ${startSpeed.toFixed(0)} -> ${p.speed.toFixed(0)} m/s, max bank ${(maxBank * 57.3).toFixed(0)}°`);
 
-// 7. freefall, hard landing -> ragdoll, settle, get up
+  // brake back to hover
+  input.hold('KeyS');
+  let brakeTime = 0;
+  run(p, input, 6, -Math.PI / 2, 0, () => p.state === 'flight' && (brakeTime += dt));
+  input.let('KeyS');
+  check('S brakes into hover', p.state === 'hover' && brakeTime < 4, `state ${p.state} after ${brakeTime.toFixed(1)} s of braking`);
+
+  // pull straight up: the suit climbs (thrust beats the leftover gravity)
+  input.hold('KeyW');
+  run(p, input, 1, -Math.PI / 2, 0);
+  const y0 = p.pos.y;
+  run(p, input, 3, -Math.PI / 2, 1.2);
+  check('climb by aiming up', p.state === 'flight' && p.pos.y - y0 > 80, `climbed ${(p.pos.y - y0).toFixed(0)} m in 3 s`);
+}
+
+// 4. boost: supersonic -> sonic boom; flying up high to have room
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 300, 600));
+  let booms = 0;
+  p.onSonicBoom = () => booms++;
+  input.hold('Space');
+  run(p, input, 0.2, 0);
+  input.let('Space');
+  input.hold('ShiftLeft');
+  let maxSpeed = 0;
+  run(p, input, 6, 0, 0, () => (maxSpeed = Math.max(maxSpeed, p.speed)));
+  check('boost goes supersonic', booms === 1 && maxSpeed > CONFIG.flight.soundBarrier, `top speed ${maxSpeed.toFixed(0)} m/s (${(maxSpeed * 3.6).toFixed(0)} km/h), sonic booms ${booms}, state ${p.state}`);
+}
+
+// 5. boosting into a building = crash -> ragdoll; slow bump = bounce
+{
+  const b = world.boxes.find((b) => b.minY === 0 && b.maxY > 60 && b.minX > 9 && b.minX < 14)!;
+  const cz = (b.minZ + b.maxZ) / 2;
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(b.minX - 120, 30, cz));
+  p.vel.set(20, 0, 0);
+  input.hold('Space');
+  run(p, input, 0.05, -Math.PI / 2);
+  input.let('Space');
+  input.hold('ShiftLeft');
+  let crashed = false;
+  run(p, input, 4, -Math.PI / 2, 0, () => p.state === 'ragdoll' && (crashed = true));
+  check('high-speed crash ragdolls', crashed, `state ${p.state}, pos ${fmt(p.pos)}`);
+
+  const q = new Player(world, new THREE.Vector3(b.minX - 8, 30, cz));
+  const qi = new FakeControls();
+  qi.hold('Space');
+  run(q, qi, 0.05, -Math.PI / 2);
+  qi.let('Space');
+  qi.hold('KeyD'); // hover sideways into the wall (camera faces -z)
+  run(q, qi, 2, 0, 0);
+  check('slow bump does not ragdoll', q.state === 'hover' && q.pos.x < b.minX, `state ${q.state}, x ${q.pos.x.toFixed(2)} (wall at ${b.minX})`);
+}
+
+// 6. descend with C -> landing
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 0, 160));
+  input.hold('Space');
+  run(p, input, 2, 0);
+  input.let('Space');
+  input.hold('KeyC');
+  let landed = false;
+  run(p, input, 4, 0, 0, () => (p.state === 'grounded' || p.state === 'landing') && (landed = true));
+  check('C descends and lands', landed && p.pos.y < 0.05, `state ${p.state}, y ${p.pos.y.toFixed(2)}`);
+}
+
+// 7. F cuts thrusters -> fall; Space relights mid-air
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 200, 160));
+  input.hold('Space');
+  run(p, input, 0.1, 0);
+  input.let('Space');
+  run(p, input, 1, 0);
+  input.hold('KeyF');
+  run(p, input, 2, 0);
+  input.let('KeyF');
+  const falling = p.state === 'freefall' || p.state === 'airborne';
+  const fallSpeed = -p.vel.y;
+  input.hold('Space');
+  run(p, input, 0.1, 0);
+  input.let('Space');
+  run(p, input, 3, 0);
+  check('F cuts thrusters, Space relights', falling && fallSpeed > 20 && p.state === 'hover' && Math.abs(p.vel.y) < 2, `fell at ${fallSpeed.toFixed(0)} m/s, then ${p.state} at ${p.pos.y.toFixed(0)} m`);
+}
+
+// 8. freefall, hard landing -> ragdoll, settle, get up
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 200, 160));
@@ -203,24 +251,25 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('Space gets up from ragdoll', p.state === 'grounded' && p.pos.y < 0.1, `state ${p.state} pos ${fmt(p.pos)}`);
 }
 
-// 8. perfect landing: Space just before a hard impact -> no ragdoll
+// 9. late save: relight the thrusters during a fast fall and stop before the ground
 {
   const input = new FakeControls();
-  const p = new Player(world, new THREE.Vector3(0, 120, 160));
-  p.vel.set(0, 0, -10);
+  const p = new Player(world, new THREE.Vector3(0, 250, 160));
+  let lit = false;
   let ragdolled = false;
-  let pressed = false;
-  run(p, input, 8, 0, 0, () => {
-    if (!pressed && p.pos.y < 3 && p.vel.y < -20) {
+  let minY = Infinity;
+  run(p, input, 10, 0, 0, () => {
+    if (!lit && p.pos.y < 85) {
       input.hold('Space');
-      pressed = true;
-    }
+      lit = true;
+    } else if (lit) input.let('Space');
     if (p.state === 'ragdoll') ragdolled = true;
+    if (lit) minY = Math.min(minY, p.pos.y);
   });
-  check('perfect landing avoids ragdoll', pressed && !ragdolled, `pressed=${pressed}, ragdolled=${ragdolled}, state ${p.state}`);
+  check('relighting thrusters 85 m up saves you', lit && !ragdolled && p.state === 'hover', `ragdolled=${ragdolled}, lowest point ${minY.toFixed(1)} m, state ${p.state}`);
 }
 
-// 9. medium landing with forward speed -> roll that keeps momentum
+// 10. medium landing with forward speed -> roll that keeps momentum
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 12, 160));
@@ -237,7 +286,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('medium landing rolls and keeps speed', rolled && speedAfterRoll > 18, `rolled=${rolled}, speed during roll ${speedAfterRoll.toFixed(1)} m/s, end ${p.state}`);
 }
 
-// 10. ragdoll thrown at a building does not go through it
+// 11. ragdoll thrown at a building does not go through it
 {
   const b = world.boxes.find((b) => b.minY === 0 && b.maxY > 40 && b.minX > 9 && b.minX < 14)!;
   const p = new Player(world, new THREE.Vector3(b.minX - 15, 20, (b.minZ + b.maxZ) / 2));
@@ -251,7 +300,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('ragdoll collides with walls', inside === 0, `joint-steps inside the building: ${inside}, pelvis ${fmt(p.ragdoll.p[J.pelvis])}`);
 }
 
-// 11. G = go limp, Space in the air = recover
+// 12. G = go limp, Space in the air = recover
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 150, 160));
@@ -264,7 +313,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('G ragdolls, Space recovers mid-air', limp && p.state !== 'ragdoll' && p.pos.y > 50, `limp=${limp}, state ${p.state}, height ${p.pos.y.toFixed(0)}`);
 }
 
-// 12. small rooftop box gets vaulted, not climbed
+// 13. small rooftop box gets vaulted, not climbed
 {
   const prop = world.boxes.find((b) => b.minY > 10 && b.maxY - b.minY < 1.3 && b.maxX - b.minX > 2.5)!;
   const roof = world.boxes.find((b) => b.maxY === prop.minY && b.minX <= prop.minX && b.maxX >= prop.maxX && b.minZ <= prop.minZ && b.maxZ >= prop.maxZ)!;
@@ -275,13 +324,11 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   run(p, input, 0.3, -Math.PI / 2);
   input.hold('KeyW');
   input.hold('ShiftLeft');
-  let climbed = false;
   let onTop = false;
   run(p, input, 1.2, -Math.PI / 2, 0, () => {
-    if (p.state === 'wallrun') climbed = true;
     if (p.pos.y >= prop.maxY - 0.05 && p.pos.x > prop.minX) onTop = true;
   });
-  check('vault over small ledge', onTop && !climbed, `box height ${(prop.maxY - prop.minY).toFixed(2)} m, got on top=${onTop}, wall-climbed=${climbed}`);
+  check('vault over small ledge', onTop, `box height ${(prop.maxY - prop.minY).toFixed(2)} m, got on top=${onTop}`);
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);
