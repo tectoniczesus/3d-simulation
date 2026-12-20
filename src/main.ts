@@ -59,6 +59,7 @@ input.onLockChange = (locked) => {
   hud.setPaused(paused);
 };
 player.onMessage = (t) => hud.flash(t);
+player.onImpact = (speed) => cam.shake(speed);
 
 // marker showing where a web would stick right now
 const anchorMarker = new THREE.Mesh(
@@ -105,6 +106,10 @@ function frame(now: number) {
     if (steps === 10) acc = 0;
   }
   renderPos.lerpVectors(player.prevPos, player.pos, paused ? 1 : acc / STEP);
+
+  // wind buffeting when falling fast
+  const fallRumble = player.state === 'freefall' || player.state === 'diving' ? Math.min(1, player.speed / 70) : 0;
+  cam.rumble += (fallRumble - cam.rumble) * Math.min(1, dt * 3);
 
   const [mx, my] = input.consumeMouse();
   cam.update(dt, mx, my, renderPos, player.speed);

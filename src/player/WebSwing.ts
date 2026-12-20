@@ -86,6 +86,9 @@ export class WebSwing {
   lastSide = 0;
   /** seconds since the last web was released (side preference fades after a while) */
   sinceRelease = 99;
+  /** countdown to the next "is a building cutting the web?" check */
+  losTimer = 0;
+  blockedChecks = 0;
 
   attach(
     point: THREE.Vector3,
@@ -128,6 +131,8 @@ export class WebSwing {
     this.length = this.anchor.distanceTo(hand);
     this.targetLength = this.length * (fromGround ? cfg.groundReelFactor : cfg.airReelFactor);
     this.active = true;
+    this.losTimer = CONFIG.swing.lineOfSightInterval;
+    this.blockedChecks = 0;
   }
 
   /** Shortens the rope over time, and keeps the bottom of the arc off the street. */
@@ -148,7 +153,8 @@ export class WebSwing {
     const dz = hand.z - this.anchor.z;
     const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (len <= this.length || len < 1e-6) return;
-    const k = (len - this.length) / len;
+    // only correct part of the stretch each step: the web gives a little, like an elastic line
+    const k = ((len - this.length) / len) * CONFIG.swing.ropeStiffness;
     pos.x -= dx * k;
     pos.y -= dy * k;
     pos.z -= dz * k;

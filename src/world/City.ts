@@ -148,7 +148,7 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
     for (let i = 0; i < count; i++) {
       const sx = 2 + rand() * 4;
       const sz = 2 + rand() * 4;
-      const sh = 1.5 + rand() * 2.5;
+      const sh = 0.8 + rand() * 2.7;
       const w = r.maxX - r.minX - sx - 2;
       const d = r.maxZ - r.minZ - sz - 2;
       if (w <= 0 || d <= 0) continue;

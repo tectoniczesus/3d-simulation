@@ -1,12 +1,13 @@
 import * as THREE from 'three';
+import { CONFIG } from '../config';
 import type { Player } from './Player';
+import { J } from './Ragdoll';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _up = new THREE.Vector3();
-const _fwd = new THREE.Vector3();
-const _right = new THREE.Vector3();
-const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
+const _rollQ = new THREE.Quaternion();
+const AXIS_X = new THREE.Vector3(1, 0, 0);
 const _center = new THREE.Vector3();
 
 /** Body center height above the feet. */
@@ -28,6 +29,16 @@ export class PlayerVisual {
   private handR = new THREE.Object3D();
   private torso: THREE.Mesh;
   private runPhase = 0;
+  private time = 0;
+
+  // ragdoll body (separate meshes placed between the ragdoll's joints)
+  private ragdollGroup = new THREE.Group();
+  private ragTorso = new THREE.Group();
+  private ragHead = new THREE.Group();
+  private ragGloveL: THREE.Mesh;
+  private ragGloveR: THREE.Mesh;
+  private ragBones: { a: number; b: number; mesh: THREE.Mesh }[] = [];
+  private wasRagdoll = false;
 
   constructor(scene: THREE.Scene) {
     const suit = new THREE.MeshStandardMaterial({ color: 0x1f8a8c, roughness: 0.5 });
@@ -80,6 +91,41 @@ export class PlayerVisual {
     this.root.add(this.torso, belt, head, eyeL, eyeR, chest, this.armL, this.armR, this.legL, this.legR);
     scene.add(this.root);
 
+    // --- ragdoll version of the same body
+    const rt = new THREE.Mesh(this.torso.geometry, suit);
+    const rBelt = belt.clone();
+    rBelt.position.y = -0.275;
+    const rChest = chest.clone();
+    rChest.position.set(0, 0.155, 0.24);
+    this.ragTorso.add(rt, rBelt, rChest);
+    const rHead = head.clone();
+    rHead.position.set(0, 0, 0);
+    const rEyeL = eyeL.clone();
+    rEyeL.position.set(-0.07, 0.02, 0.16);
+    const rEyeR = eyeR.clone();
+    rEyeR.position.set(0.07, 0.02, 0.16);
+    this.ragHead.add(rHead, rEyeL, rEyeR);
+    const bone = (a: number, b: number, len: number, r: number, mat: THREE.Material) => {
+      const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 8), mat);
+      mesh.castShadow = true;
+      this.ragBones.push({ a, b, mesh });
+      this.ragdollGroup.add(mesh);
+    };
+    bone(J.shL, J.elL, 0.25, 0.08, suit);
+    bone(J.elL, J.haL, 0.25, 0.075, suit);
+    bone(J.shR, J.elR, 0.25, 0.08, suit);
+    bone(J.elR, J.haR, 0.25, 0.075, suit);
+    bone(J.hipL, J.knL, 0.3, 0.1, dark);
+    bone(J.knL, J.ftL, 0.28, 0.09, dark);
+    bone(J.hipR, J.knR, 0.3, 0.1, dark);
+    bone(J.knR, J.ftR, 0.28, 0.09, dark);
+    this.ragGloveL = new THREE.Mesh(gloveGeo, dark);
+    this.ragGloveR = new THREE.Mesh(gloveGeo, dark);
+    for (const m of [rt, rHead, this.ragGloveL, this.ragGloveR]) m.castShadow = true;
+    this.ragdollGroup.add(this.ragTorso, this.ragHead, this.ragGloveL, this.ragGloveR);
+    this.ragdollGroup.visible = false;
+    scene.add(this.ragdollGroup);
+
     this.ropeGeo = new THREE.BufferGeometry();
     this.ropeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
     this.rope = new THREE.Line(this.ropeGeo, new THREE.LineBasicMaterial({ color: 0xf2f2f2 }));
@@ -89,44 +135,56 @@ export class PlayerVisual {
   }
 
   update(dt: number, player: Player, renderPos: THREE.Vector3) {
+    if (player.state === 'ragdoll') {
+      this.root.visible = false;
+      this.rope.visible = false;
+      this.ragdollGroup.visible = true;
+      this.updateRagdoll(player);
+      this.wasRagdoll = true;
+      return;
+    }
+    if (this.wasRagdoll) {
+      // getting up: start from the way the ragdoll was lying and rotate upright
+      this.wasRagdoll = false;
+      this.root.visible = true;
+      this.ragdollGroup.visible = false;
+      player.ragdoll.torsoRotation(this.root.quaternion);
+    }
+
     _center.set(renderPos.x, renderPos.y + CENTER, renderPos.z);
+    player.bodyRotation(_q);
+    if (player.state === 'rolling') {
+      // forward roll: spin around the shoulder axis and duck low
+      const t = Math.min(1, player.stateTime / CONFIG.fall.rollDuration);
+      _q.multiply(_rollQ.setFromAxisAngle(AXIS_X, t * Math.PI * 2));
+      _center.y -= 0.45 * Math.sin(Math.PI * t);
+      this.root.quaternion.copy(_q);
+    } else {
+      this.root.quaternion.slerp(_q, 1 - Math.exp(-14 * dt));
+    }
     this.root.position.copy(_center);
 
-    // pick body orientation for this state
-    const v = player.vel;
-    const speed = v.length();
-    _fwd.copy(player.facing);
-    _up.copy(UP);
-    switch (player.state) {
-      case 'swinging':
-        _up.subVectors(player.swing.anchor, _center).normalize();
-        _fwd.copy(v);
-        break;
-      case 'diving':
-        if (speed > 5) {
-          _up.copy(v).normalize(); // head first
-          _fwd.set(0, -1, 0);
-        }
-        break;
-      case 'zipping':
-        _fwd.copy(v);
-        break;
-      case 'airborne':
-        if (speed > 5) _up.set(v.x * 0.15, 1, v.z * 0.15).normalize(); // lean into the jump
-        break;
-    }
-    // make fwd perpendicular to up
-    _fwd.addScaledVector(_up, -_fwd.dot(_up));
-    if (_fwd.lengthSq() < 1e-4) _fwd.copy(player.facing).addScaledVector(_up, -player.facing.dot(_up));
-    if (_fwd.lengthSq() < 1e-4) _fwd.set(0, 0, 1).addScaledVector(_up, -_up.z);
-    _fwd.normalize();
-    _right.crossVectors(_up, _fwd).normalize();
-    _m.makeBasis(_right, _up, _fwd);
-    _q.setFromRotationMatrix(_m);
-    this.root.quaternion.slerp(_q, 1 - Math.exp(-14 * dt));
-
+    this.time += dt;
     this.pose(dt, player);
     this.updateRope(player);
+  }
+
+  private updateRagdoll(player: Player) {
+    const p = player.ragdoll.p;
+    player.ragdoll.torsoRotation(_q);
+    this.ragTorso.position.addVectors(p[J.neck], p[J.pelvis]).multiplyScalar(0.5);
+    this.ragTorso.quaternion.copy(_q);
+    this.ragHead.position.copy(p[J.head]);
+    this.ragHead.quaternion.copy(_q);
+    for (const bone of this.ragBones) {
+      const a = p[bone.a];
+      const b = p[bone.b];
+      bone.mesh.position.addVectors(a, b).multiplyScalar(0.5);
+      _up.subVectors(b, a).normalize();
+      bone.mesh.quaternion.setFromUnitVectors(UP, _up);
+    }
+    this.ragGloveL.position.copy(p[J.haL]);
+    this.ragGloveR.position.copy(p[J.haR]);
   }
 
   private pose(dt: number, player: Player) {
@@ -163,6 +221,22 @@ export class PlayerVisual {
         set(this.legR, -0.9 + s * 0.5);
         break;
       }
+      case 'freefall': {
+        // skydiver arch: arms spread toward the head, knees bent, a bit of flailing
+        const w = Math.sin(this.time * 13) * 0.18;
+        const w2 = Math.sin(this.time * 11 + 1.3) * 0.18;
+        set(this.armL, -0.5 + w, -1.9 + w2);
+        set(this.armR, -0.5 - w2, 1.9 - w);
+        set(this.legL, 0.7 + w2, -0.35);
+        set(this.legR, 0.7 - w, 0.35);
+        break;
+      }
+      case 'rolling':
+        set(this.armL, -1.3, -0.3);
+        set(this.armR, -1.3, 0.3);
+        set(this.legL, -1.7);
+        set(this.legR, -1.5);
+        break;
       case 'diving':
         set(this.armL, 0.2, -0.15);
         set(this.armR, 0.2, 0.15);

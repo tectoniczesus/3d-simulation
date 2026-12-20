@@ -9,6 +9,7 @@ const input = { isDown:(c:string)=>down.has(c), wasPressed:(c:string)=>pressed.h
 const hold=(c:string)=>{ if(!down.has(c)) pressed.add(c); down.add(c); };
 const p = new Player(world, new THREE.Vector3(0, 40, 200)); p.vel.set(0,0,-15);
 let last = '';
+const msgs: string[] = []; p.onMessage = (m) => msgs.push(t.toFixed(2) + ' ' + m);
 const f = (v:THREE.Vector3)=>`(${v.x.toFixed(1)},${v.y.toFixed(1)},${v.z.toFixed(1)})`;
 let t=0;
 for (let cycle=0; cycle<8; cycle++) {
@@ -21,3 +22,4 @@ for (let cycle=0; cycle<8; cycle++) {
     }
   }
 }
+console.log('messages:', msgs);

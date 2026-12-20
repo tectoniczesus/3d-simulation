@@ -20,6 +20,16 @@ export class FollowCamera implements View {
   private target = new THREE.Vector3();
   private distance = CONFIG.camera.distance;
   private initialized = false;
+  /** 0..1 shake amount; decays over time */
+  private trauma = 0;
+  /** steady shake that doesn't decay (e.g. wind in freefall), 0..1 */
+  rumble = 0;
+  private time = 0;
+
+  /** Add camera shake from an impact of the given speed (m/s). */
+  shake(impactSpeed: number) {
+    this.trauma = Math.min(1, this.trauma + impactSpeed / 50);
+  }
 
   constructor(
     readonly camera: THREE.PerspectiveCamera,
@@ -64,6 +74,18 @@ export class FollowCamera implements View {
     this.camera.position.copy(this.position);
     _want.copy(this.position).add(this.forward);
     this.camera.lookAt(_want);
+
+    // shake: smooth noise, strength = trauma squared (small hits barely shake)
+    this.time += dt;
+    this.trauma = Math.max(0, this.trauma - dt * 1.6);
+    const amt = Math.max(this.trauma * this.trauma, this.rumble * 0.25);
+    if (amt > 0.001) {
+      const t = this.time * 32;
+      const n = (a: number, b: number) => Math.sin(t * a + b) * 0.6 + Math.sin(t * a * 1.7 + b * 2.3) * 0.4;
+      this.camera.rotateX(n(1.0, 0.3) * 0.05 * amt);
+      this.camera.rotateY(n(0.9, 1.7) * 0.05 * amt);
+      this.camera.rotateZ(n(0.7, 4.1) * 0.08 * amt);
+    }
 
     const wantFov = Math.min(C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed);
     this.camera.fov += (wantFov - this.camera.fov) * (1 - Math.exp(-4 * dt));

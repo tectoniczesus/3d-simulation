@@ -24,6 +24,8 @@ export interface Contacts {
   wall: boolean;
   /** average horizontal normal of the walls touched this step */
   wallNormal: THREE.Vector3;
+  /** highest top (y) of the boxes touched as walls this step (for vaulting small ledges) */
+  wallTop: number;
 }
 
 export function makeRayHit(): RayHit {
@@ -31,7 +33,7 @@ export function makeRayHit(): RayHit {
 }
 
 export function makeContacts(): Contacts {
-  return { ground: false, ceiling: false, wall: false, wallNormal: new THREE.Vector3() };
+  return { ground: false, ceiling: false, wall: false, wallNormal: new THREE.Vector3(), wallTop: -Infinity };
 }
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -100,6 +102,7 @@ export class World {
     out.ceiling = false;
     out.wall = false;
     out.wallNormal.set(0, 0, 0);
+    out.wallTop = -Infinity;
 
     for (let iter = 0; iter < 4; iter++) {
       let moved = false;
@@ -167,6 +170,7 @@ export class World {
           out.wall = true;
           out.wallNormal.x += nx;
           out.wallNormal.z += nz;
+          if (b.maxY > out.wallTop) out.wallTop = b.maxY;
         }
         moved = true;
       });
@@ -183,6 +187,50 @@ export class World {
       if (out.wallNormal.lengthSq() < 1e-6) out.wall = false;
       else out.wallNormal.normalize();
     }
+  }
+
+  /**
+   * Push a sphere out of every box and the ground (used by the ragdoll).
+   * Returns true if it touched something; outNormal = the last push direction.
+   */
+  resolveSphere(p: THREE.Vector3, r: number, outNormal: THREE.Vector3): boolean {
+    let touched = false;
+    this.query(p.x - r, p.z - r, p.x + r, p.z + r, (b) => {
+      const cx = clamp(p.x, b.minX, b.maxX);
+      const cy = clamp(p.y, b.minY, b.maxY);
+      const cz = clamp(p.z, b.minZ, b.maxZ);
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      const dz = p.z - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= r * r) return;
+      if (d2 > 1e-10) {
+        const d = Math.sqrt(d2);
+        outNormal.set(dx / d, dy / d, dz / d);
+        p.addScaledVector(outNormal, r - d);
+      } else {
+        // center inside the box: leave through the nearest face
+        const opts: [number, number, number, number][] = [
+          [p.x - b.minX, -1, 0, 0],
+          [b.maxX - p.x, 1, 0, 0],
+          [p.y - b.minY, 0, -1, 0],
+          [b.maxY - p.y, 0, 1, 0],
+          [p.z - b.minZ, 0, 0, -1],
+          [b.maxZ - p.z, 0, 0, 1],
+        ];
+        let best = opts[0];
+        for (const o of opts) if (o[0] < best[0]) best = o;
+        outNormal.set(best[1], best[2], best[3]);
+        p.addScaledVector(outNormal, best[0] + r);
+      }
+      touched = true;
+    });
+    if (p.y < r) {
+      p.y = r;
+      outNormal.set(0, 1, 0);
+      touched = true;
+    }
+    return touched;
   }
 
   /** Ray against all boxes and the ground. dir must be normalized. */

@@ -15,6 +15,34 @@ export const CONFIG = {
     airAccel: 16,
     airControlSpeed: 14, // air control can't push you faster than this
     airDrag: 0.0099, // quadratic drag -> ~55 m/s terminal velocity
+    coyoteTime: 0.12, // you can still jump this long after running off a ledge
+    jumpBuffer: 0.12, // pressing jump this long before landing still jumps
+    momentumFriction: 14, // how fast speed above sprint speed fades on the ground
+    vaultHeight: 1.4, // small ledges up to this height are hopped over instead of climbed
+  },
+
+  fall: {
+    freefallSpeed: 22, // falling faster than this, high up = freefall (skydive)
+    freefallMinHeight: 20, // ...but only with at least this much air below you
+    freefallSteer: 14, // WASD steering in freefall
+    freefallMaxHorizontal: 26,
+    rollSpeed: 16, // landing harder than this = roll (keeps your momentum)
+    rollDuration: 0.55,
+    rollFriction: 6,
+    ragdollOnImpact: true,
+    ragdollSpeed: 36, // landing harder than this = ragdoll
+    wallSplatSpeed: 42, // hitting a wall harder than this = ragdoll
+    perfectLandingWindow: 0.3, // press Space this long before a hard landing to stick it
+  },
+
+  ragdoll: {
+    iterations: 8,
+    friction: 0.25,
+    bounce: 0.25,
+    spin: 4, // random tumble when the ragdoll starts
+    settleSpeed: 1.2,
+    getUpDelay: 0.6, // seconds before Space can get you up
+    settleHint: 1.0, // show "press Space" after lying still this long
   },
 
   swing: {
@@ -32,11 +60,15 @@ export const CONFIG = {
     airReelFactor: 0.94, // rope target length = attach distance * this
     groundReelFactor: 0.7, // when you swing from the ground the rope pulls you up harder
     groundClearance: 2.5, // rope shortens so the bottom of the arc stays above the street
-    releaseBoostUp: 3, // bonus when you let go on the up-swing
-    releaseBoostForward: 4,
+    releaseBoostUp: 3, // small upward pop when you let go on the up-swing
     jumpReleaseUp: 10, // Space while swinging = big launch
     drag: 0.003,
     maxSpeed: 75,
+    ropeStiffness: 0.45, // 1 = rigid rope, lower = stretchier, softer catch
+    lineOfSightInterval: 0.1, // how often to check if a building cut the web
+    releaseBonus: 7, // extra speed for letting go at the best angle on the up-swing
+    releaseBestAngleDeg: 35,
+    releaseAngleWidthDeg: 22,
     retryInterval: 0.08, // while holding swing with no anchor, how often to search again
     skyHook: false, // true = web can attach to the sky when no building is in range
   },
@@ -70,6 +102,8 @@ export const CONFIG = {
     cooldown: 0.35,
     accel: 40,
     runFriction: 10, // how fast sideways momentum fades when you're not steering along the wall
+    impactToClimb: 0.4, // part of the speed you hit a wall with that turns into running up it
+    maxEntryClimb: 24,
   },
 
   camera: {

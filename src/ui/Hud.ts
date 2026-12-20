@@ -2,7 +2,10 @@ import type { Player } from '../player/Player';
 
 const STATE_LABEL: Record<string, string> = {
   grounded: 'On foot',
+  rolling: 'Rolling',
   airborne: 'In the air',
+  freefall: 'Freefall',
+  ragdoll: 'Ragdoll',
   diving: 'Diving',
   swinging: 'Swinging',
   wallrun: 'On the wall',
@@ -18,6 +21,8 @@ const CONTROLS = `
   <div><b>Hold Space</b> as a zip lands: point launch</div>
   <div><b>C</b> in the air: dive · on a wall: let go</div>
   <div><b>Run/jump into a wall</b> to climb · <b>Space</b> wall jump</div>
+  <div><b>Fall hard and you ragdoll</b> · tap <b>Space</b> just before landing to stick it</div>
+  <div><b>G</b> go limp (ragdoll) · <b>Space</b> get up / recover</div>
   <div><b>R</b> respawn · <b>F1</b> debug · <b>Esc</b> pause</div>`;
 
 /** Plain DOM overlay: start/pause screen, crosshair, speed/state readout, messages. */
