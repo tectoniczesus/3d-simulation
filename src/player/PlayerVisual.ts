@@ -9,11 +9,19 @@ const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _rollQ = new THREE.Quaternion();
+const _inv = new THREE.Quaternion();
+const _aimQ = new THREE.Quaternion();
+const _local = new THREE.Vector3();
+const DOWN_Y = new THREE.Vector3(0, -1, 0);
 
 /** A spot that shoots thruster flame along its local -Y axis. */
 export interface Nozzle {
   anchor: THREE.Object3D;
   flame: THREE.Group;
+  /** -1 left hand, 1 right hand, 0 boot */
+  hand: number;
+  /** flame currently drawn (the shooting hand's thruster is off) */
+  active: boolean;
 }
 
 /**
@@ -31,6 +39,11 @@ export class PlayerVisual {
   private runPhase = 0;
   private time = 0;
   private flameAmount = 0;
+  /** extra flame right after ignition, decays quickly */
+  private ignitionKick = 0;
+  private chargeGlow: THREE.Mesh;
+  private diamonds: THREE.Mesh[] = [];
+  private shoulderL = new THREE.Vector3();
 
   // ragdoll version of the body (separate meshes placed between the ragdoll joints)
   private ragdollGroup = new THREE.Group();
@@ -90,7 +103,7 @@ export class PlayerVisual {
       const palm = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.02, 10), glow);
       palm.position.y = -0.745;
       group.add(palm);
-      this.addNozzle(group, -0.75, 0.55);
+      this.addNozzle(group, -0.75, 0.55, side);
     };
     const leg = (side: number, group: THREE.Group) => {
       group.position.set(side * 0.13, -0.15, 0);
@@ -101,7 +114,7 @@ export class PlayerVisual {
       const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.03, 12), glow);
       ring.position.y = -0.855;
       group.add(ring);
-      this.addNozzle(group, -0.86, 1);
+      this.addNozzle(group, -0.86, 1, 0);
     };
     arm(-1, this.armL);
     arm(1, this.armR);
@@ -113,6 +126,14 @@ export class PlayerVisual {
     this.glowLight.position.y = -1.0;
     this.root.add(this.glowLight);
     scene.add(this.root);
+
+    // ball of energy that grows in the palm while charging a repulsor blast
+    this.chargeGlow = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xaef6ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    this.chargeGlow.visible = false;
+    scene.add(this.chargeGlow);
 
     // --- ragdoll body: same parts, placed on the ragdoll joints each frame
     const rTorso = torsoParts();
@@ -138,7 +159,7 @@ export class PlayerVisual {
   }
 
   /** Flame cones (outer blue + inner white core) pointing down the limb's -Y. */
-  private addNozzle(parent: THREE.Group, y: number, size: number) {
+  private addNozzle(parent: THREE.Group, y: number, size: number, hand: number) {
     const anchor = new THREE.Object3D();
     anchor.position.y = y;
     parent.add(anchor);
@@ -162,9 +183,26 @@ export class PlayerVisual {
       return m;
     };
     flame.add(cone(0.075 * size, 0x2fa8ff, 0.65), cone(0.035 * size, 0xe8fbff, 0.9));
+    // shock diamonds: bright knots inside the exhaust, shown when boosting
+    const dGeo = new THREE.SphereGeometry(0.045 * size, 8, 6);
+    for (const f of [0.22, 0.45, 0.68]) {
+      const d = new THREE.Mesh(
+        dGeo,
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+      );
+      d.position.y = -f;
+      d.visible = false;
+      flame.add(d);
+      this.diamonds.push(d);
+    }
     flame.visible = false;
     anchor.add(flame);
-    this.nozzles.push({ anchor, flame });
+    this.nozzles.push({ anchor, flame, hand, active: false });
+  }
+
+  /** Thrusters just lit: flare the flames for a moment. */
+  ignite() {
+    this.ignitionKick = 1;
   }
 
   /** 0 = off, ~1 = hovering, 3 = full boost. Read by the particle effects. */
@@ -209,29 +247,66 @@ export class PlayerVisual {
     this.root.position.copy(_center);
 
     this.pose(dt, player);
+    this.aimArm(dt, player);
     this.updateFlames(dt, player);
+    this.updateCharge(player);
+  }
+
+  /** The shooting arm points at the target (overrides the pose for that arm). */
+  private aimArm(dt: number, player: Player) {
+    if (player.aimTime <= 0) return;
+    const arm = player.aimHand > 0 ? this.armR : this.armL;
+    this.root.updateMatrixWorld(true);
+    arm.getWorldPosition(this.shoulderL);
+    _local.subVectors(player.aimTarget, this.shoulderL);
+    _inv.copy(this.root.quaternion).invert();
+    _local.applyQuaternion(_inv).normalize();
+    _aimQ.setFromUnitVectors(DOWN_Y, _local);
+    arm.quaternion.slerp(_aimQ, 1 - Math.exp(-30 * dt));
+  }
+
+  private updateCharge(player: Player) {
+    const show = player.charging && player.charge > 0.15 && player.state !== 'ragdoll';
+    this.chargeGlow.visible = show;
+    if (!show) return;
+    const hand = this.nozzles.find((n) => n.hand === 1)!;
+    hand.anchor.getWorldPosition(this.chargeGlow.position);
+    const pulse = 1 + Math.sin(this.time * 30) * 0.12;
+    this.chargeGlow.scale.setScalar((0.05 + player.charge * 0.2) * pulse);
   }
 
   private updateFlames(dt: number, player: Player) {
+    this.ignitionKick = Math.max(0, this.ignitionKick - dt * 3.5);
     const target = player.powered ? Math.max(0.35, player.thrust) : 0;
     this.flameAmount += (target - this.flameAmount) * Math.min(1, dt * 12);
-    const a = this.flameAmount;
-    const on = a > 0.05;
+    const a = this.flameAmount + this.ignitionKick * 1.6;
+    const on = a > 0.05 && player.powered;
     for (const n of this.nozzles) {
-      n.flame.visible = on;
-      if (!on) continue;
-      const flicker = 0.85 + Math.random() * 0.3;
+      // the hand that's aiming a blast isn't thrusting
+      n.active = on && !(n.hand !== 0 && player.aimTime > 0 && n.hand === player.aimHand);
+      n.flame.visible = n.active;
+      if (!n.active) continue;
+      // turbulent flicker, different for every nozzle
+      const ph = n.anchor.id * 1.7;
+      const flicker = 0.85 + Math.sin(this.time * 47 + ph) * 0.07 + Math.sin(this.time * 31 + ph * 2) * 0.05 + Math.random() * 0.12;
       const len = (0.25 + a * 0.55) * flicker * (player.boosting ? 1.6 : 1);
-      const width = 0.8 + a * 0.25;
+      const width = 0.8 + a * 0.25 + this.ignitionKick * 0.6;
       n.flame.scale.set(width, len, width);
+    }
+    for (const d of this.diamonds) {
+      d.visible = on && player.boosting;
+      if (d.visible) d.scale.setScalar(0.8 + Math.random() * 0.5);
     }
     this.glowLight.intensity = on ? 2 + a * 4 : 0;
   }
 
   private pose(dt: number, player: Player) {
     const k = 1 - Math.exp(-12 * dt);
+    const aiming = player.aimTime > 0 ? (player.aimHand > 0 ? this.armR : this.armL) : null;
     const set = (g: THREE.Group, x: number, z = 0) => {
+      if (g === aiming) return;
       g.rotation.x += (x - g.rotation.x) * k;
+      g.rotation.y += (0 - g.rotation.y) * k;
       g.rotation.z += (z - g.rotation.z) * k;
     };
     switch (player.state) {
@@ -247,23 +322,41 @@ export class PlayerVisual {
         break;
       }
       case 'hover': {
-        // arms down and a little out, palms aimed at the ground; legs dangle with the lean
+        // the palms steer: they angle so their flames push you the way you're accelerating
+        _inv.copy(this.root.quaternion).invert();
+        _local.copy(player.hoverAccel).applyQuaternion(_inv);
+        const g = 30;
+        const fwd = THREE.MathUtils.clamp(_local.z / g, -0.8, 0.8); // + = accelerating forward
+        const side = THREE.MathUtils.clamp(_local.x / g, -0.8, 0.8); // + = accelerating right
         const bob = Math.sin(this.time * 2.2) * 0.05;
-        const lean = player.hoverAccel.length() / 30;
-        set(this.armL, 0.15 + bob, -0.38);
-        set(this.armR, 0.15 - bob, 0.38);
-        set(this.legL, 0.1 + lean * 0.3, -0.06);
-        set(this.legR, 0.25 + lean * 0.3, 0.06);
+        set(this.armL, 0.15 + fwd * 1.1 + bob, -0.38 - side * 0.9);
+        set(this.armR, 0.15 + fwd * 1.1 - bob, 0.38 - side * 0.9);
+        if (player.stateTime < 0.35) {
+          // takeoff: knees bent from the push
+          set(this.legL, -0.7);
+          set(this.legR, -0.5);
+        } else {
+          set(this.legL, 0.1 + fwd * 0.5, -0.06 - side * 0.25);
+          set(this.legR, 0.22 + fwd * 0.5, 0.06 - side * 0.25);
+        }
         break;
       }
       case 'flight': {
+        if (player.braking) {
+          // air brake: swing the palms forward and fire them against the direction of travel
+          set(this.armL, -2.5, -0.35);
+          set(this.armR, -2.5, 0.35);
+          set(this.legL, -1.1, -0.1);
+          set(this.legR, -0.9, 0.1);
+          break;
+        }
         // arms back along the body (palms push backwards), tighter when boosting
-        const spread = player.boosting ? 0.1 : 0.28;
-        const wob = Math.sin(this.time * 9) * 0.03;
+        const spread = player.boosting ? 0.08 : 0.28;
+        const wob = Math.sin(this.time * 9) * 0.03 + (player.stalling ? Math.sin(this.time * 31) * 0.15 : 0);
         set(this.armL, 0.12 + wob, -spread);
         set(this.armR, 0.12 - wob, spread);
-        set(this.legL, 0.05, -0.04);
-        set(this.legR, 0.12, 0.04);
+        set(this.legL, 0.05 + wob, -0.04);
+        set(this.legR, 0.12 - wob, 0.04);
         break;
       }
       case 'landing':

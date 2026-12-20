@@ -140,3 +140,42 @@ canvas {
   font-weight: 700;
   color: #7ff0ff;
 }
+
+.stats .stall {
+  color: #ff5a4a;
+  font-weight: 700;
+  animation: blink 0.25s steps(2) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* repulsor charge meter under the crosshair */
+.charge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 60px;
+  height: 4px;
+  margin: 18px 0 0 -30px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.charge div {
+  height: 100%;
+  width: 0;
+  background: #7ff0ff;
+  box-shadow: 0 0 6px #7ff0ff;
+}
+
+.charge.full div {
+  background: #fff;
+}

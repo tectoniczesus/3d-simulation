@@ -48,14 +48,23 @@ export const CONFIG = {
     boostThrust: 140, // holding Shift (~126 m/s)
     strafeAccel: 14, // A/D in flight
     verticalAccel: 15, // Space / C in flight
-    gravityComp: 0.8, // part of gravity the suit cancels while flying level
+    gravityComp: 0.8, // part of gravity (across your path) that lift + thrusters cancel;
+    gravityAlong: 0.6, // part of gravity felt ALONG your path: diving gains speed, climbing costs speed
+    spoolTime: 0.3, // thrusters take this long to reach a new thrust level (feels weighty)
+    boostSpoolTime: 0.6,
+    stallAngleDeg: 25, // body pointing this far off your velocity...
+    stallMinSpeed: 60, // ...above this speed = stall (slow turns never stall)
+    stallLiftMult: 0.35, // lift left while stalled
+    stallDragMult: 2.5,
+    turbulence: 1.2, // gusts at high speed (m/s^2 at ~100 m/s)
     drag: 0.0088,
     brakeDragMult: 5, // S in flight = air brake
-    alignCoef: 0.12, // lift: how strongly speed turns velocity toward the body's direction
+    alignCoef: 0.12, // lift: how fast (rad/s per m/s) your velocity swings toward where the body points
     alignMax: 6,
-    liftRedirect: 0.5, // part of the sideways slip that lift turns into forward speed (carving)
+    inducedDrag: 1.5, // speed lost when flying at an angle to your motion (turning costs energy)
     turnRateLow: 3.0, // rad/s the body can turn at low speed
     turnRateHigh: 1.3, // ...and at top boost speed
+    yankFactor: 1.5, // above ~60 m/s, aiming far off course turns the body faster (and can stall you)
     stallSpeed: 9, // slower than this in flight -> drop back to hover
     brakeExitSpeed: 14, // braking below this -> hover
     soundBarrier: 110, // m/s: crossing it = sonic boom
@@ -63,6 +72,15 @@ export const CONFIG = {
     bounce: 0.35,
     heroLandingSpeed: 7, // powered landings harder than this get the hero landing
     heroLandingTime: 0.55,
+  },
+
+  repulsor: {
+    chargeTime: 1.0, // hold the button this long for a full-power blast
+    cooldown: 0.15,
+    range: 400,
+    recoil: 14, // m/s pushed backwards at full power (a tap is ~35% of that)
+    blastRadius: 7, // blasts this close to you push you away (repulsor jumps!)
+    blastImpulse: 26,
   },
 
   ragdoll: {

@@ -24,6 +24,18 @@ export interface View {
 /** Body center height above the feet. */
 export const BODY_CENTER = 0.95;
 
+/** A repulsor shot, for effects and sound. */
+export interface RepulsorShot {
+  origin: THREE.Vector3;
+  end: THREE.Vector3;
+  /** surface normal at the hit, or null if it flew off into the sky */
+  normal: THREE.Vector3 | null;
+  /** 0.35 (tap) .. 1 (full charge) */
+  power: number;
+  /** -1 left hand, 1 right hand */
+  hand: number;
+}
+
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _wish = new THREE.Vector3();
@@ -38,6 +50,23 @@ const _center = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _hit = makeRayHit();
+const _axis = new THREE.Vector3();
+const _rq = new THREE.Quaternion();
+
+/** Rotates unit vector v toward unit vector target by at most maxAngle radians (a true rotation, not a blend). */
+function rotateToward(v: THREE.Vector3, target: THREE.Vector3, maxAngle: number) {
+  const cos = THREE.MathUtils.clamp(v.dot(target), -1, 1);
+  const angle = Math.acos(cos);
+  if (angle < 1e-5) return;
+  if (angle <= maxAngle) {
+    v.copy(target);
+    return;
+  }
+  _axis.crossVectors(v, target);
+  if (_axis.lengthSq() < 1e-8) _axis.set(0, 1, 0); // exactly opposite: turn around the vertical
+  _rq.setFromAxisAngle(_axis.normalize(), maxAngle);
+  v.applyQuaternion(_rq).normalize();
+}
 
 export class Player {
   readonly pos = new THREE.Vector3();
@@ -57,8 +86,32 @@ export class Player {
   /** thruster output for effects: ~1 = holding your weight, more = pushing hard */
   thrust = 0;
   boosting = false;
+  /** air-braking in flight (S) */
+  braking = false;
   /** acceleration the hover thrusters are producing (for leaning the body) */
   readonly hoverAccel = new THREE.Vector3();
+
+  /** current thruster output in flight (spools toward the target) */
+  private flightThrust = 0;
+  /** 0..1 how spooled-up the hover thrusters are (after ignition) */
+  private spool = 0;
+  /** true while flying too sideways for the lift to hold */
+  stalling = false;
+  private gustTime = Math.random() * 100;
+
+  // repulsors
+  charging = false;
+  /** 0..1 while charging */
+  charge = 0;
+  private repulsorCooldown = 0;
+  private nextHand = 1;
+  /** where the aiming arm points (and for how much longer), -1/1 = which hand */
+  readonly aimTarget = new THREE.Vector3();
+  aimTime = 0;
+  aimHand = 1;
+  onRepulsor: (shot: RepulsorShot) => void = () => {};
+  /** called when the thrusters light up (for the ignition burst) */
+  onIgnite: () => void = () => {};
 
   private supersonic = false;
   private hoverForwardTime = 0;
@@ -96,8 +149,16 @@ export class Player {
   }
 
   private setState(s: PlayerState) {
-    if (s !== this.state) this.stateTime = 0;
+    if (s === this.state) return;
+    const wasPowered = this.powered;
+    this.stateTime = 0;
     this.state = s;
+    if (!wasPowered && this.powered) {
+      this.spool = 0;
+      this.flightThrust = 0;
+      this.onIgnite();
+    }
+    this.stalling = false;
   }
 
   step(dt: number, input: Controls, view: View) {
@@ -114,6 +175,9 @@ export class Player {
       this.startRagdoll(this.vel, dt);
       return;
     }
+
+    this.updateRepulsor(dt, input, view);
+    if ((this.state as PlayerState) === 'ragdoll') return; // a blast can knock you over
 
     // camera-relative movement input (horizontal, length 0..1)
     const f = (input.isDown('KeyW') ? 1 : 0) - (input.isDown('KeyS') ? 1 : 0);
@@ -136,6 +200,8 @@ export class Player {
 
     this.thrust = 0;
     this.boosting = false;
+    this.braking = false;
+    this.spool = Math.min(1, this.spool + dt / CONFIG.flight.spoolTime);
     switch (this.state) {
       case 'hover':
         this.stepHover(dt, input, view, _wish);
@@ -161,8 +227,8 @@ export class Player {
 
     // which way the body faces
     if ((this.state as PlayerState) === 'ragdoll') return; // (state may change inside the steps above)
-    if (this.state === 'hover' || this.state === 'landing') {
-      // hovering: face where the camera looks
+    if (this.state === 'hover' || this.state === 'landing' || this.aimTime > 0) {
+      // hovering (or shooting): face where the camera looks
       _tmp.set(-sy, 0, -cy);
       this.facing.lerp(_tmp, Math.min(1, dt * 8)).normalize();
     } else if (this.state === 'flight') {
@@ -269,7 +335,9 @@ export class Player {
     const vy = input.isDown('Space') ? F.hoverClimb : input.isDown('KeyC') ? -F.hoverDescend : 0;
     _acc.set(wish.x * F.hoverSpeed - this.vel.x, vy - this.vel.y, wish.z * F.hoverSpeed - this.vel.z);
     _acc.multiplyScalar(F.hoverGain);
-    if (_acc.length() > F.hoverMaxAccel) _acc.setLength(F.hoverMaxAccel);
+    // thrusters spool up after ignition, so the catch isn't instant
+    const maxAccel = F.hoverMaxAccel * (0.25 + 0.75 * this.spool);
+    if (_acc.length() > maxAccel) _acc.setLength(maxAccel);
     this.hoverAccel.lerp(_acc, Math.min(1, dt * 6));
     this.thrust = Math.min(3, _tmp.copy(_acc).setY(_acc.y + g).length() / g);
 
@@ -289,14 +357,14 @@ export class Player {
     const sp = this.vel.length();
 
     // turn the body toward where you aim, limited by a turn rate (slower at high speed)
-    const turnRate = THREE.MathUtils.lerp(F.turnRateLow, F.turnRateHigh, Math.min(1, sp / 120));
     const dot = THREE.MathUtils.clamp(this.flightDir.dot(view.forward), -1, 1);
     const angle = Math.acos(dot);
+    // at high speed, aiming far off course yanks the body around faster than your
+    // momentum can follow: gentle turns carve, violent ones stall and bleed speed
+    const yank = 1 + angle * F.yankFactor * THREE.MathUtils.clamp((sp - 60) / 40, 0, 1);
+    const turnRate = THREE.MathUtils.lerp(F.turnRateLow, F.turnRateHigh, Math.min(1, sp / 120)) * yank;
     const prevYaw = Math.atan2(this.flightDir.x, this.flightDir.z);
-    if (angle > 1e-4) {
-      const t = Math.min(1, (turnRate * dt) / angle);
-      this.flightDir.lerp(view.forward, t).normalize();
-    }
+    rotateToward(this.flightDir, view.forward, turnRate * dt);
     // bank into turns
     let dYaw = Math.atan2(this.flightDir.x, this.flightDir.z) - prevYaw;
     if (dYaw > Math.PI) dYaw -= 2 * Math.PI;
@@ -306,9 +374,14 @@ export class Player {
 
     // thrust along the body
     const braking = input.isDown('KeyS');
+    this.braking = braking;
     this.boosting = !braking && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
-    const thrust = braking ? 0 : this.boosting ? F.boostThrust : input.isDown('KeyW') ? F.highThrust : F.cruiseThrust;
-    this.thrust = braking ? 0.3 : Math.min(3, thrust / F.cruiseThrust);
+    const target = braking ? 0 : this.boosting ? F.boostThrust : input.isDown('KeyW') ? F.highThrust : F.cruiseThrust;
+    // thrust spools toward the target instead of jumping (boost takes longer to wind up)
+    const spoolTime = target > this.flightThrust && this.boosting ? F.boostSpoolTime : F.spoolTime;
+    this.flightThrust += (target - this.flightThrust) * Math.min(1, dt / spoolTime);
+    const thrust = this.flightThrust;
+    this.thrust = braking ? 0.6 : Math.min(3, thrust / F.cruiseThrust);
     _acc.copy(this.flightDir).multiplyScalar(thrust);
 
     // strafe and vertical nudges
@@ -317,23 +390,27 @@ export class Player {
     if (input.isDown('Space')) _acc.y += F.verticalAccel;
     if (input.isDown('KeyC')) _acc.y -= F.verticalAccel;
 
-    // gravity, mostly cancelled by the suit
-    _acc.y -= g * (1 - F.gravityComp);
+    // gravity: fully felt along your path (dive = speed up, climb = slow down);
+    // across your path the suit's lift and thrusters cancel most of it
+    const gAlong = -g * this.flightDir.y;
+    _tmp2.set(0, -g, 0).addScaledVector(this.flightDir, -gAlong); // gravity across the path
+    _acc.addScaledVector(_tmp2, 1 - F.gravityComp);
+    _acc.addScaledVector(this.flightDir, gAlong * F.gravityAlong);
 
-    // lift: the faster you go, the more your velocity is pulled toward where the body points.
-    // Part of the sideways slip turns into forward speed, so turns carve instead of skid.
-    const vPar = this.vel.dot(this.flightDir);
-    _tmp.copy(this.vel).addScaledVector(this.flightDir, -vPar); // slip
-    const slip = _tmp.length();
-    const align = Math.min(F.alignMax, sp * F.alignCoef);
-    _acc.addScaledVector(_tmp, -align);
-    if (vPar > 0) _acc.addScaledVector(this.flightDir, slip * align * F.liftRedirect);
-
-    // drag (air brake when holding S)
-    const k = F.drag * (braking ? F.brakeDragMult : 1);
+    // drag (air brake when holding S, extra when stalled)
+    const k = F.drag * (braking ? F.brakeDragMult : 1) * (this.stalling ? F.stallDragMult : 1);
     _acc.addScaledVector(this.vel, -k * sp);
 
+    // turbulence: smooth random gusts that grow with speed
+    this.gustTime += dt;
+    const gt = this.gustTime;
+    const gust = F.turbulence * (sp / 100) * (this.stalling ? 4 : 1);
+    _acc.x += (Math.sin(gt * 1.7) + Math.sin(gt * 4.3 + 1.1) * 0.5) * gust;
+    _acc.y += (Math.sin(gt * 2.3 + 2.0) + Math.sin(gt * 5.1 + 0.4) * 0.5) * gust;
+    _acc.z += (Math.sin(gt * 1.9 + 4.0) + Math.sin(gt * 3.7 + 2.6) * 0.5) * gust;
+
     this.vel.addScaledVector(_acc, dt);
+    this.applyLift(dt);
     if (this.movePowered(dt)) return;
 
     const nsp = this.vel.length();
@@ -345,6 +422,30 @@ export class Player {
       this.bank = 0;
       this.setState('hover');
     }
+  }
+
+  /**
+   * Lift: rotates your velocity toward where the body points, faster at higher
+   * speed. Rotating doesn't add energy; flying at an angle to your motion costs
+   * speed (induced drag, ~ sin^2 of the angle). Past the stall angle lift collapses.
+   */
+  private applyLift(dt: number) {
+    const F = CONFIG.flight;
+    const sp = this.vel.length();
+    if (sp < 1) {
+      this.stalling = false;
+      return;
+    }
+    _tmp.copy(this.vel).divideScalar(sp); // direction of travel
+    const cosA = THREE.MathUtils.clamp(_tmp.dot(this.flightDir), -1, 1);
+    const aoa = Math.acos(cosA); // angle of attack
+    this.stalling = sp > F.stallMinSpeed && aoa > (F.stallAngleDeg * Math.PI) / 180;
+    let rate = Math.min(F.alignMax, sp * F.alignCoef);
+    if (this.stalling) rate *= F.stallLiftMult;
+    rotateToward(_tmp, this.flightDir, aoa * Math.min(1, rate * dt));
+    const sin2 = 1 - cosA * cosA;
+    const newSpeed = sp * Math.max(0, 1 - F.inducedDrag * sin2 * dt);
+    this.vel.copy(_tmp).multiplyScalar(newSpeed);
   }
 
   /**
@@ -405,6 +506,83 @@ export class Player {
     this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, this.contacts);
     if (!this.contacts.ground) this.setState('airborne');
     else if (this.stateTime > CONFIG.flight.heroLandingTime) this.setState('grounded');
+  }
+
+  // ---------------------------------------------------------------- repulsors
+  private updateRepulsor(dt: number, input: Controls, view: View) {
+    const R = CONFIG.repulsor;
+    this.repulsorCooldown -= dt;
+    this.aimTime -= dt;
+    if (input.wasPressed('Mouse0')) {
+      this.charging = true;
+      this.charge = 0;
+    }
+    if (!this.charging) return;
+    this.charge = Math.min(1, this.charge + dt / R.chargeTime);
+    if (this.charge > 0.15) {
+      // charging: the right hand aims at the crosshair
+      this.aimHand = 1;
+      this.aimTime = 0.3;
+      this.crosshairTarget(view, this.aimTarget);
+    }
+    if (!input.isDown('Mouse0') && this.repulsorCooldown <= 0) {
+      this.charging = false;
+      const power = this.charge < 0.15 ? 0.35 : 0.35 + 0.65 * this.charge;
+      this.fireRepulsor(power, view);
+    }
+  }
+
+  /** The point under the crosshair (or far away along it). */
+  private crosshairTarget(view: View, out: THREE.Vector3) {
+    if (this.world.raycast(view.position, view.forward, CONFIG.repulsor.range, _hit)) return out.copy(_hit.point);
+    return out.copy(view.position).addScaledVector(view.forward, CONFIG.repulsor.range);
+  }
+
+  private fireRepulsor(power: number, view: View) {
+    const R = CONFIG.repulsor;
+    this.repulsorCooldown = R.cooldown;
+    // taps alternate hands, charged shots come from the right
+    const hand = power > 0.4 ? 1 : this.nextHand;
+    if (power <= 0.4) this.nextHand = -this.nextHand;
+    const origin = new THREE.Vector3(
+      this.pos.x + Math.cos(view.yaw) * hand * 0.45,
+      this.pos.y + 1.35,
+      this.pos.z - Math.sin(view.yaw) * hand * 0.45,
+    );
+    const target = this.crosshairTarget(view, new THREE.Vector3());
+    const dir = target.sub(origin).normalize();
+    let end: THREE.Vector3;
+    let normal: THREE.Vector3 | null = null;
+    if (this.world.raycast(origin, dir, R.range, _hit)) {
+      end = _hit.point.clone();
+      normal = _hit.normal.clone();
+    } else {
+      end = origin.clone().addScaledVector(dir, R.range);
+    }
+
+    // recoil: every shot pushes you the other way
+    const onGround = this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling';
+    this.vel.addScaledVector(dir, -R.recoil * power * (onGround ? 0.5 : 1));
+
+    // a blast close by throws you away from it (aim at your feet to launch yourself)
+    if (normal) {
+      _center.set(this.pos.x, this.pos.y + BODY_CENTER, this.pos.z);
+      const radius = R.blastRadius * (0.5 + power);
+      const d = _center.distanceTo(end);
+      if (d < radius) {
+        const push = R.blastImpulse * power * (1 - d / radius);
+        _tmp.subVectors(_center, end);
+        if (_tmp.lengthSq() < 1e-6) _tmp.copy(normal);
+        this.vel.addScaledVector(_tmp.normalize(), push);
+        this.onImpact(push);
+      }
+    }
+    if (onGround && this.vel.y > 3) this.setState('airborne');
+
+    this.aimTarget.copy(end);
+    this.aimHand = hand;
+    this.aimTime = 0.45;
+    this.onRepulsor({ origin, end, normal, power, hand });
   }
 
   // ---------------------------------------------------------------- on foot / unpowered falling
@@ -552,6 +730,8 @@ export class Player {
     this.onImpact(vel.length());
     this.ragdollHinted = false;
     this.bank = 0;
+    this.charging = false;
+    this.aimTime = 0;
     this.setState('ragdoll');
   }
 

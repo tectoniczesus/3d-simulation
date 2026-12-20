@@ -25,6 +25,16 @@ export class FollowCamera implements View {
   /** steady shake that doesn't decay (e.g. wind in freefall), 0..1 */
   rumble = 0;
   private time = 0;
+  /** aim mode: camera pulls in over the shoulder and zooms a little */
+  aiming = false;
+  private aimBlend = 0;
+  /** extra field of view that snaps in and decays (boost / sonic boom punch) */
+  private fovKick = 0;
+  private baseFov = CONFIG.camera.fov;
+
+  kick(degrees: number) {
+    this.fovKick = Math.max(this.fovKick, degrees);
+  }
 
   /** Add camera shake from an impact of the given speed (m/s). */
   shake(impactSpeed: number) {
@@ -58,11 +68,16 @@ export class FollowCamera implements View {
     // follow tightly (fast swinging would otherwise leave the camera behind)
     this.target.lerp(_want, 1 - Math.exp(-30 * dt));
 
-    const wantDist = C.distance + Math.min(speed * C.distancePerSpeed, C.maxExtraDistance);
+    this.aimBlend += ((this.aiming ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-10 * dt));
+    const wantDist =
+      (C.distance + Math.min(speed * C.distancePerSpeed, C.maxExtraDistance)) * (1 - 0.45 * this.aimBlend);
     this.distance += (wantDist - this.distance) * (1 - Math.exp(-3 * dt));
 
     // desired camera spot: behind and over the right shoulder
-    _want.copy(this.target).addScaledVector(this.forward, -this.distance).addScaledVector(_right, C.shoulderOffset);
+    _want
+      .copy(this.target)
+      .addScaledVector(this.forward, -this.distance)
+      .addScaledVector(_right, C.shoulderOffset * (1 + 0.4 * this.aimBlend));
     _dir.subVectors(_want, this.target);
     const len = _dir.length();
     _dir.divideScalar(len);
@@ -87,8 +102,10 @@ export class FollowCamera implements View {
       this.camera.rotateZ(n(0.7, 4.1) * 0.08 * amt);
     }
 
-    const wantFov = Math.min(C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed);
-    this.camera.fov += (wantFov - this.camera.fov) * (1 - Math.exp(-4 * dt));
+    const wantFov = Math.min(C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed) - 14 * this.aimBlend;
+    this.baseFov += (wantFov - this.baseFov) * (1 - Math.exp(-4 * dt));
+    this.fovKick *= Math.exp(-4 * dt);
+    this.camera.fov = this.baseFov + this.fovKick;
     this.camera.updateProjectionMatrix();
   }
 }

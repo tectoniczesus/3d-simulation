@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import { Input } from './core/Input';
 import { buildCityCollision, buildCityMeshes, generateCity } from './world/City';
-import { Player } from './player/Player';
-import { SonicBoom, ThrusterParticles } from './fx/Effects';
+import { Player, BODY_CENTER } from './player/Player';
 import { PlayerVisual } from './player/PlayerVisual';
 import { FollowCamera } from './camera/FollowCamera';
 import { Hud } from './ui/Hud';
+import { GameAudio } from './audio/GameAudio';
+import { makeRayHit } from './world/Collision';
+import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 
 const app = document.getElementById('app')!;
 
@@ -47,30 +49,77 @@ const layout = generateCity();
 const world = buildCityCollision(layout);
 buildCityMeshes(layout, scene);
 
-// --- player, camera, HUD
+// --- player, camera, HUD, sound
 const input = new Input(renderer.domElement);
 const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
 const cam = new FollowCamera(camera, world);
+const audio = new GameAudio();
 let paused = true;
-const hud = new Hud(app, () => input.requestLock());
+const hud = new Hud(app, () => {
+  audio.start(); // browsers only allow sound after a click
+  input.requestLock();
+});
 input.onLockChange = (locked) => {
   paused = !locked;
   hud.setPaused(paused);
 };
-player.onMessage = (t) => hud.flash(t);
-player.onImpact = (speed) => cam.shake(speed);
 
-// effects
-const particles = new ThrusterParticles(scene);
-const sonicBoom = new SonicBoom(scene);
-const _nozzlePos = new THREE.Vector3();
-const _nozzleDir = new THREE.Vector3();
-const _nozzleQ = new THREE.Quaternion();
+// --- effects
+const exhaust = new Particles(scene, 1200, 0.5, 'thrust', 4, 0);
+const sparks = new Particles(scene, 500, 0.35, 'spark', 1.5, 22);
+const dust = new Particles(scene, 500, 3.2, 'dust', 1.6, -1.5);
+const contrails = visual.nozzles.map((n) => new Contrail(scene, n.hand === 0 ? 0.32 : 0.2));
+const vapor = new VaporCone(scene);
+const shockwaves = new Shockwave(scene);
+const beams = new Beams(scene);
+const flashes = new ImpactFlashes(scene);
+const debris = new Debris(scene, world);
+
+const _p = new THREE.Vector3();
+const _d = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _v = new THREE.Vector3();
+const _center = new THREE.Vector3();
+const DOWN = new THREE.Vector3(0, -1, 0);
+const _hit = makeRayHit();
+
+// --- game events
+player.onMessage = (t) => hud.flash(t);
+player.onImpact = (speed) => {
+  cam.shake(speed);
+  audio.impact(speed);
+};
 player.onSonicBoom = () => {
   cam.shake(70);
+  cam.kick(12);
   hud.flash('SONIC BOOM');
-  sonicBoom.trigger(player.pos.clone().setY(player.pos.y + 1), player.vel.clone().normalize());
+  _center.set(player.pos.x, player.pos.y + BODY_CENTER, player.pos.z);
+  shockwaves.trigger(_center, _v.copy(player.vel).normalize(), 48, 0.8);
+  audio.sonicBoom();
+};
+player.onIgnite = () => {
+  visual.ignite();
+  audio.ignite();
+  cam.shake(8);
+};
+player.onRepulsor = (shot) => {
+  // beam from the actual palm on the model
+  const hand = visual.nozzles.find((n) => n.hand === shot.hand)!;
+  hand.anchor.getWorldPosition(_p);
+  beams.fire(_p, shot.end, shot.power);
+  audio.repulsor(shot.power);
+  cam.shake(6 + shot.power * 14);
+  if (!shot.normal) return;
+  flashes.trigger(shot.end, shot.power);
+  shockwaves.trigger(_v.copy(shot.end).addScaledVector(shot.normal, 0.1), shot.normal, 4 + shot.power * 10, 0.4);
+  // sparks fly off the surface, chunks get knocked loose, dust puffs out
+  for (let i = 0; i < 2; i++) {
+    sparks.emit(shot.end, _d.copy(shot.normal).multiplyScalar(10 + shot.power * 10), 12 + shot.power * 30, 26, 0.3, 0.9);
+  }
+  debris.burst(shot.end, shot.normal, Math.round(3 + shot.power * 12), 8 + shot.power * 10);
+  dust.emit(shot.end, _d.copy(shot.normal).multiplyScalar(3), 6 + shot.power * 14, 8, 1.0, 2.2);
+  audio.blastHit(shot.power, camera.position.distanceTo(shot.end));
 };
 
 window.addEventListener('resize', () => {
@@ -80,6 +129,7 @@ window.addEventListener('resize', () => {
 });
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
+  if (e.code === 'KeyM') hud.flash(audio.toggleMute() ? 'Sound off' : 'Sound on');
 });
 
 // --- game loop: fixed-step physics, interpolated rendering
@@ -87,6 +137,7 @@ const STEP = 1 / CONFIG.physicsHz;
 let acc = 0;
 let last = performance.now();
 const renderPos = new THREE.Vector3();
+let wasBoosting = false;
 
 function frame(now: number) {
   requestAnimationFrame(frame);
@@ -106,29 +157,82 @@ function frame(now: number) {
     if (steps === 10) acc = 0;
   }
   renderPos.lerpVectors(player.prevPos, player.pos, paused ? 1 : acc / STEP);
+  const fdt = paused ? 0 : dt; // effects freeze while paused
+  const speed = player.speed;
 
-  // wind buffeting when falling fast
-  const fast = player.state === 'freefall' || player.boosting;
-  const fallRumble = fast ? Math.min(1, player.speed / 90) : 0;
-  cam.rumble += (fallRumble - cam.rumble) * Math.min(1, dt * 3);
+  // camera: wind buffeting when falling / boosting / stalling, a punch when boost kicks in
+  const buffet = player.state === 'freefall' || player.boosting ? Math.min(1, speed / 90) : 0;
+  cam.rumble += (Math.max(buffet, player.stalling ? 0.9 : 0) - cam.rumble) * Math.min(1, dt * 3);
+  if (player.boosting && !wasBoosting) {
+    cam.kick(6);
+    cam.shake(10);
+  }
+  wasBoosting = player.boosting;
+  cam.aiming = input.isDown('Mouse2') || (player.charging && player.charge > 0.15);
 
   const [mx, my] = input.consumeMouse();
-  cam.update(dt, mx, my, renderPos, player.speed);
-  visual.update(dt, player, renderPos);
+  cam.update(dt, mx, my, renderPos, speed);
+  visual.update(fdt, player, renderPos);
 
-  // thruster exhaust from each nozzle (hands and boots)
+  // thruster exhaust from each active nozzle (hands and boots)
   const flame = visual.flame;
-  if (flame > 0.05) {
-    for (const n of visual.nozzles) {
-      n.anchor.getWorldPosition(_nozzlePos);
-      n.anchor.getWorldQuaternion(_nozzleQ);
-      _nozzleDir.set(0, -1, 0).applyQuaternion(_nozzleQ);
-      const count = Math.floor(flame * 1.5 + Math.random() * 1.5);
-      particles.emit(_nozzlePos, _nozzleDir, player.vel, count, flame);
+  for (const n of visual.nozzles) {
+    if (!n.active || paused) continue;
+    n.anchor.getWorldPosition(_p);
+    n.anchor.getWorldQuaternion(_q);
+    _d.set(0, -1, 0).applyQuaternion(_q);
+    const count = Math.floor(flame * 1.5 + Math.random() * 1.5);
+    _v.copy(_d).multiplyScalar(14 + flame * 10).addScaledVector(player.vel, 0.6);
+    exhaust.emit(_p, _v, count, 2, 0.18, 0.4 + flame * 0.06, player.vel);
+  }
+
+  // thruster wash: dust blown off the ground below you
+  if (player.powered && !paused) {
+    _p.set(renderPos.x, renderPos.y + 0.2, renderPos.z);
+    if (world.raycast(_p, DOWN, 12, _hit)) {
+      const k = (1 - _hit.dist / 12) * Math.min(2, player.thrust);
+      const count = Math.floor(k * 3 + Math.random());
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 0.5 + Math.random();
+        _v.set(_hit.point.x + Math.cos(a) * r, _hit.point.y + 0.2, _hit.point.z + Math.sin(a) * r);
+        _d.set(Math.cos(a), 0.15, Math.sin(a)).multiplyScalar(8 + Math.random() * 8 * k);
+        dust.emit(_v, _d, 1, 2, 0.8, 1.6);
+      }
     }
   }
-  particles.update(dt);
-  sonicBoom.update(dt);
+
+  // contrails: vapor trails from hands and boots at speed
+  const trailStrength = THREE.MathUtils.smoothstep(speed, 40, 100) * (player.powered ? 1 : 0.5);
+  visual.nozzles.forEach((n, i) => {
+    n.anchor.getWorldPosition(_p);
+    contrails[i].feed(_p, trailStrength * (n.hand === 0 ? 1 : 0.7), speed);
+    contrails[i].update(fdt, camera.position);
+  });
+
+  // vapor cone: strongest right around the sound barrier
+  const sb = CONFIG.flight.soundBarrier;
+  const x = (speed - sb * 0.97) / 12;
+  _center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
+  vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
+
+  exhaust.update(fdt);
+  sparks.update(fdt);
+  dust.update(fdt);
+  shockwaves.update(fdt);
+  beams.update(fdt);
+  flashes.update(fdt);
+  debris.update(fdt);
+
+  audio.update(dt, {
+    speed: paused ? 0 : speed,
+    thrust: player.thrust,
+    powered: player.powered && !paused,
+    boosting: player.boosting,
+    stalling: player.stalling,
+    charging: player.charging && !paused,
+    charge: player.charge,
+  });
 
   // keep the shadow area centered on the player
   sun.target.position.copy(renderPos);

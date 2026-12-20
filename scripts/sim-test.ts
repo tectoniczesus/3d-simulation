@@ -143,15 +143,29 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   input.let('KeyS');
   check('S brakes into hover', p.state === 'hover' && brakeTime < 4, `state ${p.state} after ${brakeTime.toFixed(1)} s of braking`);
 
-  // pull straight up: the suit climbs (thrust beats the leftover gravity)
+  // pull up steeply: W climbs, boost climbs much faster (energy: climbing costs speed)
   input.hold('KeyW');
   run(p, input, 1, -Math.PI / 2, 0);
-  const y0 = p.pos.y;
+  let y0 = p.pos.y;
   run(p, input, 3, -Math.PI / 2, 1.2);
-  check('climb by aiming up', p.state === 'flight' && p.pos.y - y0 > 80, `climbed ${(p.pos.y - y0).toFixed(0)} m in 3 s`);
+  const wClimb = p.pos.y - y0;
+  input.hold('ShiftLeft');
+  y0 = p.pos.y;
+  run(p, input, 3, -Math.PI / 2, 1.2);
+  const boostClimb = p.pos.y - y0;
+  input.let('ShiftLeft');
+  check('climb by aiming up', p.state === 'flight' && wClimb > 40 && boostClimb > 150, `W: ${wClimb.toFixed(0)} m in 3 s, boost: ${boostClimb.toFixed(0)} m in 3 s`);
+
+  // level off, then dive at 45 degrees with cruise thrust: gravity adds speed
+  run(p, input, 3, -Math.PI / 2, 0);
+  input.let('KeyW');
+  run(p, input, 3, -Math.PI / 2, 0);
+  const levelSpeed = p.speed;
+  run(p, input, 3, -Math.PI / 2, -0.8);
+  check('diving gains speed', p.speed > levelSpeed + 8, `level ${levelSpeed.toFixed(0)} m/s -> after 3 s dive ${p.speed.toFixed(0)} m/s`);
 }
 
-// 4. boost: supersonic -> sonic boom; flying up high to have room
+// 5. boost: supersonic -> sonic boom; flying up high to have room
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 300, 600));
@@ -166,7 +180,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('boost goes supersonic', booms === 1 && maxSpeed > CONFIG.flight.soundBarrier, `top speed ${maxSpeed.toFixed(0)} m/s (${(maxSpeed * 3.6).toFixed(0)} km/h), sonic booms ${booms}, state ${p.state}`);
 }
 
-// 5. boosting into a building = crash -> ragdoll; slow bump = bounce
+// 6. boosting into a building = crash -> ragdoll; slow bump = bounce
 {
   const b = world.boxes.find((b) => b.minY === 0 && b.maxY > 60 && b.minX > 9 && b.minX < 14)!;
   const cz = (b.minZ + b.maxZ) / 2;
@@ -191,7 +205,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('slow bump does not ragdoll', q.state === 'hover' && q.pos.x < b.minX, `state ${q.state}, x ${q.pos.x.toFixed(2)} (wall at ${b.minX})`);
 }
 
-// 6. descend with C -> landing
+// 7. descend with C -> landing
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 0, 160));
@@ -204,7 +218,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('C descends and lands', landed && p.pos.y < 0.05, `state ${p.state}, y ${p.pos.y.toFixed(2)}`);
 }
 
-// 7. F cuts thrusters -> fall; Space relights mid-air
+// 8. F cuts thrusters -> fall; Space relights mid-air
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 200, 160));
@@ -224,7 +238,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('F cuts thrusters, Space relights', falling && fallSpeed > 20 && p.state === 'hover' && Math.abs(p.vel.y) < 2, `fell at ${fallSpeed.toFixed(0)} m/s, then ${p.state} at ${p.pos.y.toFixed(0)} m`);
 }
 
-// 8. freefall, hard landing -> ragdoll, settle, get up
+// 9. freefall, hard landing -> ragdoll, settle, get up
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 200, 160));
@@ -251,7 +265,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('Space gets up from ragdoll', p.state === 'grounded' && p.pos.y < 0.1, `state ${p.state} pos ${fmt(p.pos)}`);
 }
 
-// 9. late save: relight the thrusters during a fast fall and stop before the ground
+// 10. late save: relight the thrusters during a fast fall and stop before the ground
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 250, 160));
@@ -269,7 +283,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('relighting thrusters 85 m up saves you', lit && !ragdolled && p.state === 'hover', `ragdolled=${ragdolled}, lowest point ${minY.toFixed(1)} m, state ${p.state}`);
 }
 
-// 10. medium landing with forward speed -> roll that keeps momentum
+// 11. medium landing with forward speed -> roll that keeps momentum
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 12, 160));
@@ -286,7 +300,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('medium landing rolls and keeps speed', rolled && speedAfterRoll > 18, `rolled=${rolled}, speed during roll ${speedAfterRoll.toFixed(1)} m/s, end ${p.state}`);
 }
 
-// 11. ragdoll thrown at a building does not go through it
+// 12. ragdoll thrown at a building does not go through it
 {
   const b = world.boxes.find((b) => b.minY === 0 && b.maxY > 40 && b.minX > 9 && b.minX < 14)!;
   const p = new Player(world, new THREE.Vector3(b.minX - 15, 20, (b.minZ + b.maxZ) / 2));
@@ -300,7 +314,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('ragdoll collides with walls', inside === 0, `joint-steps inside the building: ${inside}, pelvis ${fmt(p.ragdoll.p[J.pelvis])}`);
 }
 
-// 12. G = go limp, Space in the air = recover
+// 13. G = go limp, Space in the air = recover
 {
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(0, 150, 160));
@@ -313,7 +327,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('G ragdolls, Space recovers mid-air', limp && p.state !== 'ragdoll' && p.pos.y > 50, `limp=${limp}, state ${p.state}, height ${p.pos.y.toFixed(0)}`);
 }
 
-// 13. small rooftop box gets vaulted, not climbed
+// 14. small rooftop box gets vaulted, not climbed
 {
   const prop = world.boxes.find((b) => b.minY > 10 && b.maxY - b.minY < 1.3 && b.maxX - b.minX > 2.5)!;
   const roof = world.boxes.find((b) => b.maxY === prop.minY && b.minX <= prop.minX && b.maxX >= prop.maxX && b.minZ <= prop.minZ && b.maxZ >= prop.maxZ)!;
@@ -329,6 +343,60 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
     if (p.pos.y >= prop.maxY - 0.05 && p.pos.x > prop.minX) onTop = true;
   });
   check('vault over small ledge', onTop, `box height ${(prop.maxY - prop.minY).toFixed(2)} m, got on top=${onTop}`);
+}
+
+// repulsor: recoil, charging, and the "repulsor jump"
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 0, 160));
+  const shots: { power: number; hit: boolean }[] = [];
+  p.onRepulsor = (s) => shots.push({ power: s.power, hit: s.normal !== null });
+  input.hold('Space');
+  run(p, input, 2, 0);
+  input.let('Space');
+  run(p, input, 2, 0);
+  // tap fire forward while hovering
+  input.hold('Mouse0');
+  run(p, input, 0.05, 0);
+  input.let('Mouse0');
+  run(p, input, 1 / 120, 0);
+  const tapBack = p.vel.z;
+  run(p, input, 2, 0);
+  // charged shot
+  input.hold('Mouse0');
+  run(p, input, 1.1, 0);
+  input.let('Mouse0');
+  run(p, input, 1 / 120, 0);
+  const chargedBack = p.vel.z;
+  check('repulsor recoil (tap < charged)', shots.length === 2 && tapBack > 3 && chargedBack > tapBack * 2, `tap pushed back ${tapBack.toFixed(1)} m/s, charged ${chargedBack.toFixed(1)} m/s, powers ${shots.map((s) => s.power.toFixed(2)).join(' / ')}`);
+
+  // land, then blast the ground at your feet
+  input.hold('KeyC');
+  run(p, input, 4, 0);
+  input.let('KeyC');
+  run(p, input, 0.5, 0);
+  const onGround = p.state === 'grounded';
+  input.hold('Mouse0');
+  run(p, input, 1.1, 0, -1.45);
+  input.let('Mouse0');
+  let maxY = 0;
+  run(p, input, 2, 0, -1.45, () => (maxY = Math.max(maxY, p.pos.y)));
+  check('repulsor jump off the ground', onGround && shots[2]?.hit && maxY > 2.5, `was grounded=${onGround}, shot hit=${shots[2]?.hit}, rose to ${maxY.toFixed(1)} m`);
+}
+
+// stall: whipping the aim around at boost speed bleeds speed
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 400, 600));
+  input.hold('Space');
+  run(p, input, 0.1, 0);
+  input.let('Space');
+  input.hold('ShiftLeft');
+  run(p, input, 5, 0);
+  const before = p.speed;
+  let stalled = false;
+  run(p, input, 1.2, Math.PI * 0.85, 0, () => p.stalling && (stalled = true));
+  check('hard turn at speed stalls', stalled && p.speed < before * 0.8, `speed ${before.toFixed(0)} -> ${p.speed.toFixed(0)} m/s, stalled=${stalled}`);
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);

@@ -17,9 +17,11 @@ const CONTROLS = `
   <div><b>W A S D</b> move in hover · <b>hold W</b> to start flying</div>
   <div><b>In flight:</b> steer with the mouse · <b>W</b> more thrust · <b>A/D</b> strafe</div>
   <div><b>Shift</b> boost (break the sound barrier!) · <b>S</b> air brake back to hover</div>
+  <div><b>Left click</b> repulsor blast · <b>hold</b> to charge a big one · <b>Right click</b> aim</div>
+  <div>Blast the ground to launch yourself · blasts push you back (recoil)</div>
   <div><b>F</b> cut / relight thrusters · <b>Space</b> while falling: relight</div>
   <div><b>Crash or land too hard</b> and you ragdoll · <b>G</b> go limp</div>
-  <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>F1</b> debug · <b>Esc</b> pause</div>`;
+  <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>M</b> sound · <b>F1</b> debug · <b>Esc</b> pause</div>`;
 
 /** Plain DOM overlay: start/pause screen, crosshair, speed/state readout, messages. */
 export class Hud {
@@ -27,6 +29,8 @@ export class Hud {
   private stats: HTMLDivElement;
   private message: HTMLDivElement;
   private debug: HTMLDivElement;
+  private charge: HTMLDivElement;
+  private chargeFill: HTMLDivElement;
   private messageTimer = 0;
   private fpsFrames = 0;
   private fpsTime = 0;
@@ -37,6 +41,7 @@ export class Hud {
     parent.insertAdjacentHTML(
       'beforeend',
       `<div class="crosshair"></div>
+       <div class="charge"><div></div></div>
        <div class="stats"></div>
        <div class="message"></div>
        <div class="debug"></div>
@@ -53,6 +58,8 @@ export class Hud {
     this.stats = parent.querySelector('.stats')!;
     this.message = parent.querySelector('.message')!;
     this.debug = parent.querySelector('.debug')!;
+    this.charge = parent.querySelector('.charge')!;
+    this.chargeFill = this.charge.querySelector('div')!;
     this.overlay.addEventListener('click', onStart);
   }
 
@@ -71,8 +78,15 @@ export class Hud {
     this.stats.innerHTML =
       `<div class="speed">${kmh}<span> km/h</span></div>` +
       (player.speed > 60 ? `<div class="mach">Mach ${(player.speed / 110).toFixed(2)}</div>` : '') +
-      `<div>${STATE_LABEL[player.state]}${player.boosting ? ' · BOOST' : ''}</div>` +
+      `<div>${STATE_LABEL[player.state]}${player.boosting ? ' · BOOST' : ''}${player.stalling ? ' <span class="stall">STALL</span>' : ''}</div>` +
       `<div>Height ${Math.round(player.pos.y)} m</div>`;
+
+    const charging = player.charging && player.charge > 0.15;
+    this.charge.style.opacity = charging ? '1' : '0';
+    if (charging) {
+      this.chargeFill.style.width = `${Math.round(player.charge * 100)}%`;
+      this.charge.classList.toggle('full', player.charge >= 1);
+    }
 
     if (this.messageTimer > 0) {
       this.messageTimer -= dt;
