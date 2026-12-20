@@ -56,6 +56,8 @@ export class PlayerVisual {
   private halos: { sprite: THREE.Sprite; base: number; kind: 'thrust' | 'body' }[] = [];
   private M: HeroMaterials;
   private glowLevel = 1;
+  /** thruster metal temperature 0..1 (heats under hard thrust, cools slowly) */
+  private heat = 0;
   private glowLight: THREE.PointLight;
   private runPhase = 0;
   private time = 0;
@@ -289,6 +291,15 @@ export class PlayerVisual {
     const target = player.powered ? 1.4 + this.flameAmount * 0.45 + this.ignitionKick : 0.55;
     this.glowLevel += (target - this.glowLevel) * Math.min(1, dt * 6);
     this.setGlow(this.glowLevel);
+
+    // energy flowing along the light strips, faster with more thrust
+    const pulseMap = this.M.pulse.emissiveMap;
+    if (pulseMap) pulseMap.offset.y -= dt * (0.35 + this.flameAmount * 0.6);
+
+    // nozzle rims heat up orange under hard thrust and take a while to cool
+    const hot = player.powered ? THREE.MathUtils.clamp((this.flameAmount - 0.7) / 2.2, 0, 1) : 0;
+    this.heat += (hot - this.heat) * Math.min(1, dt * (hot > this.heat ? 0.9 : 0.3));
+    this.M.heat.emissiveIntensity = this.heat * this.heat * 3;
     for (const h of this.halos) {
       const mat = h.sprite.material;
       if (h.kind === 'thrust') {
@@ -307,6 +318,7 @@ export class PlayerVisual {
   private setGlow(level: number) {
     this.M.glow.emissiveIntensity = 1.4 * level;
     this.M.visor.emissiveIntensity = 1.6 + level;
+    this.M.pulse.emissiveIntensity = 1.8 * level;
   }
 
   /** The shooting arm points at the target (overrides the pose for that arm). */
