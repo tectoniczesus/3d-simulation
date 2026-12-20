@@ -100,7 +100,7 @@ export class Sun {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-        if (done.has(m)) continue;
+        if (done.has(m) || m.userData.noShadowSetup) continue;
         done.add(m);
         if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhongMaterial || m instanceof THREE.MeshLambertMaterial) {
           // CSM replaces the material's shader hook: keep any hook it already had

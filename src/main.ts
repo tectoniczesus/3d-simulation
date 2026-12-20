@@ -11,6 +11,7 @@ import { makeRayHit } from './world/Collision';
 import { Sun, SUN_DIR } from './fx/Sun';
 import { makeSkyEnvironment } from './player/HeroModel';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
+import { GasParticles } from './fx/Exhaust';
 
 const app = document.getElementById('app')!;
 
@@ -55,7 +56,9 @@ input.onLockChange = (locked) => {
 };
 
 // --- effects
-const exhaust = new Particles(scene, 1200, 0.5, 'thrust', 4, 0);
+// thruster gas: glowing hot exhaust, and the spent vapor it leaves hanging in the air
+const exhaust = new GasParticles(scene, 900, 'hot', 4, 0);
+const spentGas = new GasParticles(scene, 700, 'vapor', 2.2, 0.7);
 const sparks = new Particles(scene, 500, 0.35, 'spark', 1.5, 22);
 const dust = new Particles(scene, 500, 3.2, 'dust', 1.6, -1.5);
 const contrails = visual.nozzles.map((n) => new Contrail(scene, n.hand === 0 ? 0.32 : 0.2));
@@ -175,11 +178,19 @@ function frame(now: number) {
     n.anchor.getWorldPosition(_p);
     n.anchor.getWorldQuaternion(_q);
     _d.set(0, -1, 0).applyQuaternion(_q);
-    // exhaust mostly rides along with you and dies quickly, so jets stay short at any speed
-    const count = Math.floor(flame * 1.2 + Math.random() * 1.5);
-    _v.copy(_d).multiplyScalar(7 + flame * 3).addScaledVector(player.vel, 0.92);
-    const life = 0.22 / (1 + speed / 35);
-    exhaust.emit(_p, _v, count, 1.2, life * 0.6, life, player.vel);
+    // hot exhaust mostly rides along with you and dies quickly, so jets stay short at any speed
+    const count = Math.floor(flame * 1.4 + Math.random() * 1.8);
+    _v.copy(_d).multiplyScalar(8 + flame * 3).addScaledVector(player.vel, 0.92);
+    const life = 0.24 / (1 + speed / 35);
+    _p.addScaledVector(_d, 0.08);
+    exhaust.emit(_p, _v, count, 1.4, life * 0.6, life, 0.07, 0.42, player.vel, fdt);
+    // spent gas: leaves the jet's tip slower than you, so it hangs behind as a trail,
+    // swells, slows down, rises a little and thins out
+    if (Math.random() < (0.45 + flame * 0.15) / (1 + speed / 60)) {
+      _p.addScaledVector(_d, 0.35 + flame * 0.1);
+      _v.copy(_d).multiplyScalar(4 + flame * 2).addScaledVector(player.vel, 0.55);
+      spentGas.emit(_p, _v, 1, 1.2, 0.9, 1.8, 0.18, 1.3 + flame * 0.3, player.vel, fdt);
+    }
   }
 
   // thruster wash: dust blown off the ground below you
@@ -212,7 +223,8 @@ function frame(now: number) {
   _center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
   vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
 
-  exhaust.update(fdt);
+  exhaust.update(fdt, camera, renderer.domElement.height);
+  spentGas.update(fdt, camera, renderer.domElement.height);
   sparks.update(fdt);
   dust.update(fdt);
   shockwaves.update(fdt);

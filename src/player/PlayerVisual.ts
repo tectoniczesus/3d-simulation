@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ThrustPlume } from '../fx/Exhaust';
 import { CONFIG } from '../config';
 import { BODY_CENTER, type Player } from './Player';
 import { J } from './Ragdoll';
@@ -37,6 +38,7 @@ const _e = new THREE.Euler();
 export interface Nozzle {
   anchor: THREE.Object3D;
   flame: THREE.Group;
+  plume: ThrustPlume;
   /** -1 left hand, 1 right hand, 0 boot */
   hand: number;
   /** flame currently drawn (the shooting hand's thruster is off) */
@@ -210,7 +212,6 @@ export class PlayerVisual {
   /** extra flame right after ignition, decays quickly */
   private ignitionKick = 0;
   private chargeGlow: THREE.Mesh;
-  private diamonds: THREE.Mesh[] = [];
 
   private pistons: Piston[] = [];
 
@@ -425,43 +426,11 @@ export class PlayerVisual {
     this.halos.push({ sprite, base: size, kind });
   }
 
-  /** Flame cones (outer blue + inner white core) pointing down the anchor's -Y. */
+  /** A gas jet (see ThrustPlume) shooting down the anchor's -Y. */
   private addNozzle(anchor: THREE.Object3D, size: number, hand: number) {
-    const flame = new THREE.Group();
-    const cone = (r: number, color: number, opacity: number) => {
-      const g = new THREE.ConeGeometry(r, 1, 12, 1, true);
-      g.rotateX(Math.PI); // tip pointing down -Y
-      g.translate(0, -0.5, 0); // base at the nozzle
-      const m = new THREE.Mesh(
-        g,
-        new THREE.MeshBasicMaterial({
-          color,
-          transparent: true,
-          opacity,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        }),
-      );
-      m.renderOrder = 5;
-      return m;
-    };
-    flame.add(cone(0.075 * size, 0x2fa8ff, 0.65), cone(0.035 * size, 0xe8fbff, 0.9));
-    // shock diamonds: bright knots inside the exhaust, shown when boosting
-    const dGeo = new THREE.SphereGeometry(0.045 * size, 8, 6);
-    for (const f of [0.22, 0.45, 0.68]) {
-      const d = new THREE.Mesh(
-        dGeo,
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
-      );
-      d.position.y = -f;
-      d.visible = false;
-      flame.add(d);
-      this.diamonds.push(d);
-    }
-    flame.visible = false;
-    anchor.add(flame);
-    this.nozzles.push({ anchor, flame, hand, active: false });
+    const plume = new ThrustPlume(0.075 * size, CONFIG.graphics.heatHaze);
+    anchor.add(plume.group);
+    this.nozzles.push({ anchor, flame: plume.group, plume, hand, active: false });
   }
 
   /** Thrusters just lit: flare the flames for a moment. */
@@ -951,15 +920,13 @@ export class PlayerVisual {
       const ph = n.anchor.id * 1.7;
       const flicker = 0.85 + Math.sin(this.time * 47 + ph) * 0.07 + Math.sin(this.time * 31 + ph * 2) * 0.05 + Math.random() * 0.12;
       // compact, hot jets: length grows gently with thrust and is capped
-      const len = Math.min(0.9, (0.18 + a * 0.16) * flicker * (player.boosting ? 1.25 : 1));
-      const width = 0.75 + a * 0.12 + this.ignitionKick * 0.5;
-      n.flame.scale.set(width, len, width);
+      const len = Math.min(0.85, (0.2 + a * 0.15) * flicker * (player.boosting ? 1.3 : 1));
+      const width = 0.8 + a * 0.1 + this.ignitionKick * 0.6;
+      const power = (0.55 + a * 0.4) * flicker;
+      n.plume.set(len, power, player.boosting ? 1 : 0, width, this.time);
     }
-    for (const d of this.diamonds) {
-      d.visible = on && player.boosting;
-      if (d.visible) d.scale.setScalar(0.8 + Math.random() * 0.5);
-    }
-    this.glowLight.intensity = on ? 2 + a * 4 : 0;
+    // the jets light up the suit and the ground, flickering with them
+    this.glowLight.intensity = on ? (2 + a * 4) * (0.9 + Math.random() * 0.2) : 0;
   }
 
   // ---------------------------------------------------------------- ragdoll

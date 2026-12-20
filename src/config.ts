@@ -118,6 +118,7 @@ export const CONFIG = {
     shadowMapSize: 2048,
     shadowDistance: 1000, // how far out buildings still cast shadows
     lensFlare: true,
+    heatHaze: true, // shimmering air behind the thrusters (costs an extra scene pass)
   },
   city: {
     seed: 1337,

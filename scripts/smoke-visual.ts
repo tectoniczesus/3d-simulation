@@ -7,6 +7,7 @@ import { Player } from '../src/player/Player';
 import { PlayerVisual } from '../src/player/PlayerVisual';
 import { FollowCamera } from '../src/camera/FollowCamera';
 import { Sun } from '../src/fx/Sun';
+import { GasParticles } from '../src/fx/Exhaust';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from '../src/fx/Effects';
 
 const layout = generateCity();
@@ -15,7 +16,8 @@ const scene = new THREE.Scene();
 buildCityMeshes(layout, scene);
 const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
-const exhaust = new Particles(scene, 600, 0.5, 'thrust', 4, 0);
+const exhaust = new GasParticles(scene, 600, 'hot', 4, 0);
+const spentGas = new GasParticles(scene, 300, 'vapor', 2.2, 0.7);
 const sparks = new Particles(scene, 300, 0.3, 'spark', 1.5, 22);
 const dust = new Particles(scene, 300, 3, 'dust', 1.6, -1.5);
 const contrails = visual.nozzles.map(() => new Contrail(scene, 0.3));
@@ -98,12 +100,15 @@ for (let i = 0; i < 21 / dt; i++) {
   visual.update(dt, player, player.pos);
   visual.nozzles.forEach((n, k) => {
     n.anchor.getWorldPosition(p);
-    if (n.active) exhaust.emit(p, new THREE.Vector3(0, -20, 0), 1, 2, 0.2, 0.4, player.vel);
+    if (n.active) {
+      exhaust.emit(p, new THREE.Vector3(0, -20, 0), 1, 2, 0.2, 0.4, 0.07, 0.4, player.vel);
+      spentGas.emit(p, new THREE.Vector3(0, -5, 0), 1, 1, 0.9, 1.8, 0.2, 1.4, player.vel);
+    }
     contrails[k].feed(p, 1, player.speed);
     contrails[k].update(dt, cam.position);
   });
   vapor.update(dt, player.pos, player.vel, 0.5);
-  for (const fx of [exhaust, sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
+  for (const fx of [exhaust, spentGas, sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
   cam.camera.updateMatrixWorld();
   sun.update(dt, player.pos);
   seen.add(player.state);
