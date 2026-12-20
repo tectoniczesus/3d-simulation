@@ -7,7 +7,7 @@ import type { World } from '../world/Collision';
  * ("sticks"), each joint a small sphere that collides with the city.
  *
  * Joint positions are in body space (+Y head, +Z facing, +X right), matching
- * the placeholder hero in PlayerVisual, with the origin at the body center.
+ * the hero's rig (HeroModel RIG), with the origin at the body center.
  */
 export const J = {
   head: 0,
@@ -31,18 +31,18 @@ const LOCAL: [number, number, number][] = [
   [0, 0.72, 0], // head
   [0, 0.5, 0], // neck
   [0, -0.05, 0], // pelvis
-  [-0.33, 0.45, 0], // shoulder L
-  [-0.33, 0.12, 0], // elbow L
-  [-0.33, -0.21, 0], // hand L
-  [0.33, 0.45, 0], // shoulder R
-  [0.33, 0.12, 0], // elbow R
-  [0.33, -0.21, 0], // hand R
-  [-0.13, -0.15, 0], // hip L
-  [-0.13, -0.53, 0], // knee L
-  [-0.13, -0.88, 0], // foot L
-  [0.13, -0.15, 0], // hip R
-  [0.13, -0.53, 0], // knee R
-  [0.13, -0.88, 0], // foot R
+  [-0.215, 0.45, 0], // shoulder L
+  [-0.215, 0.16, 0], // elbow L
+  [-0.215, -0.147, 0], // hand L (palm)
+  [0.215, 0.45, 0], // shoulder R
+  [0.215, 0.16, 0], // elbow R
+  [0.215, -0.147, 0], // hand R
+  [-0.1, -0.11, 0], // hip L
+  [-0.1, -0.51, 0], // knee L
+  [-0.1, -0.87, 0], // foot L (ankle)
+  [0.1, -0.11, 0], // hip R
+  [0.1, -0.51, 0], // knee R
+  [0.1, -0.87, 0], // foot R (ankle)
 ];
 
 const RADII = [0.19, 0.12, 0.18, 0.1, 0.08, 0.08, 0.1, 0.08, 0.08, 0.1, 0.09, 0.09, 0.1, 0.09, 0.09];

@@ -165,7 +165,7 @@ function frame(now: number) {
 
   const [mx, my] = input.consumeMouse();
   cam.update(dt, mx, my, renderPos, speed);
-  visual.update(fdt, player, renderPos);
+  visual.update(fdt, player, renderPos, cam.forward);
 
   // thruster exhaust from each active nozzle (hands and boots)
   const flame = visual.flame;

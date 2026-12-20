@@ -5,8 +5,12 @@ import { J } from './Ragdoll';
 import { softDot } from '../fx/Effects';
 import {
   RIG,
+  buildBoot,
   buildForearm,
+  buildHand,
   buildHead,
+  buildNeck,
+  buildPelvis,
   buildShin,
   buildThigh,
   buildTorso,
@@ -16,6 +20,7 @@ import {
 } from './HeroModel';
 
 const AXIS_X = new THREE.Vector3(1, 0, 0);
+const DOWN_Y = new THREE.Vector3(0, -1, 0);
 const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const _q = new THREE.Quaternion();
@@ -23,7 +28,10 @@ const _rollQ = new THREE.Quaternion();
 const _inv = new THREE.Quaternion();
 const _aimQ = new THREE.Quaternion();
 const _local = new THREE.Vector3();
-const DOWN_Y = new THREE.Vector3(0, -1, 0);
+const _kick = new THREE.Vector3();
+const _look = new THREE.Vector3();
+const _shoulder = new THREE.Vector3();
+const _e = new THREE.Euler();
 
 /** A spot that shoots thruster flame along its local -Y axis. */
 export interface Nozzle {
@@ -36,25 +44,110 @@ export interface Nozzle {
 }
 
 /**
- * The armored hero (parts in HeroModel.ts) on a simple rig: shoulders/elbows,
- * hips/knees, animated back fins and calf flaps, with procedural poses per state.
+ * A joint driven by a damped spring toward its pose target, so the body has
+ * momentum: limbs overshoot and settle, lag behind sudden moves, and react to the
+ * body's acceleration (inertia) instead of snapping into poses.
+ */
+class Joint {
+  readonly angle = new THREE.Vector3();
+  readonly vel = new THREE.Vector3();
+  readonly target = new THREE.Vector3();
+  /**
+   * How a change in the body's velocity (body space, m/s) kicks this joint's
+   * angular velocity: rows are the x, y, z rotation axes, columns the velocity axes.
+   */
+  inertia: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  /** limits on the x rotation (elbows / knees don't bend backwards) */
+  minX = -Infinity;
+  maxX = Infinity;
+
+  constructor(
+    readonly obj: THREE.Object3D,
+    private k: number,
+    private zeta: number,
+  ) {}
+
+  kick(dv: THREE.Vector3, scale: number) {
+    const m = this.inertia;
+    this.vel.x += (m[0] * dv.x + m[1] * dv.y + m[2] * dv.z) * scale;
+    this.vel.y += (m[3] * dv.x + m[4] * dv.y + m[5] * dv.z) * scale;
+    this.vel.z += (m[6] * dv.x + m[7] * dv.y + m[8] * dv.z) * scale;
+  }
+
+  step(dt: number, stiffness: number) {
+    const k = this.k * stiffness;
+    const c = 2 * Math.sqrt(k) * this.zeta;
+    const a = this.angle;
+    const v = this.vel;
+    const t = this.target;
+    v.x += (k * (t.x - a.x) - c * v.x) * dt;
+    v.y += (k * (t.y - a.y) - c * v.y) * dt;
+    v.z += (k * (t.z - a.z) - c * v.z) * dt;
+    a.addScaledVector(v, dt);
+    if (a.x < this.minX) {
+      a.x = this.minX;
+      if (v.x < 0) v.x *= -0.3;
+    } else if (a.x > this.maxX) {
+      a.x = this.maxX;
+      if (v.x > 0) v.x *= -0.3;
+    }
+  }
+
+  apply() {
+    this.obj.rotation.set(this.angle.x, this.angle.y, this.angle.z);
+  }
+
+  /** Take over whatever rotation the object was given from outside (e.g. aiming). */
+  sync() {
+    _e.setFromQuaternion(this.obj.quaternion);
+    this.angle.set(_e.x, _e.y, _e.z);
+    this.vel.multiplyScalar(0.5);
+  }
+
+  set(x: number, y = 0, z = 0) {
+    this.target.set(x, y, z);
+  }
+}
+
+interface Hand {
+  side: number;
+  wrist: Joint;
+  fingers: THREE.Group[][];
+  curl: number;
+}
+
+/**
+ * The armored hero (parts in HeroModel.ts) on a jointed rig: pelvis, spine, neck,
+ * shoulders/elbows/wrists, fingers, hips/knees/ankles. Every joint is a spring, so
+ * poses blend with weight and the body reacts to acceleration and impacts.
  * Local axes: +Y = head, +Z = chest/facing, +X = right.
  */
 export class PlayerVisual {
   readonly root = new THREE.Group();
   readonly nozzles: Nozzle[] = [];
-  private armL = new THREE.Group();
-  private armR = new THREE.Group();
-  private legL = new THREE.Group();
-  private legR = new THREE.Group();
-  private elbowL = new THREE.Group();
-  private elbowR = new THREE.Group();
-  private kneeL = new THREE.Group();
-  private kneeR = new THREE.Group();
+  private M: HeroMaterials;
+
+  // rig
+  private pelvis: Joint;
+  private spine: Joint;
+  private neck: Joint;
+  private shoulderL: Joint;
+  private shoulderR: Joint;
+  private elbowL: Joint;
+  private elbowR: Joint;
+  private hipL: Joint;
+  private hipR: Joint;
+  private kneeL: Joint;
+  private kneeR: Joint;
+  private ankleL: Joint;
+  private ankleR: Joint;
+  private joints: Joint[] = [];
+  private hands: Hand[] = [];
+  private chest: THREE.Group;
   private fins: THREE.Group[] = [];
   private flaps: THREE.Group[] = [];
+
   private halos: { sprite: THREE.Sprite; base: number; kind: 'thrust' | 'body' }[] = [];
-  private M: HeroMaterials;
   private glowLevel = 1;
   /** thruster metal temperature 0..1 (heats under hard thrust, cools slowly) */
   private heat = 0;
@@ -66,7 +159,13 @@ export class PlayerVisual {
   private ignitionKick = 0;
   private chargeGlow: THREE.Mesh;
   private diamonds: THREE.Mesh[] = [];
-  private shoulderL = new THREE.Vector3();
+
+  // body dynamics
+  private lastVel = new THREE.Vector3();
+  private hasLastVel = false;
+  private breathPhase = 0;
+  private effort = 0;
+  private lastState = '';
 
   // ragdoll version of the body (the same parts, placed on the ragdoll joints each frame)
   private ragdollGroup = new THREE.Group();
@@ -77,43 +176,100 @@ export class PlayerVisual {
 
   constructor(scene: THREE.Scene) {
     const M = (this.M = makeHeroMaterials());
-
-    // --- torso and head
-    const torso = buildTorso(M);
-    this.fins = torso.fins;
-    const head = buildHead(M);
-    head.position.y = RIG.headY;
-    this.root.add(torso.group, head);
-    this.addHalo(torso.chestCore, 0.3, 'body', 0, 0, 0.03);
-    this.addHalo(head, 0.34, 'body', 0, 0.025, 0.17);
-
-    // --- arms: shoulder -> elbow -> palm thruster
-    const arm = (side: number, shoulder: THREE.Group, elbow: THREE.Group) => {
-      shoulder.position.set(side * RIG.shoulderX, RIG.shoulderY, 0);
-      shoulder.add(buildUpperArm(M, side));
-      elbow.position.y = -RIG.upperArm;
-      elbow.add(buildForearm(M, side));
-      shoulder.add(elbow);
-      const n = this.addNozzle(elbow, -RIG.forearm, 0.55, side);
-      this.addHalo(n, 0.32, 'thrust', 0, -0.03, 0);
+    const joint = (obj: THREE.Object3D, k: number, zeta: number) => {
+      const j = new Joint(obj, k, zeta);
+      this.joints.push(j);
+      return j;
     };
-    // --- legs: hip -> knee -> sole thruster
-    const leg = (side: number, hip: THREE.Group, knee: THREE.Group) => {
+
+    // --- pelvis -> legs
+    const pelvisObj = new THREE.Group();
+    pelvisObj.add(buildPelvis(M));
+    this.root.add(pelvisObj);
+    this.pelvis = joint(pelvisObj, 220, 0.8);
+
+    const leg = (side: number) => {
+      const hip = new THREE.Group();
       hip.position.set(side * RIG.hipX, RIG.hipY, 0);
       hip.add(buildThigh(M, side));
+      const knee = new THREE.Group();
       knee.position.y = -RIG.thigh;
       const shin = buildShin(M);
       this.flaps.push(shin.flap);
       knee.add(shin.group);
+      const ankle = new THREE.Group();
+      ankle.position.y = -RIG.shin;
+      const boot = buildBoot(M);
+      ankle.add(boot.group);
+      knee.add(ankle);
       hip.add(knee);
-      const n = this.addNozzle(knee, -RIG.shin, 1, 0);
-      this.addHalo(n, 0.42, 'thrust', 0, -0.03, 0);
+      pelvisObj.add(hip);
+      this.addNozzle(boot.sole, 0.6, 0);
+      this.addHalo(boot.sole, 0.3, 'thrust', 0, -0.02, 0);
+      const h = joint(hip, 110, 0.5);
+      const k = joint(knee, 130, 0.5);
+      const a = joint(ankle, 200, 0.7);
+      k.minX = -0.05;
+      k.maxX = 2.5;
+      // inertia: legs swing back when you accelerate forward, out when you accelerate sideways
+      h.inertia = [0, 0, 0.05, 0, 0, 0, -0.04, 0, 0];
+      k.inertia = [0, 0.05, 0.03, 0, 0, 0, 0, 0, 0]; // knees give under upward pushes (landings)
+      return [h, k, a];
     };
-    arm(-1, this.armL, this.elbowL);
-    arm(1, this.armR, this.elbowR);
-    leg(-1, this.legL, this.kneeL);
-    leg(1, this.legR, this.kneeR);
-    this.root.add(this.armL, this.armR, this.legL, this.legR);
+    [this.hipL, this.kneeL, this.ankleL] = leg(-1);
+    [this.hipR, this.kneeR, this.ankleR] = leg(1);
+
+    // --- spine -> chest, neck/head, arms
+    const spineObj = new THREE.Group();
+    spineObj.position.y = RIG.waistY;
+    const torso = buildTorso(M);
+    this.chest = torso.chest;
+    this.fins = torso.fins;
+    spineObj.add(torso.group);
+    this.root.add(spineObj);
+    this.spine = joint(spineObj, 170, 0.55);
+    this.spine.inertia = [0, 0.012, -0.025, 0, 0, 0, 0.02, 0, 0]; // chest lags behind, slumps on landing
+    this.addHalo(torso.chestCore, 0.24, 'body', 0, 0, 0.02);
+
+    const neckObj = new THREE.Group();
+    neckObj.position.y = RIG.neckY;
+    neckObj.add(buildNeck(M));
+    const head = buildHead(M);
+    head.position.y = RIG.headY;
+    neckObj.add(head);
+    spineObj.add(neckObj);
+    this.neck = joint(neckObj, 140, 0.6);
+    this.neck.inertia = [0, 0.015, -0.02, 0, 0, 0, 0.015, 0, 0];
+    this.addHalo(head, 0.26, 'body', 0, 0.033, 0.13);
+
+    const arm = (side: number) => {
+      const shoulder = new THREE.Group();
+      shoulder.position.set(side * RIG.shoulderX, RIG.shoulderY, 0);
+      shoulder.add(buildUpperArm(M, side));
+      const elbow = new THREE.Group();
+      elbow.position.y = -RIG.upperArm;
+      elbow.add(buildForearm(M, side));
+      const wrist = new THREE.Group();
+      wrist.position.y = -RIG.forearm;
+      const hand = buildHand(M, side);
+      wrist.add(hand.group);
+      elbow.add(wrist);
+      shoulder.add(elbow);
+      spineObj.add(shoulder);
+      this.addNozzle(hand.palm, 0.4, side);
+      this.addHalo(hand.palm, 0.24, 'thrust', 0, -0.015, 0);
+      const s = joint(shoulder, 90, 0.45);
+      const e = joint(elbow, 110, 0.5);
+      const w = joint(wrist, 240, 0.8);
+      e.minX = -2.4;
+      e.maxX = 0.05;
+      s.inertia = [0, 0, 0.06, 0, 0, 0, -0.05, 0, 0];
+      e.inertia = [0, 0.02, 0.03, 0, 0, 0, 0, 0, 0];
+      this.hands.push({ side, wrist: w, fingers: hand.fingers, curl: 0.5 });
+      return [s, e];
+    };
+    [this.shoulderL, this.elbowL] = arm(-1);
+    [this.shoulderR, this.elbowR] = arm(1);
 
     this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
     this.glowLight.position.y = -1.0;
@@ -123,36 +279,62 @@ export class PlayerVisual {
     // ball of energy that grows in the palm while charging a repulsor blast
     this.chargeGlow = new THREE.Mesh(
       new THREE.SphereGeometry(1, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xaef6ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0xd8f6ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     this.chargeGlow.visible = false;
     scene.add(this.chargeGlow);
 
-    // --- ragdoll body: same parts, placed on the ragdoll joints each frame
-    const rTorso = buildTorso(M).group;
-    rTorso.position.y = -0.225; // the group sits between neck and pelvis, the parts are relative to the body center
-    this.ragTorso.add(rTorso);
+    this.buildRagdollBody(M);
+    scene.add(this.ragdollGroup);
+  }
+
+  private buildRagdollBody(M: HeroMaterials) {
+    // torso: pelvis + chest + neck in one piece, centered between the neck and pelvis joints
+    const t = new THREE.Group();
+    t.add(buildPelvis(M));
+    const spine = buildTorso(M).group;
+    spine.position.y = RIG.waistY;
+    const neck = buildNeck(M);
+    neck.position.y = RIG.neckY;
+    spine.add(neck);
+    t.add(spine);
+    t.position.y = -0.225;
+    this.ragTorso.add(t);
     this.ragHead.add(buildHead(M));
     const bone = (a: number, b: number, part: THREE.Group, len: number) => {
       this.ragBones.push({ a, b, mesh: part, len });
       this.ragdollGroup.add(part);
     };
+    const forearm = (side: number) => {
+      const g = buildForearm(M, side);
+      const hand = buildHand(M, side);
+      hand.group.position.y = -RIG.forearm;
+      for (const f of hand.fingers) for (const s of f) s.rotation.z += -side * 0.6; // limp, half-curled
+      g.add(hand.group);
+      return g;
+    };
+    const shin = () => {
+      const g = buildShin(M).group;
+      const boot = buildBoot(M).group;
+      boot.position.y = -RIG.shin;
+      g.add(boot);
+      return g;
+    };
     bone(J.shL, J.elL, buildUpperArm(M, -1), RIG.upperArm);
-    bone(J.elL, J.haL, buildForearm(M, -1), RIG.forearm);
+    bone(J.elL, J.haL, forearm(-1), RIG.forearm - RIG.palmY);
     bone(J.shR, J.elR, buildUpperArm(M, 1), RIG.upperArm);
-    bone(J.elR, J.haR, buildForearm(M, 1), RIG.forearm);
+    bone(J.elR, J.haR, forearm(1), RIG.forearm - RIG.palmY);
     bone(J.hipL, J.knL, buildThigh(M, -1), RIG.thigh);
-    bone(J.knL, J.ftL, buildShin(M).group, RIG.shin);
+    bone(J.knL, J.ftL, shin(), RIG.shin);
     bone(J.hipR, J.knR, buildThigh(M, 1), RIG.thigh);
-    bone(J.knR, J.ftR, buildShin(M).group, RIG.shin);
+    bone(J.knR, J.ftR, shin(), RIG.shin);
     this.ragdollGroup.add(this.ragTorso, this.ragHead);
     this.ragdollGroup.visible = false;
-    scene.add(this.ragdollGroup);
   }
 
   /** Reflections for the armor (a prefiltered sky; see makeSkyEnvironment). */
   setEnvironment(env: THREE.Texture) {
-    for (const m of [this.M.under, this.M.armor, this.M.plate, this.M.accent]) {
+    for (const m of [this.M.under, this.M.armor, this.M.plate, this.M.accent, this.M.heat]) {
       m.envMap = env;
       m.envMapIntensity = 1.1;
       m.needsUpdate = true;
@@ -171,11 +353,8 @@ export class PlayerVisual {
     this.halos.push({ sprite, base: size, kind });
   }
 
-  /** Flame cones (outer blue + inner white core) pointing down the limb's -Y. */
-  private addNozzle(parent: THREE.Group, y: number, size: number, hand: number) {
-    const anchor = new THREE.Object3D();
-    anchor.position.y = y;
-    parent.add(anchor);
+  /** Flame cones (outer blue + inner white core) pointing down the anchor's -Y. */
+  private addNozzle(anchor: THREE.Object3D, size: number, hand: number) {
     const flame = new THREE.Group();
     const cone = (r: number, color: number, opacity: number) => {
       const g = new THREE.ConeGeometry(r, 1, 12, 1, true);
@@ -211,7 +390,6 @@ export class PlayerVisual {
     flame.visible = false;
     anchor.add(flame);
     this.nozzles.push({ anchor, flame, hand, active: false });
-    return anchor;
   }
 
   /** Thrusters just lit: flare the flames for a moment. */
@@ -224,7 +402,10 @@ export class PlayerVisual {
     return this.flameAmount;
   }
 
-  update(dt: number, player: Player, renderPos: THREE.Vector3) {
+  /**
+   * look: where the player is looking (camera forward); the head turns toward it.
+   */
+  update(dt: number, player: Player, renderPos: THREE.Vector3, look?: THREE.Vector3) {
     this.time += dt;
     if (player.state === 'ragdoll') {
       this.root.visible = false;
@@ -232,6 +413,7 @@ export class PlayerVisual {
       this.updateRagdoll(player);
       this.wasRagdoll = true;
       this.flameAmount = 0;
+      this.hasLastVel = false;
       // knocked out: the suit's lights stutter
       const flick = Math.sin(this.time * 23) + Math.sin(this.time * 7.3) > 0.9 ? 0.05 : 0.45 + Math.random() * 0.25;
       this.glowLevel = flick;
@@ -265,13 +447,281 @@ export class PlayerVisual {
     this.root.position.copy(_center);
 
     this.pose(dt, player);
-    this.bend(dt, player);
+    this.headLook(player, look);
+    this.breathe(dt, player);
+    this.simulate(dt, player);
     this.aimArm(dt, player);
+    this.updateHands(dt);
     this.updateFlames(dt, player);
     this.updateSuit(dt, player);
     this.updateCharge(player);
+    this.lastState = player.state;
   }
 
+  // ---------------------------------------------------------------- body physics
+  /** Springs toward the pose, kicked by changes in the body's velocity (inertia). */
+  private simulate(dt: number, player: Player) {
+    // how much the body's velocity changed this frame, in body space
+    if (this.hasLastVel && dt > 0) {
+      _kick.subVectors(player.vel, this.lastVel);
+      _inv.copy(this.root.quaternion).invert();
+      _kick.applyQuaternion(_inv);
+      if (_kick.length() > 25) _kick.setLength(25);
+      // touchdown: a jolt up through the legs, scaled by how hard you came down
+      const landed =
+        (player.state === 'grounded' || player.state === 'landing') && this.lastState !== player.state && this.lastState !== 'rolling';
+      const scale = landed ? 1.6 : 1;
+      for (const j of this.joints) j.kick(_kick, scale);
+    }
+    this.lastVel.copy(player.vel);
+    this.hasLastVel = true;
+
+    // stiffer while running and rolling (quick, athletic), looser in the air
+    const st = player.state;
+    const stiffness = st === 'rolling' ? 5 : st === 'grounded' ? 3 : st === 'landing' ? 2.2 : st === 'freefall' ? 0.8 : 1;
+    const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) for (const j of this.joints) j.step(h, stiffness);
+    for (const j of this.joints) j.apply();
+  }
+
+  /** The head (and a little of the chest) turns toward where you're looking. */
+  private headLook(player: Player, look?: THREE.Vector3) {
+    if (!look) return;
+    if (!player.powered && player.state !== 'grounded' && player.state !== 'landing') return;
+    _inv.copy(this.root.quaternion).invert();
+    _look.copy(look).applyQuaternion(_inv);
+    const yaw = THREE.MathUtils.clamp(Math.atan2(_look.x, _look.z), -1.2, 1.2);
+    const pitch = THREE.MathUtils.clamp(Math.atan2(_look.y, Math.hypot(_look.x, _look.z)), -0.6, 0.95);
+    this.neck.target.y += yaw * 0.75;
+    this.neck.target.x += -pitch * 0.7;
+    this.spine.target.y += yaw * 0.2;
+  }
+
+  /** Breathing: slow at rest, faster after effort (boosting, landing, running). */
+  private breathe(dt: number, player: Player) {
+    const exert =
+      player.boosting || player.state === 'landing' ? 1 : player.state === 'grounded' ? Math.min(1, player.speed / 14) : 0.2;
+    this.effort += (exert - this.effort) * Math.min(1, dt * (exert > this.effort ? 1.5 : 0.15));
+    this.breathPhase += dt * Math.PI * 2 * (0.22 + this.effort * 0.5);
+    const b = Math.sin(this.breathPhase) * (0.6 + this.effort * 0.6);
+    this.chest.scale.set(1 + b * 0.007, 1 + b * 0.004, 1 + b * 0.014);
+    this.neck.target.x += -b * 0.015;
+  }
+
+  // ---------------------------------------------------------------- poses
+  /** Sets every joint's target for the current state (the springs then move toward them). */
+  private pose(dt: number, player: Player) {
+    const L = THREE.MathUtils.lerp;
+    // relaxed defaults; each state overrides
+    this.pelvis.set(0);
+    this.spine.set(0.03);
+    this.neck.set(-0.03);
+    for (const h of this.hands) h.curl = 0.5;
+    let flexL = 0;
+    let flexR = 0;
+
+    switch (player.state) {
+      case 'grounded': {
+        const hs = Math.hypot(player.vel.x, player.vel.z);
+        this.runPhase += dt * (4 + hs * 0.9);
+        const amp = Math.min(hs / 7, 1) * (hs > 10 ? 1.1 : 0.75);
+        const s = Math.sin(this.runPhase) * amp;
+        const c = Math.cos(this.runPhase);
+        // idle weight shift when standing still
+        const idle = 1 - Math.min(1, hs / 2);
+        const sway = Math.sin(this.time * 0.6) * 0.035 * idle;
+        this.pelvis.set(0, s * 0.12, sway);
+        this.spine.set(0.04 + amp * 0.22, -s * 0.18, -sway * 0.6);
+        this.neck.set(-0.04 - amp * 0.2, s * 0.1, sway * 0.3);
+        this.hipL.set(-s * 0.95, 0, -0.03 - idle * 0.03);
+        this.hipR.set(s * 0.95, 0, 0.03 + idle * 0.03);
+        // the knee folds while that leg swings forward through the air
+        this.kneeL.set(0.08 + idle * 0.05 + Math.max(0, -c) * 1.3 * amp + Math.max(0, s) * 0.2);
+        this.kneeR.set(0.08 + idle * 0.05 + Math.max(0, c) * 1.3 * amp + Math.max(0, -s) * 0.2);
+        this.ankleL.set(Math.max(0, s) * 0.35 - 0.05);
+        this.ankleR.set(Math.max(0, -s) * 0.35 - 0.05);
+        this.shoulderL.set(s * 0.85, 0, -0.1);
+        this.shoulderR.set(-s * 0.85, 0, 0.1);
+        this.elbowL.set(-0.25 - amp * 1.0);
+        this.elbowR.set(-0.25 - amp * 1.0);
+        for (const h of this.hands) h.curl = L(0.45, 1.25, Math.min(1, hs / 10));
+        break;
+      }
+      case 'hover': {
+        // the palms steer: arms angle so their thrust pushes the way you're accelerating
+        _inv.copy(this.root.quaternion).invert();
+        _local.copy(player.hoverAccel).applyQuaternion(_inv);
+        const g = 30;
+        const fwd = THREE.MathUtils.clamp(_local.z / g, -0.8, 0.8);
+        const side = THREE.MathUtils.clamp(_local.x / g, -0.8, 0.8);
+        const bob = Math.sin(this.time * 2.2) * 0.04;
+        const takeoff = player.tookOff && player.stateTime < 0.35;
+        this.spine.set(0.04 - fwd * 0.15, 0, -side * 0.1);
+        this.shoulderL.set(0.12 + fwd * 1.0 + bob, 0, -0.32 - side * 0.8);
+        this.shoulderR.set(0.12 + fwd * 1.0 - bob, 0, 0.32 - side * 0.8);
+        this.elbowL.set(-0.22);
+        this.elbowR.set(-0.22);
+        flexL = flexR = 1; // palms out, thrusters firing
+        for (const h of this.hands) h.curl = 0.12;
+        if (takeoff) {
+          this.hipL.set(-0.75, 0, -0.05);
+          this.hipR.set(-0.55, 0, 0.05);
+          this.kneeL.set(1.3);
+          this.kneeR.set(1.0);
+          this.ankleL.set(-0.3);
+          this.ankleR.set(-0.3);
+        } else {
+          // one leg a touch more bent than the other: relaxed, not robotic
+          const hL = 0.06 + fwd * 0.4;
+          const hR = 0.16 + fwd * 0.4;
+          this.hipL.set(hL, 0, -0.05 - side * 0.2);
+          this.hipR.set(hR, 0, 0.05 - side * 0.2);
+          this.kneeL.set(0.2);
+          this.kneeR.set(0.42);
+          // ankles counter the hip + knee bend so the soles keep firing downward
+          this.ankleL.set(-(hL + 0.2) * 0.85);
+          this.ankleR.set(-(hR + 0.42) * 0.85);
+        }
+        break;
+      }
+      case 'flight': {
+        const b = player.brakeBlend * player.brakeBlend * (3 - 2 * player.brakeBlend);
+        const spread = player.boosting ? 0.07 : 0.22;
+        const wob = Math.sin(this.time * 9) * 0.03 + (player.stalling ? Math.sin(this.time * 31) * 0.15 : 0);
+        // flare: palms aimed along your motion, soles turned forward
+        const armBrake = player.brakeLean - Math.PI / 2 - 0.1;
+        const shake = Math.sin(this.time * 23) * 0.04 * b;
+        this.spine.set(L(-0.12, 0.15, b), 0, -player.bank * 0.12);
+        this.shoulderL.set(L(0.13 + wob, armBrake + shake, b), 0, L(-spread, -0.45, b));
+        this.shoulderR.set(L(0.13 - wob, armBrake - shake, b), 0, L(spread, 0.45, b));
+        this.elbowL.set(L(-0.06, -0.18, b));
+        this.elbowR.set(L(-0.06, -0.18, b));
+        flexL = flexR = 1;
+        for (const h of this.hands) h.curl = 0.15;
+        this.hipL.set(L(0.03 + wob, -0.35 + shake, b), 0, L(-0.02, -0.1, b));
+        this.hipR.set(L(0.08 - wob, -0.2 - shake, b), 0, L(0.02, 0.1, b));
+        this.kneeL.set(L(0.05, 0.3, b));
+        this.kneeR.set(L(0.12, 0.42, b));
+        this.ankleL.set(L(0.25, -0.35, b));
+        this.ankleR.set(L(0.25, -0.35, b));
+        break;
+      }
+      case 'landing':
+        // hero landing: one knee down, fist to the ground, other arm out for balance
+        this.spine.set(0.55, 0.1, 0);
+        this.neck.set(-0.45);
+        this.hipL.set(-1.5, 0, -0.08);
+        this.kneeL.set(1.6);
+        this.ankleL.set(-0.1);
+        this.hipR.set(0.65, 0, 0.05);
+        this.kneeR.set(1.05);
+        this.ankleR.set(0.7);
+        this.shoulderR.set(-0.45, 0, 0.12);
+        this.elbowR.set(-0.25);
+        this.shoulderL.set(0.45, 0, -0.95);
+        this.elbowL.set(-0.4);
+        this.hands[1].curl = 1.6; // fist on the ground
+        this.hands[0].curl = 0.35;
+        break;
+      case 'freefall': {
+        // skydiver arch: back arched, arms spread and bent, knees bent, flailing a bit
+        const w = Math.sin(this.time * 13) * 0.18;
+        const w2 = Math.sin(this.time * 11 + 1.3) * 0.18;
+        this.spine.set(-0.3);
+        this.neck.set(-0.55);
+        this.shoulderL.set(-0.45 + w, 0, -1.85 + w2);
+        this.shoulderR.set(-0.45 - w2, 0, 1.85 - w);
+        this.elbowL.set(-0.9);
+        this.elbowR.set(-0.9);
+        this.hipL.set(0.7 + w2, 0, -0.35);
+        this.hipR.set(0.7 - w, 0, 0.35);
+        this.kneeL.set(1.1);
+        this.kneeR.set(1.0);
+        this.ankleL.set(0.4);
+        this.ankleR.set(0.4);
+        for (const h of this.hands) h.curl = 0.3;
+        break;
+      }
+      case 'rolling':
+        this.spine.set(1.0);
+        this.neck.set(0.8);
+        this.shoulderL.set(-1.3, 0, -0.3);
+        this.shoulderR.set(-1.3, 0, 0.3);
+        this.elbowL.set(-1.6);
+        this.elbowR.set(-1.6);
+        this.hipL.set(-1.8);
+        this.hipR.set(-1.6);
+        this.kneeL.set(2.3);
+        this.kneeR.set(2.3);
+        this.ankleL.set(0.5);
+        this.ankleR.set(0.5);
+        for (const h of this.hands) h.curl = 1.3;
+        break;
+      default: {
+        // falling with thrusters off: arms out for balance, legs cycling a little
+        const up = player.vel.y > 0;
+        const w = Math.sin(this.time * 6) * 0.15;
+        this.spine.set(up ? 0.1 : -0.1);
+        this.neck.set(-0.2);
+        this.shoulderL.set(up ? -0.6 : -0.2, 0, -1.2 + w);
+        this.shoulderR.set(up ? -0.6 : -0.2, 0, 1.2 - w);
+        this.elbowL.set(-0.45);
+        this.elbowR.set(-0.45);
+        this.hipL.set((up ? -1.0 : -0.3) + w, 0, -0.06);
+        this.hipR.set((up ? 0.3 : 0.2) - w, 0, 0.06);
+        this.kneeL.set(up ? 1.2 : 0.5);
+        this.kneeR.set(up ? 0.5 : 0.7);
+        this.ankleL.set(0.2);
+        this.ankleR.set(0.2);
+        for (const h of this.hands) h.curl = 0.4;
+      }
+    }
+    // the shooting hand: arm straight, palm open toward the target
+    if (player.aimTime > 0) {
+      const right = player.aimHand > 0;
+      (right ? this.elbowR : this.elbowL).set(0);
+      this.hands[right ? 1 : 0].curl = 0.05;
+      if (right) flexR = 1;
+      else flexL = 1;
+    }
+    // wrist: bend the hand back so the palm faces along the forearm (thruster out)
+    this.hands[0].wrist.set(0.05, 0, -(Math.PI / 2) * flexL);
+    this.hands[1].wrist.set(0.05, 0, (Math.PI / 2) * flexR);
+  }
+
+  /** Fingers close toward each hand's curl amount. */
+  private updateHands(dt: number) {
+    const k = 1 - Math.exp(-14 * dt);
+    for (const h of this.hands) {
+      h.fingers.forEach((chain, f) => {
+        const thumb = f === 4;
+        chain.forEach((seg, i) => {
+          const amount = h.curl * (thumb ? 0.6 : [0.9, 1.15, 0.85][i]);
+          // base of the thumb swings across the palm as the hand closes
+          const z = thumb && i === 0 ? -h.side * (0.35 + amount * 0.7) : -h.side * amount;
+          seg.rotation.z += (z - seg.rotation.z) * k;
+        });
+      });
+    }
+  }
+
+  /** The shooting arm points at the target (overrides the pose for that arm). */
+  private aimArm(dt: number, player: Player) {
+    if (player.aimTime <= 0) return;
+    const joint = player.aimHand > 0 ? this.shoulderR : this.shoulderL;
+    const arm = joint.obj;
+    this.root.updateMatrixWorld(true);
+    arm.getWorldPosition(_shoulder);
+    _local.subVectors(player.aimTarget, _shoulder);
+    arm.parent!.getWorldQuaternion(_inv).invert();
+    _local.applyQuaternion(_inv).normalize();
+    _aimQ.setFromUnitVectors(DOWN_Y, _local);
+    arm.quaternion.slerp(_aimQ, 1 - Math.exp(-30 * dt));
+    joint.sync(); // the spring carries on from here when aiming ends
+  }
+
+  // ---------------------------------------------------------------- suit
   /** Fins, flaps, glow strength and halos. */
   private updateSuit(dt: number, player: Player) {
     const k = 1 - Math.exp(-8 * dt);
@@ -309,7 +759,7 @@ export class PlayerVisual {
         mat.opacity = on ? Math.min(0.9, 0.25 + a * 0.22) : 0;
         h.sprite.scale.setScalar(h.base * (0.8 + a * 0.25) * (0.92 + Math.random() * 0.16));
       } else {
-        mat.opacity = 0.22 * this.glowLevel;
+        mat.opacity = 0.2 * this.glowLevel;
         h.sprite.scale.setScalar(h.base * (1 + Math.sin(this.time * 3) * 0.05));
       }
     }
@@ -321,19 +771,6 @@ export class PlayerVisual {
     this.M.pulse.emissiveIntensity = 1.8 * level;
   }
 
-  /** The shooting arm points at the target (overrides the pose for that arm). */
-  private aimArm(dt: number, player: Player) {
-    if (player.aimTime <= 0) return;
-    const arm = player.aimHand > 0 ? this.armR : this.armL;
-    this.root.updateMatrixWorld(true);
-    arm.getWorldPosition(this.shoulderL);
-    _local.subVectors(player.aimTarget, this.shoulderL);
-    _inv.copy(this.root.quaternion).invert();
-    _local.applyQuaternion(_inv).normalize();
-    _aimQ.setFromUnitVectors(DOWN_Y, _local);
-    arm.quaternion.slerp(_aimQ, 1 - Math.exp(-30 * dt));
-  }
-
   private updateCharge(player: Player) {
     const show = player.charging && player.charge > 0.15 && player.state !== 'ragdoll';
     this.chargeGlow.visible = show;
@@ -341,7 +778,7 @@ export class PlayerVisual {
     const hand = this.nozzles.find((n) => n.hand === 1)!;
     hand.anchor.getWorldPosition(this.chargeGlow.position);
     const pulse = 1 + Math.sin(this.time * 30) * 0.12;
-    this.chargeGlow.scale.setScalar((0.05 + player.charge * 0.2) * pulse);
+    this.chargeGlow.scale.setScalar((0.04 + player.charge * 0.16) * pulse);
   }
 
   private updateFlames(dt: number, player: Player) {
@@ -370,160 +807,7 @@ export class PlayerVisual {
     this.glowLight.intensity = on ? 2 + a * 4 : 0;
   }
 
-  private pose(dt: number, player: Player) {
-    const k = 1 - Math.exp(-12 * dt);
-    const aiming = player.aimTime > 0 ? (player.aimHand > 0 ? this.armR : this.armL) : null;
-    const set = (g: THREE.Group, x: number, z = 0) => {
-      if (g === aiming) return;
-      g.rotation.x += (x - g.rotation.x) * k;
-      g.rotation.y += (0 - g.rotation.y) * k;
-      g.rotation.z += (z - g.rotation.z) * k;
-    };
-    switch (player.state) {
-      case 'grounded': {
-        const hs = Math.hypot(player.vel.x, player.vel.z);
-        this.runPhase += dt * (4 + hs * 0.9);
-        const amp = Math.min(hs / 7, 1) * (hs > 10 ? 1.1 : 0.7);
-        const s = Math.sin(this.runPhase) * amp;
-        set(this.legL, -s);
-        set(this.legR, s);
-        set(this.armL, s * 0.9, -0.12);
-        set(this.armR, -s * 0.9, 0.12);
-        break;
-      }
-      case 'hover': {
-        // the palms steer: they angle so their flames push you the way you're accelerating
-        _inv.copy(this.root.quaternion).invert();
-        _local.copy(player.hoverAccel).applyQuaternion(_inv);
-        const g = 30;
-        const fwd = THREE.MathUtils.clamp(_local.z / g, -0.8, 0.8); // + = accelerating forward
-        const side = THREE.MathUtils.clamp(_local.x / g, -0.8, 0.8); // + = accelerating right
-        const bob = Math.sin(this.time * 2.2) * 0.05;
-        set(this.armL, 0.15 + fwd * 1.1 + bob, -0.38 - side * 0.9);
-        set(this.armR, 0.15 + fwd * 1.1 - bob, 0.38 - side * 0.9);
-        if (player.tookOff && player.stateTime < 0.35) {
-          // takeoff: knees bent from the push
-          set(this.legL, -0.7);
-          set(this.legR, -0.5);
-        } else {
-          set(this.legL, 0.1 + fwd * 0.5, -0.06 - side * 0.25);
-          set(this.legR, 0.22 + fwd * 0.5, 0.06 - side * 0.25);
-        }
-        break;
-      }
-      case 'flight': {
-        // head-first pose: arms back along the body (palms push backwards), tighter when boosting
-        const spread = player.boosting ? 0.08 : 0.28;
-        const wob = Math.sin(this.time * 9) * 0.03 + (player.stalling ? Math.sin(this.time * 31) * 0.15 : 0);
-        // flare pose: palms aimed along your motion (in the body's frame that's
-        // lean - 90 degrees), legs straight out front so the boots fire forward too
-        const b = player.brakeBlend * player.brakeBlend * (3 - 2 * player.brakeBlend);
-        const armBrake = player.brakeLean - Math.PI / 2 - 0.1;
-        const shake = Math.sin(this.time * 23) * 0.04 * b; // buffeting against the air
-        const L = THREE.MathUtils.lerp;
-        set(this.armL, L(0.12 + wob, armBrake + shake, b), L(-spread, -0.45, b));
-        set(this.armR, L(0.12 - wob, armBrake - shake, b), L(spread, 0.45, b));
-        set(this.legL, L(0.05 + wob, -0.3 + shake, b), L(-0.04, -0.12, b));
-        set(this.legR, L(0.12 - wob, -0.18 - shake, b), L(0.04, 0.12, b));
-        break;
-      }
-      case 'landing':
-        // hero landing: one knee down, fist to the ground, other arm out
-        set(this.legL, -1.5);
-        set(this.legR, 0.7);
-        set(this.armR, -0.35, 0.15);
-        set(this.armL, 0.5, -0.9);
-        break;
-      case 'freefall': {
-        // skydiver arch: arms spread toward the head, knees bent, a bit of flailing
-        const w = Math.sin(this.time * 13) * 0.18;
-        const w2 = Math.sin(this.time * 11 + 1.3) * 0.18;
-        set(this.armL, -0.5 + w, -1.9 + w2);
-        set(this.armR, -0.5 - w2, 1.9 - w);
-        set(this.legL, 0.7 + w2, -0.35);
-        set(this.legR, 0.7 - w, 0.35);
-        break;
-      }
-      case 'rolling':
-        set(this.armL, -1.3, -0.3);
-        set(this.armR, -1.3, 0.3);
-        set(this.legL, -1.7);
-        set(this.legR, -1.5);
-        break;
-      default: {
-        // falling with thrusters off: arms out for balance
-        const up = player.vel.y > 0;
-        set(this.armL, up ? -0.6 : -0.2, -1.2);
-        set(this.armR, up ? -0.6 : -0.2, 1.2);
-        set(this.legL, up ? -1.0 : -0.3);
-        set(this.legR, up ? 0.3 : 0.2);
-      }
-    }
-  }
-
-  /** Elbows (negative = forearm forward) and knees (positive = shin back) for each state. */
-  private bend(dt: number, player: Player) {
-    const k = 1 - Math.exp(-12 * dt);
-    const aiming = player.aimTime > 0 ? (player.aimHand > 0 ? this.elbowR : this.elbowL) : null;
-    const set = (g: THREE.Group, x: number) => {
-      const t = g === aiming ? 0 : x; // the shooting arm locks straight
-      g.rotation.x += (t - g.rotation.x) * k;
-    };
-    let eL = 0;
-    let eR = 0;
-    let kL = 0;
-    let kR = 0;
-    switch (player.state) {
-      case 'grounded': {
-        const hs = Math.hypot(player.vel.x, player.vel.z);
-        const amp = Math.min(hs / 7, 1);
-        const s = Math.sin(this.runPhase);
-        eL = eR = -0.25 - amp * 0.9;
-        // the knee folds while that leg swings forward through the air
-        kL = 0.1 + Math.max(0, -Math.cos(this.runPhase)) * 1.3 * amp + Math.max(0, s) * 0.2 * amp;
-        kR = 0.1 + Math.max(0, Math.cos(this.runPhase)) * 1.3 * amp + Math.max(0, -s) * 0.2 * amp;
-        break;
-      }
-      case 'hover': {
-        const takeoff = player.tookOff && player.stateTime < 0.35;
-        eL = eR = -0.25 + Math.sin(this.time * 2.2) * 0.04;
-        kL = takeoff ? 1.3 : 0.22;
-        kR = takeoff ? 1.0 : 0.38;
-        break;
-      }
-      case 'flight': {
-        const b = player.brakeBlend;
-        eL = eR = -0.05 - b * 0.15;
-        kL = 0.04 + b * 0.25;
-        kR = 0.1 + b * 0.35;
-        break;
-      }
-      case 'landing':
-        eL = -0.5;
-        eR = -0.25;
-        kL = 1.6; // front leg: thigh forward, shin straight down
-        kR = 1.0; // back leg: knee on the ground, shin trailing behind
-        break;
-      case 'freefall':
-        eL = eR = -0.9;
-        kL = 1.1 + Math.sin(this.time * 9) * 0.15;
-        kR = 1.0 - Math.sin(this.time * 8) * 0.15;
-        break;
-      case 'rolling':
-        eL = eR = -1.6;
-        kL = kR = 2.3;
-        break;
-      default:
-        eL = eR = -0.4;
-        kL = player.vel.y > 0 ? 1.2 : 0.4;
-        kR = player.vel.y > 0 ? 0.4 : 0.6;
-    }
-    set(this.elbowL, eL);
-    set(this.elbowR, eR);
-    set(this.kneeL, kL);
-    set(this.kneeR, kR);
-  }
-
+  // ---------------------------------------------------------------- ragdoll
   private updateRagdoll(player: Player) {
     const p = player.ragdoll.p;
     player.ragdoll.torsoRotation(_q);
