@@ -113,7 +113,7 @@ export class PlayerVisual {
     leg(1, this.legR, this.kneeR);
     this.root.add(this.armL, this.armR, this.legL, this.legR);
 
-    this.glowLight = new THREE.PointLight(0x5ae8ff, 0, 9, 2);
+    this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
     this.glowLight.position.y = -1.0;
     this.root.add(this.glowLight);
     scene.add(this.root);
@@ -160,7 +160,7 @@ export class PlayerVisual {
   /** Soft additive glow around a light (fakes bloom just for the suit). */
   private addHalo(parent: THREE.Object3D, size: number, kind: 'thrust' | 'body', x: number, y: number, z: number) {
     const sprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: softDot(), color: 0x6feaff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.SpriteMaterial({ map: softDot(), color: 0xbfeeff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     sprite.position.set(x, y, z);
     sprite.scale.setScalar(size);

@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 /**
- * Geometry and materials for the armored hero (an original design: graphite armor,
- * pearl-white plates, teal paint stripes, cyan light). Every body part is built by a
+ * Geometry and materials for the armored hero (our own suit design in a hot-rod
+ * scheme: candy-red shell, gold plates, white-blue lights). Every body part is built by a
  * function so the same parts can be used both for the animated body and for the ragdoll.
  *
  * Body space: +Y head, +Z chest/facing, +X right; origin at the body center.
@@ -34,30 +34,35 @@ export interface HeroMaterials {
 
 export function makeHeroMaterials(): HeroMaterials {
   return {
-    under: new THREE.MeshPhysicalMaterial({ color: 0x1d2128, metalness: 0.55, roughness: 0.55, sheen: 0.4, sheenColor: 0x6a7a90 }),
+    // dark gunmetal undersuit and joints
+    under: new THREE.MeshPhysicalMaterial({ color: 0x24262b, metalness: 0.8, roughness: 0.42, sheen: 0.3, sheenColor: 0x7a6a60 }),
+    // main shell: deep candy-apple red with a glossy lacquer coat
     armor: new THREE.MeshPhysicalMaterial({
-      color: 0x3a4250,
-      metalness: 0.9,
-      roughness: 0.3,
-      clearcoat: 0.6,
-      clearcoatRoughness: 0.18,
+      color: 0x8f0d12,
+      metalness: 0.7,
+      roughness: 0.26,
+      clearcoat: 1,
+      clearcoatRoughness: 0.04,
     }),
+    // plates: polished gold
     plate: new THREE.MeshPhysicalMaterial({
-      color: 0xdce3ea,
-      metalness: 0.4,
+      color: 0xe2ad45,
+      metalness: 1,
       roughness: 0.22,
-      clearcoat: 1,
-      clearcoatRoughness: 0.06,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.1,
     }),
+    // trim stripes: darker brushed gold
     accent: new THREE.MeshPhysicalMaterial({
-      color: 0x0f9c9a,
-      metalness: 0.55,
-      roughness: 0.28,
-      clearcoat: 1,
-      clearcoatRoughness: 0.08,
+      color: 0xb07a26,
+      metalness: 1,
+      roughness: 0.34,
+      clearcoat: 0.3,
+      clearcoatRoughness: 0.2,
     }),
-    glow: new THREE.MeshStandardMaterial({ color: 0xa8f6ff, emissive: 0x38e0ff, emissiveIntensity: 2 }),
-    visor: new THREE.MeshStandardMaterial({ color: 0xc8fbff, emissive: 0x5ff0ff, emissiveIntensity: 2.6 }),
+    // lights: white-hot with a pale blue edge
+    glow: new THREE.MeshStandardMaterial({ color: 0xeefcff, emissive: 0xa9ecff, emissiveIntensity: 2 }),
+    visor: new THREE.MeshStandardMaterial({ color: 0xf2fdff, emissive: 0xbff3ff, emissiveIntensity: 2.6 }),
   };
 }
 
