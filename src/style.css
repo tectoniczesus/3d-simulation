@@ -179,3 +179,16 @@ canvas {
 .charge.full div {
   background: #fff;
 }
+
+.stats .gload {
+  color: #9fdcff;
+  font-weight: 700;
+}
+.stats .gload.high {
+  color: #ffb347;
+}
+.stats .airbrake {
+  color: #ffd27a;
+  font-size: 0.85em;
+  letter-spacing: 0.08em;
+}

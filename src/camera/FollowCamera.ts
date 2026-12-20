@@ -27,6 +27,9 @@ export class FollowCamera implements View {
   private time = 0;
   /** aim mode: camera pulls in over the shoulder and zooms a little */
   aiming = false;
+  /** roll the view this much (radians) to lean with the hero in banked turns */
+  roll = 0;
+  private rollNow = 0;
   private aimBlend = 0;
   /** extra field of view that snaps in and decays (boost / sonic boom punch) */
   private fovKick = 0;
@@ -89,6 +92,8 @@ export class FollowCamera implements View {
     this.camera.position.copy(this.position);
     _want.copy(this.position).add(this.forward);
     this.camera.lookAt(_want);
+    this.rollNow += (this.roll - this.rollNow) * (1 - Math.exp(-3 * dt));
+    if (Math.abs(this.rollNow) > 1e-4) this.camera.rotateZ(this.rollNow);
 
     // shake: smooth noise, strength = trauma squared (small hits barely shake)
     this.time += dt;

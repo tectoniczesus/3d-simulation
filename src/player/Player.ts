@@ -63,6 +63,7 @@ function basisQuat(up: THREE.Vector3, fwd: THREE.Vector3, out: THREE.Quaternion)
   return out.setFromRotationMatrix(_bm);
 }
 const _rq = new THREE.Quaternion();
+const _prevVelDir = new THREE.Vector3();
 
 /** Rotates unit vector v toward unit vector target by at most maxAngle radians (a true rotation, not a blend). */
 function rotateToward(v: THREE.Vector3, target: THREE.Vector3, maxAngle: number) {
@@ -94,6 +95,10 @@ export class Player {
   readonly flightDir = new THREE.Vector3(0, 0, -1);
   /** bank (roll) angle in flight, radians */
   bank = 0;
+  /** air brake flaps, 0 = closed, 1 = fully open */
+  airbrake = 0;
+  /** how many g you're pulling in a turn (1 = straight and level) */
+  gLoad = 1;
   /** thruster output for effects: ~1 = holding your weight, more = pushing hard */
   thrust = 0;
   boosting = false;
@@ -179,12 +184,15 @@ export class Player {
     this.tookOff = false;
     if (s !== 'flight') {
       this.brakeBlend = 0;
+      this.gLoad = 1;
       this.braking = false;
     }
   }
 
   step(dt: number, input: Controls, view: View) {
     this.stateTime += dt;
+    // flaps fold away once you're out of flight
+    if (this.state !== 'flight') this.airbrake = Math.max(0, this.airbrake - dt / CONFIG.flight.airbrakeCloseTime);
     if (input.wasPressed('KeyR')) {
       this.respawn();
       return;
@@ -396,18 +404,41 @@ export class Player {
     // turn the body toward where you aim, limited by a turn rate (slower at high speed)
     const dot = THREE.MathUtils.clamp(this.flightDir.dot(view.forward), -1, 1);
     const angle = Math.acos(dot);
-    // at high speed, aiming far off course yanks the body around faster than your
-    // momentum can follow: gentle turns carve, violent ones stall and bleed speed
-    const yank = 1 + angle * F.yankFactor * THREE.MathUtils.clamp((sp - 60) / 40, 0, 1);
-    const turnRate = THREE.MathUtils.lerp(F.turnRateLow, F.turnRateHigh, Math.min(1, sp / 120)) * yank;
+    // at high speed, whipping the aim far off course yanks the body around faster than
+    // your momentum can follow: gentle turns carve, violent ones stall and bleed speed
+    const yank = 1 + Math.max(0, angle - F.yankAngle) * F.yankFactor * THREE.MathUtils.clamp((sp - 60) / 40, 0, 1);
+    const baseRate = THREE.MathUtils.lerp(F.turnRateLow, F.turnRateHigh, Math.min(1, sp / 120));
     const prevYaw = Math.atan2(this.flightDir.x, this.flightDir.z);
-    rotateToward(this.flightDir, view.forward, turnRate * dt);
-    // bank into turns
+    rotateToward(this.flightDir, view.forward, baseRate * yank * dt);
     let dYaw = Math.atan2(this.flightDir.x, this.flightDir.z) - prevYaw;
     if (dYaw > Math.PI) dYaw -= 2 * Math.PI;
     if (dYaw < -Math.PI) dYaw += 2 * Math.PI;
-    const bankTarget = THREE.MathUtils.clamp((-dYaw / dt) * 0.45 + strafe * 0.35, -1.2, 1.2);
-    this.bank += (bankTarget - this.bank) * Math.min(1, dt * 5);
+    const wReq = dYaw / dt; // yaw rate you're asking for
+    const cosP = Math.max(0.2, Math.hypot(this.flightDir.x, this.flightDir.z));
+
+    // banked turn: roll toward the bank a coordinated turn at this rate needs
+    // (tan(bank) = sideways pull / g); at low speed the bank is just for show
+    const h = THREE.MathUtils.clamp((sp - F.bankSpeed) / 30, 0, 1);
+    const coordinated = -Math.sign(wReq) * Math.atan(Math.abs(sp * wReq * cosP) / g);
+    const casual = -wReq * 0.45;
+    const bankTarget = THREE.MathUtils.clamp(THREE.MathUtils.lerp(casual, coordinated, h) + strafe * 0.35, -F.bankMax, F.bankMax);
+    // the heavy suit rolls at a limited rate
+    const roll = THREE.MathUtils.clamp((bankTarget - this.bank) * 8 * dt, -F.rollRate * dt, F.rollRate * dt);
+    this.bank += roll;
+    // how hard can you turn right now? Lift tilted by the bank provides the sideways pull
+    const sameWay = Math.sign(this.bank) === -Math.sign(wReq);
+    const tanB = sameWay ? Math.tan(Math.min(Math.abs(this.bank), F.bankMax)) : 0;
+    const aAvail = g * Math.min(F.maxTurnG, F.flatTurnG + tanB);
+    const wAvail = aAvail / Math.max(1, sp * cosP);
+    // unless you're yanking, the body only turns as fast as the bank lets the path follow
+    if (h > 0) {
+      const lim = wAvail * 1.1 + (yank - 1) * baseRate * 2 + (1 - h) * baseRate * 2;
+      if (Math.abs(wReq) > lim) {
+        const yaw = prevYaw + Math.sign(dYaw) * lim * dt;
+        const hl = Math.sqrt(Math.max(0, 1 - this.flightDir.y * this.flightDir.y));
+        this.flightDir.set(Math.sin(yaw) * hl, this.flightDir.y, Math.cos(yaw) * hl).normalize();
+      }
+    }
 
     // thrust along the body
     const braking = input.isDown('KeyS');
@@ -417,6 +448,12 @@ export class Player {
     const bb = this.brakeBlend;
     this.brakeLean = THREE.MathUtils.lerp(F.brakeLeanMin, F.brakeLeanMax, THREE.MathUtils.clamp((sp - F.brakeExitSpeed) / 80, 0, 1));
     this.boosting = !braking && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
+    // air brakes: open with S; in a sharp turn at speed they open partway by themselves,
+    // because slowing down tightens the turn (turn rate = pull / speed); boost closes them
+    const assist = F.airbrakeTurnAssist * THREE.MathUtils.clamp((angle - 0.5) * 1.2, 0, 1) * THREE.MathUtils.clamp((sp - 50) / 30, 0, 1);
+    const abCmd = braking ? 1 : this.boosting ? 0 : assist;
+    const abRate = abCmd > this.airbrake ? 1 / F.airbrakeOpenTime : 1 / F.airbrakeCloseTime;
+    this.airbrake += THREE.MathUtils.clamp(abCmd - this.airbrake, -abRate * dt, abRate * dt);
     const target = braking ? 0 : this.boosting ? F.boostThrust : input.isDown('KeyW') ? F.highThrust : F.cruiseThrust;
     // thrust spools toward the target instead of jumping (boost takes longer to wind up)
     const spoolTime = target > this.flightThrust && this.boosting ? F.boostSpoolTime : F.spoolTime;
@@ -447,7 +484,7 @@ export class Player {
     _acc.addScaledVector(this.flightDir, gAlong * F.gravityAlong * (1 - bb));
 
     // drag: the upright body catches far more air than head-first; extra when stalled
-    const k = F.drag * (1 + (F.brakeDragMult - 1) * bb) * (this.stalling ? F.stallDragMult : 1);
+    const k = F.drag * (1 + (F.brakeDragMult - 1) * bb) * (1 + F.airbrakeDrag * this.airbrake) * (this.stalling ? F.stallDragMult : 1);
     _acc.addScaledVector(this.vel, -k * sp);
 
     // turbulence: smooth random gusts that grow with speed
@@ -458,8 +495,17 @@ export class Player {
     _acc.y += (Math.sin(gt * 2.3 + 2.0) + Math.sin(gt * 5.1 + 0.4) * 0.5) * gust;
     _acc.z += (Math.sin(gt * 1.9 + 4.0) + Math.sin(gt * 3.7 + 2.6) * 0.5) * gust;
 
+    _prevVelDir.copy(this.vel).normalize();
     this.vel.addScaledVector(_acc, dt);
     this.applyLift(dt, 1 - bb);
+    // g-load from how fast your path is turning; pulling g costs speed
+    const vsp = this.vel.length();
+    if (vsp > 1) {
+      const turn = _tmp.copy(this.vel).divideScalar(vsp).angleTo(_prevVelDir) / dt;
+      const n = Math.hypot(1, (vsp * turn) / g);
+      this.gLoad += (n - this.gLoad) * Math.min(1, dt * 6);
+      this.vel.multiplyScalar(Math.max(0, 1 - F.turnBleed * (this.gLoad - 1) * dt));
+    }
     if (this.movePowered(dt)) return;
 
     const nsp = this.vel.length();
@@ -496,7 +542,9 @@ export class Player {
     this.stalling = amount > 0.7 && sp > F.stallMinSpeed && aoa > (F.stallAngleDeg * Math.PI) / 180;
     let rate = Math.min(F.alignMax, sp * F.alignCoef) * amount;
     if (this.stalling) rate *= F.stallLiftMult;
-    rotateToward(_tmp, this.flightDir, aoa * Math.min(1, rate * dt));
+    // the suit can only pull so many g: caps how fast lift can bend your path
+    const maxBend = (CONFIG.gravity * F.maxTurnG * dt) / sp;
+    rotateToward(_tmp, this.flightDir, Math.min(aoa * Math.min(1, rate * dt), maxBend));
     const sin2 = 1 - cosA * cosA;
     const newSpeed = sp * Math.max(0, 1 - F.inducedDrag * sin2 * dt);
     this.vel.copy(_tmp).multiplyScalar(newSpeed);

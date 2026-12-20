@@ -384,6 +384,53 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('repulsor jump off the ground', onGround && shots[2]?.hit && maxY > 2.5, `was grounded=${onGround}, shot hit=${shots[2]?.hit}, rose to ${maxY.toFixed(1)} m`);
 }
 
+// banked turn: a sharp (but not violent) turn at high speed rolls in steeply, pulls g,
+// opens the air brakes partway to tighten up, and doesn't stall
+{
+  const input = new FakeControls();
+  const p = new Player(world, new THREE.Vector3(0, 400, 600));
+  input.hold('Space');
+  run(p, input, 0.1, 0);
+  input.let('Space');
+  input.hold('ShiftLeft');
+  run(p, input, 5, 0);
+  input.let('ShiftLeft');
+  input.hold('KeyW');
+  run(p, input, 0.3, 0);
+  const before = p.speed;
+  let maxBank = 0;
+  let maxG = 0;
+  let maxBrake = 0;
+  let stalled = false;
+  let bankAt = -1;
+  let yaw = 0;
+  // keep the aim 50 degrees to the right of the current heading (sharp, but no yank)
+  for (let i = 0; i < 360; i++) {
+    yaw = Math.atan2(-p.vel.x, -p.vel.z) - 0.87;
+    run(p, input, 1 / 120, yaw, 0, () => {
+      maxBank = Math.max(maxBank, Math.abs(p.bank));
+      maxG = Math.max(maxG, p.gLoad);
+      maxBrake = Math.max(maxBrake, p.airbrake);
+      if (p.stalling) stalled = true;
+      if (bankAt < 0 && Math.abs(p.bank) > 1.0) bankAt = i / 120;
+    });
+  }
+  check(
+    'banked turn at speed',
+    maxBank > 1.1 && maxG > 3 && !stalled && maxBrake > 0.2 && bankAt > 0.1,
+    `speed ${before.toFixed(0)} -> ${p.speed.toFixed(0)} m/s, bank ${(maxBank * 57.3).toFixed(0)}° (60° reached after ${bankAt.toFixed(2)} s), ${maxG.toFixed(1)} g, air brakes ${(maxBrake * 100).toFixed(0)}%, stalled=${stalled}`,
+  );
+
+  // S opens the air brakes fully, and they add drag
+  input.let('KeyW');
+  input.hold('KeyS');
+  run(p, input, 0.3, yaw);
+  const open = p.airbrake;
+  input.let('KeyS');
+  run(p, input, 0.5, yaw);
+  check('S opens air brakes', open > 0.95 && p.airbrake < 0.4, `open ${(open * 100).toFixed(0)}% after 0.3 s, ${(p.airbrake * 100).toFixed(0)}% 0.5 s after letting go`);
+}
+
 // stall: whipping the aim around at boost speed bleeds speed
 {
   const input = new FakeControls();

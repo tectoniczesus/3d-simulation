@@ -602,6 +602,70 @@ function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 
   return m;
 }
 
+/**
+ * An air-brake flap: a section of armor plate hinged along its upper edge (the leading
+ * edge in flight, head first). Opening swings its lower edge out into the airflow.
+ * base/tip are mounting points for the hydraulic ram that pushes it open.
+ */
+export interface Flap {
+  pivot: THREE.Group;
+  /** hinge axis (in the parent's space); rotating +angle about it opens the flap */
+  axis: THREE.Vector3;
+  /** fully open angle (radians) */
+  max: number;
+  base: THREE.Object3D;
+  tip: THREE.Object3D;
+  /** ram length (sleeve and rod each) */
+  ram: number;
+}
+
+function hingedFlap(
+  parent: THREE.Object3D,
+  secs: Section[],
+  y0: number,
+  y1: number,
+  a0: number,
+  a1: number,
+  off: number,
+  mat: THREE.Material,
+  max: number,
+  trim?: THREE.Material,
+): Flap {
+  const asc = secs[0].y < secs[secs.length - 1].y ? secs : [...secs].reverse();
+  const t = 0.008;
+  const top = sectionAtY(asc, y1);
+  const c0 = surfacePoint(top, a0, off + t, new THREE.Vector3());
+  const c1 = surfacePoint(top, a1, off + t, new THREE.Vector3());
+  const hinge = c0.clone().add(c1).multiplyScalar(0.5);
+  const axis = c1.clone().sub(c0).normalize();
+  const mid = (a0 + a1) / 2;
+  const bottom = surfacePoint(sectionAtY(asc, y0), mid, off, new THREE.Vector3()).sub(hinge);
+  const outward = new THREE.Vector3(Math.sin(mid), 0, Math.cos(mid));
+  const moved = bottom.clone().applyAxisAngle(axis, 0.1).sub(bottom);
+  if (moved.dot(outward) < 0) axis.negate();
+
+  const pivot = new THREE.Group();
+  pivot.position.copy(hinge);
+  parent.add(pivot);
+  const geo = plate(slice(secs, y0, y1), { a0, a1, off, t }).translate(-hinge.x, -hinge.y, -hinge.z);
+  pivot.add(part(geo, mat));
+  if (trim) {
+    // gold trailing edge
+    const tg = plate(slice(secs, y0, y0 + (y1 - y0) * 0.14), { a0: a0 + 0.04, a1: a1 - 0.04, off: off + t, t: 0.004 });
+    pivot.add(part(tg.translate(-hinge.x, -hinge.y, -hinge.z), trim));
+  }
+  // hydraulic ram: from the body near the hinge to the flap's underside further down
+  const len = Math.abs(y1 - y0);
+  const base = new THREE.Object3D();
+  base.position.copy(surfacePoint(sectionAtY(asc, y1 - len * 0.22), mid, off * 0.45, new THREE.Vector3()));
+  parent.add(base);
+  const tip = new THREE.Object3D();
+  tip.position.copy(surfacePoint(sectionAtY(asc, y1 - len * 0.68), mid, off - 0.002, new THREE.Vector3())).sub(hinge);
+  pivot.add(tip);
+  const ram = len * 0.68 * Math.max(0.5, Math.sin(max)) * 0.75;
+  return { pivot, axis, max, base, tip, ram };
+}
+
 export function buildPelvis(M: HeroMaterials): THREE.Group {
   const g = new THREE.Group();
   g.add(part(loft(PELVIS), M.under));
@@ -623,6 +687,8 @@ export interface TorsoHandles {
   chest: THREE.Group;
   fins: THREE.Group[];
   chestCore: THREE.Object3D;
+  /** dorsal air brakes on the shoulder blades */
+  airbrakes: Flap[];
 }
 
 export function buildTorso(M: HeroMaterials): TorsoHandles {
@@ -687,7 +753,12 @@ export function buildTorso(M: HeroMaterials): TorsoHandles {
     g.add(pivot);
     fins.push(pivot);
   }
-  return { group: g, chest: c, fins, chestCore: core };
+  const airbrakes: Flap[] = [];
+  for (const s of [-1, 1]) {
+    const [a0, a1] = s > 0 ? [Math.PI - 1.2, Math.PI - 0.55] : [Math.PI + 0.55, Math.PI + 1.2];
+    airbrakes.push(hingedFlap(g, TORSO, 0.17, 0.39, a0, a1, 0.024, M.armor, 1.0, M.plate));
+  }
+  return { group: g, chest: c, fins, chestCore: core, airbrakes };
 }
 
 export function buildNeck(M: HeroMaterials): THREE.Group {
@@ -815,7 +886,7 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
   return { group: g, fingers, palm };
 }
 
-export function buildThigh(M: HeroMaterials, side: number): THREE.Group {
+export function buildThigh(M: HeroMaterials, side: number): { group: THREE.Group; airbrake: Flap } {
   const g = new THREE.Group();
   g.add(part(loft(THIGH), M.under));
   const [a0, a1] = frontOuter(side, 1.1);
@@ -826,7 +897,9 @@ export function buildThigh(M: HeroMaterials, side: number): THREE.Group {
   g.add(part(plate(slice(THIGH, -0.37, -0.315), { a0: -1.0, a1: 1.0, off: 0.024 }), M.armor)); // lame above it
   g.add(part(rbox(0.012, 0.08, 0.006, 0.003), M.pulse, 0, -0.15, 0.104)); // light strip
   for (let i = 0; i < 3; i++) g.add(part(rbox(0.01, 0.012, 0.07, 0.004), M.under, side * 0.095, -0.24 - i * 0.026, 0));
-  return g;
+  // air brake over the hamstring plate
+  const airbrake = hingedFlap(g, THIGH, -0.28, -0.1, Math.PI - 0.55, Math.PI + 0.55, 0.022, M.armor, 0.85, M.plate);
+  return { group: g, airbrake };
 }
 
 export interface ShinHandles {

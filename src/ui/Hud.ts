@@ -79,6 +79,8 @@ export class Hud {
       `<div class="speed">${kmh}<span> km/h</span></div>` +
       (player.speed > 60 ? `<div class="mach">Mach ${(player.speed / 110).toFixed(2)}</div>` : '') +
       `<div>${STATE_LABEL[player.state]}${player.boosting ? ' · BOOST' : ''}${player.stalling ? ' <span class="stall">STALL</span>' : ''}</div>` +
+      (player.gLoad > 1.5 ? `<div class="gload${player.gLoad > 5 ? ' high' : ''}">${player.gLoad.toFixed(1)} G</div>` : '') +
+      (player.airbrake > 0.1 ? `<div class="airbrake">AIR BRAKE ${Math.round(player.airbrake * 100)}%</div>` : '') +
       `<div>Height ${Math.round(player.pos.y)} m</div>`;
 
     const charging = player.charging && player.charge > 0.15;

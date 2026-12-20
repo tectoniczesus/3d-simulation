@@ -14,6 +14,7 @@ import {
   buildPelvis,
   buildShin,
   buildThigh,
+  type Flap,
   buildTorso,
   buildUpperArm,
   makeHeroMaterials,
@@ -200,6 +201,7 @@ export class PlayerVisual {
   private chest: THREE.Group;
   private fins: THREE.Group[] = [];
   private flaps: THREE.Group[] = [];
+  private airbrakes: { flap: Flap; angle: number; vel: number; seed: number }[] = [];
 
   private halos: { sprite: THREE.Sprite; base: number; kind: 'thrust' | 'body' }[] = [];
   private glowLevel = 1;
@@ -255,7 +257,9 @@ export class PlayerVisual {
     const leg = (side: number) => {
       const hip = new THREE.Group();
       hip.position.set(side * RIG.hipX, RIG.hipY, 0);
-      hip.add(buildThigh(M, side));
+      const thigh = buildThigh(M, side);
+      hip.add(thigh.group);
+      this.addAirbrake(thigh.airbrake, M);
       const knee = new THREE.Group();
       knee.position.y = -RIG.thigh;
       const shin = buildShin(M);
@@ -294,6 +298,7 @@ export class PlayerVisual {
     const torso = buildTorso(M);
     this.chest = torso.chest;
     this.fins = torso.fins;
+    for (const f of torso.airbrakes) this.addAirbrake(f, M);
     spineObj.add(torso.group);
     this.root.add(spineObj);
     this.spine = joint(spineObj, 170, 0.55);
@@ -397,9 +402,9 @@ export class PlayerVisual {
     bone(J.elL, J.haL, forearm(-1), RIG.forearm - RIG.palmY);
     bone(J.shR, J.elR, buildUpperArm(M, 1), RIG.upperArm);
     bone(J.elR, J.haR, forearm(1), RIG.forearm - RIG.palmY);
-    bone(J.hipL, J.knL, buildThigh(M, -1), RIG.thigh);
+    bone(J.hipL, J.knL, buildThigh(M, -1).group, RIG.thigh);
     bone(J.knL, J.ftL, shin(), RIG.shin);
-    bone(J.hipR, J.knR, buildThigh(M, 1), RIG.thigh);
+    bone(J.hipR, J.knR, buildThigh(M, 1).group, RIG.thigh);
     bone(J.knR, J.ftR, shin(), RIG.shin);
     this.ragdollGroup.add(this.ragTorso, this.ragHead);
     this.ragdollGroup.visible = false;
@@ -424,6 +429,12 @@ export class PlayerVisual {
     sprite.renderOrder = 6;
     parent.add(sprite);
     this.halos.push({ sprite, base: size, kind });
+  }
+
+  /** An armor flap that opens into the airflow, pushed by its own hydraulic ram. */
+  private addAirbrake(flap: Flap, M: HeroMaterials) {
+    this.airbrakes.push({ flap, angle: 0, vel: 0, seed: Math.random() * 10 });
+    this.pistons.push(new Piston(flap.base, flap.tip, flap.ram, 0.0065, M.under));
   }
 
   /** A gas jet (see ThrustPlume) shooting down the anchor's -Y. */
@@ -509,12 +520,13 @@ export class PlayerVisual {
     _v.set(this.hipShift.x, this.hipShift.y, 0).applyQuaternion(this.root.quaternion);
     this.root.position.add(_v);
     this.aimArm(dt, player);
-    this.root.updateMatrixWorld(true);
-    for (const pst of this.pistons) pst.update();
     this.updateHands(dt);
     this.updateFlames(dt, player);
     this.updateSuit(dt, player);
     this.updateCharge(player);
+    // hydraulic rams follow the joints and flaps as they ended up this frame
+    this.root.updateMatrixWorld(true);
+    for (const pst of this.pistons) pst.update();
     this.lastState = player.state;
   }
 
@@ -857,8 +869,18 @@ export class PlayerVisual {
       f.rotation.z += (side * (fin + flutter) - f.rotation.z) * k;
       f.rotation.x += ((player.boosting ? -0.25 : 0) - f.rotation.x) * k;
     });
-    // calf flaps pop open as air brakes while flaring
-    const flap = player.state === 'flight' ? player.brakeBlend * 1.05 : player.state === 'hover' ? 0.12 : 0;
+    // air brakes: the flaps follow the suit's air brake setting on stiff hydraulics, and
+    // buffet in the airflow when open at speed
+    const ab = player.airbrake;
+    const buffet = ab * Math.min(1, player.speed / 80) + (player.stalling ? 0.6 : 0);
+    for (const b of this.airbrakes) {
+      const target = ab * b.flap.max + Math.sin(this.time * 41 + b.seed) * 0.025 * buffet + Math.sin(this.time * 23 + b.seed * 2) * 0.02 * buffet;
+      b.vel += (420 * (target - b.angle) - 2 * Math.sqrt(420) * 0.75 * b.vel) * dt;
+      b.angle = Math.max(0, b.angle + b.vel * dt);
+      b.flap.pivot.quaternion.setFromAxisAngle(b.flap.axis, b.angle);
+    }
+    // calf flaps open with them (and sit slightly open while hovering)
+    const flap = Math.max(ab * 1.05, player.state === 'hover' ? 0.12 : 0);
     for (const f of this.flaps) f.rotation.x += (flap + (player.stalling ? Math.random() * 0.15 : 0) - f.rotation.x) * k;
 
     // suit lights: bright when the thrusters run, dim when they're off

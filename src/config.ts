@@ -67,7 +67,21 @@ export const CONFIG = {
     inducedDrag: 1.5, // speed lost when flying at an angle to your motion (turning costs energy)
     turnRateLow: 3.0, // rad/s the body can turn at low speed
     turnRateHigh: 1.3, // ...and at top boost speed
-    yankFactor: 1.5, // above ~60 m/s, aiming far off course turns the body faster (and can stall you)
+    yankFactor: 1.5, // above ~60 m/s, whipping the aim far off course (past yankAngle) turns the body
+    yankAngle: 1.05, // faster than lift can follow: that's how you stall (~60 degrees)
+    // banked turns: above bankSpeed, the turning force comes from lift tilted by your bank,
+    // so you have to roll into a turn before it bites. Steeper bank = sharper turn.
+    bankSpeed: 30, // below this you can turn flat (thruster vectoring)
+    bankMax: 1.4, // ~80 degrees
+    rollRate: 4.0, // rad/s the heavy suit can roll
+    flatTurnG: 0.8, // sideways pull (in g) without banking
+    maxTurnG: 6, // most the suit (and pilot) can pull, in g; also caps pull-ups
+    turnBleed: 0.02, // extra speed lost per g of turning, per second
+    // air brakes: armor flaps that open into the airflow
+    airbrakeDrag: 1.4, // extra drag when fully open (x drag)
+    airbrakeOpenTime: 0.25,
+    airbrakeCloseTime: 0.35,
+    airbrakeTurnAssist: 0.6, // open this much automatically in sharp high-speed turns (slower = tighter turn)
     stallSpeed: 9, // slower than this in flight -> drop back to hover
     brakeExitSpeed: 14, // braking below this -> hover
     soundBarrier: 110, // m/s: crossing it = sonic boom

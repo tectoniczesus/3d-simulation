@@ -168,6 +168,8 @@ function frame(now: number) {
   cam.aiming = input.isDown('Mouse2') || (player.charging && player.charge > 0.15);
 
   const [mx, my] = input.consumeMouse();
+  // the camera leans a little with the hero's bank in fast turns
+  cam.roll = player.state === 'flight' ? -player.bank * 0.28 * THREE.MathUtils.smoothstep(speed, 30, 70) : 0;
   cam.update(dt, mx, my, renderPos, speed);
   visual.update(fdt, player, renderPos, cam.forward);
 
@@ -213,7 +215,9 @@ function frame(now: number) {
   const trailStrength = THREE.MathUtils.smoothstep(speed, 40, 100) * (player.powered ? 1 : 0.5);
   visual.nozzles.forEach((n, i) => {
     n.anchor.getWorldPosition(_p);
-    contrails[i].feed(_p, trailStrength * (n.hand === 0 ? 1 : 0.7), speed);
+    // hard turns pull vapor off the hands, like wingtip vortices
+    const pull = n.hand !== 0 ? THREE.MathUtils.smoothstep(player.gLoad, 2.5, 5) * THREE.MathUtils.smoothstep(speed, 35, 60) : 0;
+    contrails[i].feed(_p, Math.max(trailStrength * (n.hand === 0 ? 1 : 0.7), pull), speed);
     contrails[i].update(fdt, camera.position);
   });
 
