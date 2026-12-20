@@ -25,7 +25,7 @@ const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
 const cam = new FollowCamera(new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world);
-const sun = new Sun(scene, cam.camera, world, null);
+const sun = new Sun(scene, cam.camera, world, false);
 sun.setupMaterials(scene);
 let csmMaterials = 0;
 scene.traverse((o) => {

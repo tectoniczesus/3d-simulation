@@ -66,7 +66,7 @@ const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
 
 // --- sun: cascaded shadows over the whole city, lens flare, glare
-const sun = new Sun(scene, camera, world, app);
+const sun = new Sun(scene, camera, world, true);
 sun.setupMaterials(scene); // after everything that should receive shadows exists
 
 const _p = new THREE.Vector3();
@@ -76,6 +76,7 @@ const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _hit = makeRayHit();
+const _heroSphere = new THREE.Sphere(new THREE.Vector3(), 0.55);
 
 // --- game events
 player.onMessage = (t) => hud.flash(t);
@@ -229,10 +230,12 @@ function frame(now: number) {
     charge: player.charge,
   });
 
-  sun.update(dt, renderPos);
+  _heroSphere.center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
+  sun.update(dt, renderPos, player.state === 'ragdoll' ? undefined : _heroSphere);
 
   hud.update(dt, player);
   renderer.render(scene, camera);
+  sun.renderOverlay(renderer);
 }
 requestAnimationFrame(frame);
 
