@@ -1,0 +1,251 @@
+import * as THREE from 'three';
+
+/** Axis-aligned box. All city collision is made of these. */
+export interface AABB {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+export interface RayHit {
+  dist: number;
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  /** index into world.boxes, or -1 for the ground plane */
+  box: number;
+}
+
+export interface Contacts {
+  ground: boolean;
+  ceiling: boolean;
+  wall: boolean;
+  /** average horizontal normal of the walls touched this step */
+  wallNormal: THREE.Vector3;
+}
+
+export function makeRayHit(): RayHit {
+  return { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), box: -1 };
+}
+
+export function makeContacts(): Contacts {
+  return { ground: false, ceiling: false, wall: false, wallNormal: new THREE.Vector3() };
+}
+
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+
+/**
+ * Collision world: a list of boxes plus a uniform grid on the XZ plane so
+ * we only test boxes near the player / along a ray. Ground is the plane y = 0.
+ */
+export class World {
+  readonly boxes: AABB[] = [];
+  private grid = new Map<number, number[]>();
+  private stamps: number[] = [];
+  private stamp = 0;
+
+  constructor(private cellSize = 25) {}
+
+  addBox(b: AABB): number {
+    const index = this.boxes.length;
+    this.boxes.push(b);
+    this.stamps.push(0);
+    const x0 = Math.floor(b.minX / this.cellSize);
+    const x1 = Math.floor(b.maxX / this.cellSize);
+    const z0 = Math.floor(b.minZ / this.cellSize);
+    const z1 = Math.floor(b.maxZ / this.cellSize);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        const key = this.key(x, z);
+        let cell = this.grid.get(key);
+        if (!cell) this.grid.set(key, (cell = []));
+        cell.push(index);
+      }
+    }
+    return index;
+  }
+
+  private key(x: number, z: number) {
+    return (x + 32768) * 65536 + (z + 32768);
+  }
+
+  /** Calls fn once for each box whose grid cells overlap the XZ rectangle. */
+  query(minX: number, minZ: number, maxX: number, maxZ: number, fn: (b: AABB, i: number) => void) {
+    const s = ++this.stamp;
+    const x0 = Math.floor(minX / this.cellSize);
+    const x1 = Math.floor(maxX / this.cellSize);
+    const z0 = Math.floor(minZ / this.cellSize);
+    const z1 = Math.floor(maxZ / this.cellSize);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        const cell = this.grid.get(this.key(x, z));
+        if (!cell) continue;
+        for (const i of cell) {
+          if (this.stamps[i] === s) continue;
+          this.stamps[i] = s;
+          fn(this.boxes[i], i);
+        }
+      }
+    }
+  }
+
+  /**
+   * Push a vertical capsule (feet at pos, given radius/height) out of every box
+   * and the ground, and cancel the velocity going into what it hit.
+   */
+  resolveCapsule(pos: THREE.Vector3, vel: THREE.Vector3, r: number, h: number, out: Contacts) {
+    out.ground = false;
+    out.ceiling = false;
+    out.wall = false;
+    out.wallNormal.set(0, 0, 0);
+
+    for (let iter = 0; iter < 4; iter++) {
+      let moved = false;
+      this.query(pos.x - r, pos.z - r, pos.x + r, pos.z + r, (b) => {
+        if (pos.y + h < b.minY || pos.y > b.maxY) return;
+        const y0 = pos.y + r;
+        const y1 = pos.y + h - r;
+        // closest point between the capsule's core segment and the box
+        const cx = clamp(pos.x, b.minX, b.maxX);
+        const cz = clamp(pos.z, b.minZ, b.maxZ);
+        let sy: number;
+        let by: number;
+        if (y1 < b.minY) {
+          sy = y1;
+          by = b.minY;
+        } else if (y0 > b.maxY) {
+          sy = y0;
+          by = b.maxY;
+        } else {
+          sy = by = Math.max(y0, b.minY);
+        }
+        const dx = pos.x - cx;
+        const dy = sy - by;
+        const dz = pos.z - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= r * r) return;
+
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        let pen = 0;
+        if (d2 > 1e-10) {
+          const d = Math.sqrt(d2);
+          nx = dx / d;
+          ny = dy / d;
+          nz = dz / d;
+          pen = r - d;
+        } else {
+          // core segment is inside the box: push out along the shallowest side
+          const options: [number, number, number, number][] = [
+            [pos.x - b.minX + r, -1, 0, 0],
+            [b.maxX - pos.x + r, 1, 0, 0],
+            [pos.z - b.minZ + r, 0, 0, -1],
+            [b.maxZ - pos.z + r, 0, 0, 1],
+            [b.maxY - pos.y, 0, 1, 0],
+            [pos.y + h - b.minY, 0, -1, 0],
+          ];
+          let best = options[0];
+          for (const o of options) if (o[0] < best[0]) best = o;
+          [pen, nx, ny, nz] = best;
+        }
+
+        pos.x += nx * pen;
+        pos.y += ny * pen;
+        pos.z += nz * pen;
+        const vn = vel.x * nx + vel.y * ny + vel.z * nz;
+        if (vn < 0) {
+          vel.x -= nx * vn;
+          vel.y -= ny * vn;
+          vel.z -= nz * vn;
+        }
+        if (ny > 0.7) out.ground = true;
+        else if (ny < -0.7) out.ceiling = true;
+        else if (Math.abs(ny) < 0.5) {
+          out.wall = true;
+          out.wallNormal.x += nx;
+          out.wallNormal.z += nz;
+        }
+        moved = true;
+      });
+      if (!moved) break;
+    }
+
+    if (pos.y < 0) {
+      pos.y = 0;
+      if (vel.y < 0) vel.y = 0;
+      out.ground = true;
+    }
+    if (out.wall) {
+      out.wallNormal.y = 0;
+      if (out.wallNormal.lengthSq() < 1e-6) out.wall = false;
+      else out.wallNormal.normalize();
+    }
+  }
+
+  /** Ray against all boxes and the ground. dir must be normalized. */
+  raycast(o: THREE.Vector3, dir: THREE.Vector3, maxDist: number, out: RayHit): boolean {
+    let best = maxDist;
+    let hit = false;
+    let bestAxis = -1;
+    let bestBox = -1;
+    const ex = o.x + dir.x * maxDist;
+    const ez = o.z + dir.z * maxDist;
+    const od = [o.x, o.y, o.z];
+    const dd = [dir.x, dir.y, dir.z];
+
+    this.query(Math.min(o.x, ex), Math.min(o.z, ez), Math.max(o.x, ex), Math.max(o.z, ez), (b, i) => {
+      const mins = [b.minX, b.minY, b.minZ];
+      const maxs = [b.maxX, b.maxY, b.maxZ];
+      let tmin = 0;
+      let tmax = best;
+      let axis = -1;
+      for (let a = 0; a < 3; a++) {
+        if (Math.abs(dd[a]) < 1e-9) {
+          if (od[a] < mins[a] || od[a] > maxs[a]) return;
+          continue;
+        }
+        let t1 = (mins[a] - od[a]) / dd[a];
+        let t2 = (maxs[a] - od[a]) / dd[a];
+        if (t1 > t2) [t1, t2] = [t2, t1];
+        if (t1 > tmin) {
+          tmin = t1;
+          axis = a;
+        }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return;
+      }
+      if (axis === -1) return; // ray starts inside this box: ignore it
+      if (tmin < best) {
+        best = tmin;
+        bestAxis = axis;
+        bestBox = i;
+        hit = true;
+      }
+    });
+
+    if (dir.y < -1e-9) {
+      const t = -o.y / dir.y;
+      if (t >= 0 && t < best) {
+        best = t;
+        bestAxis = 1;
+        bestBox = -1;
+        hit = true;
+      }
+    }
+
+    if (!hit) return false;
+    out.dist = best;
+    out.box = bestBox;
+    out.point.copy(o).addScaledVector(dir, best);
+    out.normal.set(0, 0, 0);
+    if (bestBox === -1) out.normal.y = 1;
+    else {
+      const comp = bestAxis === 0 ? 'x' : bestAxis === 1 ? 'y' : 'z';
+      out.normal[comp] = dd[bestAxis] > 0 ? -1 : 1;
+    }
+    return true;
+  }
+}
