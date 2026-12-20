@@ -2,8 +2,19 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { BODY_CENTER, type Player } from './Player';
 import { J } from './Ragdoll';
+import { softDot } from '../fx/Effects';
+import {
+  RIG,
+  buildForearm,
+  buildHead,
+  buildShin,
+  buildThigh,
+  buildTorso,
+  buildUpperArm,
+  makeHeroMaterials,
+  type HeroMaterials,
+} from './HeroModel';
 
-const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
@@ -25,7 +36,8 @@ export interface Nozzle {
 }
 
 /**
- * The armored hero, built from simple shapes, with procedural poses per state.
+ * The armored hero (parts in HeroModel.ts) on a simple rig: shoulders/elbows,
+ * hips/knees, animated back fins and calf flaps, with procedural poses per state.
  * Local axes: +Y = head, +Z = chest/facing, +X = right.
  */
 export class PlayerVisual {
@@ -35,6 +47,15 @@ export class PlayerVisual {
   private armR = new THREE.Group();
   private legL = new THREE.Group();
   private legR = new THREE.Group();
+  private elbowL = new THREE.Group();
+  private elbowR = new THREE.Group();
+  private kneeL = new THREE.Group();
+  private kneeR = new THREE.Group();
+  private fins: THREE.Group[] = [];
+  private flaps: THREE.Group[] = [];
+  private halos: { sprite: THREE.Sprite; base: number; kind: 'thrust' | 'body' }[] = [];
+  private M: HeroMaterials;
+  private glowLevel = 1;
   private glowLight: THREE.PointLight;
   private runPhase = 0;
   private time = 0;
@@ -45,81 +66,51 @@ export class PlayerVisual {
   private diamonds: THREE.Mesh[] = [];
   private shoulderL = new THREE.Vector3();
 
-  // ragdoll version of the body (separate meshes placed between the ragdoll joints)
+  // ragdoll version of the body (the same parts, placed on the ragdoll joints each frame)
   private ragdollGroup = new THREE.Group();
   private ragTorso = new THREE.Group();
   private ragHead = new THREE.Group();
-  private ragBones: { a: number; b: number; mesh: THREE.Object3D }[] = [];
+  private ragBones: { a: number; b: number; mesh: THREE.Object3D; len: number }[] = [];
   private wasRagdoll = false;
 
   constructor(scene: THREE.Scene) {
-    const armor = new THREE.MeshStandardMaterial({ color: 0x4a5260, metalness: 0.85, roughness: 0.32 });
-    const plate = new THREE.MeshStandardMaterial({ color: 0x9aa6b8, metalness: 0.9, roughness: 0.25 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x1c2028, metalness: 0.6, roughness: 0.5 });
-    const glow = new THREE.MeshStandardMaterial({ color: 0x9ff4ff, emissive: 0x38e0ff, emissiveIntensity: 2.2 });
-
-    const box = (w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      m.position.set(x, y, z);
-      m.castShadow = true;
-      return m;
-    };
+    const M = (this.M = makeHeroMaterials());
 
     // --- torso and head
-    const torsoParts = () => {
-      const g = new THREE.Group();
-      g.add(box(0.5, 0.42, 0.3, armor, 0, 0.3, 0)); // chest
-      g.add(box(0.42, 0.26, 0.06, plate, 0, 0.33, 0.16)); // chest plate
-      const v1 = box(0.2, 0.035, 0.02, glow, -0.07, 0.3, 0.195);
-      v1.rotation.z = -0.55;
-      const v2 = box(0.2, 0.035, 0.02, glow, 0.07, 0.3, 0.195);
-      v2.rotation.z = 0.55;
-      g.add(v1, v2); // glowing V on the chest
-      g.add(box(0.36, 0.22, 0.24, dark, 0, 0.0, 0)); // abdomen
-      g.add(box(0.4, 0.1, 0.27, armor, 0, -0.1, 0)); // belt
-      g.add(box(0.2, 0.14, 0.2, armor, -0.35, 0.47, 0), box(0.2, 0.14, 0.2, armor, 0.35, 0.47, 0)); // shoulders
-      g.add(box(0.3, 0.22, 0.1, armor, 0, 0.32, -0.19)); // back pack
-      return g;
-    };
-    const headParts = () => {
-      const g = new THREE.Group();
-      g.add(box(0.25, 0.28, 0.27, armor));
-      g.add(box(0.2, 0.12, 0.04, plate, 0, -0.06, 0.135)); // jaw plate
-      g.add(box(0.19, 0.035, 0.02, glow, 0, 0.03, 0.14)); // visor slit
-      g.add(box(0.04, 0.1, 0.2, plate, 0, 0.15, -0.01)); // crest
-      return g;
-    };
-    const torso = torsoParts();
-    const head = headParts();
-    head.position.y = 0.72;
-    this.root.add(torso, head);
+    const torso = buildTorso(M);
+    this.fins = torso.fins;
+    const head = buildHead(M);
+    head.position.y = RIG.headY;
+    this.root.add(torso.group, head);
+    this.addHalo(torso.chestCore, 0.3, 'body', 0, 0, 0.03);
+    this.addHalo(head, 0.34, 'body', 0, 0.025, 0.17);
 
-    // --- arms (hand thrusters in the palms) and legs (boot thrusters)
-    const arm = (side: number, group: THREE.Group) => {
-      group.position.set(side * 0.36, 0.45, 0);
-      group.add(box(0.13, 0.3, 0.13, dark, 0, -0.17, 0)); // upper arm
-      group.add(box(0.16, 0.3, 0.16, armor, 0, -0.48, 0)); // gauntlet
-      group.add(box(0.12, 0.12, 0.12, plate, 0, -0.68, 0)); // hand
-      const palm = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.02, 10), glow);
-      palm.position.y = -0.745;
-      group.add(palm);
-      this.addNozzle(group, -0.75, 0.55, side);
+    // --- arms: shoulder -> elbow -> palm thruster
+    const arm = (side: number, shoulder: THREE.Group, elbow: THREE.Group) => {
+      shoulder.position.set(side * RIG.shoulderX, RIG.shoulderY, 0);
+      shoulder.add(buildUpperArm(M, side));
+      elbow.position.y = -RIG.upperArm;
+      elbow.add(buildForearm(M, side));
+      shoulder.add(elbow);
+      const n = this.addNozzle(elbow, -RIG.forearm, 0.55, side);
+      this.addHalo(n, 0.32, 'thrust', 0, -0.03, 0);
     };
-    const leg = (side: number, group: THREE.Group) => {
-      group.position.set(side * 0.13, -0.15, 0);
-      group.add(box(0.17, 0.38, 0.18, armor, 0, -0.2, 0)); // thigh
-      group.add(box(0.16, 0.34, 0.17, dark, 0, -0.55, 0)); // shin
-      group.add(box(0.12, 0.1, 0.04, plate, 0, -0.5, 0.1)); // knee plate
-      group.add(box(0.19, 0.13, 0.26, armor, 0, -0.78, 0.03)); // boot
-      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.03, 12), glow);
-      ring.position.y = -0.855;
-      group.add(ring);
-      this.addNozzle(group, -0.86, 1, 0);
+    // --- legs: hip -> knee -> sole thruster
+    const leg = (side: number, hip: THREE.Group, knee: THREE.Group) => {
+      hip.position.set(side * RIG.hipX, RIG.hipY, 0);
+      hip.add(buildThigh(M, side));
+      knee.position.y = -RIG.thigh;
+      const shin = buildShin(M);
+      this.flaps.push(shin.flap);
+      knee.add(shin.group);
+      hip.add(knee);
+      const n = this.addNozzle(knee, -RIG.shin, 1, 0);
+      this.addHalo(n, 0.42, 'thrust', 0, -0.03, 0);
     };
-    arm(-1, this.armL);
-    arm(1, this.armR);
-    leg(-1, this.legL);
-    leg(1, this.legR);
+    arm(-1, this.armL, this.elbowL);
+    arm(1, this.armR, this.elbowR);
+    leg(-1, this.legL, this.kneeL);
+    leg(1, this.legR, this.kneeR);
     this.root.add(this.armL, this.armR, this.legL, this.legR);
 
     this.glowLight = new THREE.PointLight(0x5ae8ff, 0, 9, 2);
@@ -136,26 +127,46 @@ export class PlayerVisual {
     scene.add(this.chargeGlow);
 
     // --- ragdoll body: same parts, placed on the ragdoll joints each frame
-    const rTorso = torsoParts();
+    const rTorso = buildTorso(M).group;
     rTorso.position.y = -0.225; // the group sits between neck and pelvis, the parts are relative to the body center
     this.ragTorso.add(rTorso);
-    this.ragHead.add(headParts());
-    const bone = (a: number, b: number, w: number, len: number, mat: THREE.Material) => {
-      const m = box(w, len, w, mat);
-      this.ragBones.push({ a, b, mesh: m });
-      this.ragdollGroup.add(m);
+    this.ragHead.add(buildHead(M));
+    const bone = (a: number, b: number, part: THREE.Group, len: number) => {
+      this.ragBones.push({ a, b, mesh: part, len });
+      this.ragdollGroup.add(part);
     };
-    bone(J.shL, J.elL, 0.13, 0.32, dark);
-    bone(J.elL, J.haL, 0.16, 0.36, armor);
-    bone(J.shR, J.elR, 0.13, 0.32, dark);
-    bone(J.elR, J.haR, 0.16, 0.36, armor);
-    bone(J.hipL, J.knL, 0.17, 0.4, armor);
-    bone(J.knL, J.ftL, 0.17, 0.42, dark);
-    bone(J.hipR, J.knR, 0.17, 0.4, armor);
-    bone(J.knR, J.ftR, 0.17, 0.42, dark);
+    bone(J.shL, J.elL, buildUpperArm(M, -1), RIG.upperArm);
+    bone(J.elL, J.haL, buildForearm(M, -1), RIG.forearm);
+    bone(J.shR, J.elR, buildUpperArm(M, 1), RIG.upperArm);
+    bone(J.elR, J.haR, buildForearm(M, 1), RIG.forearm);
+    bone(J.hipL, J.knL, buildThigh(M, -1), RIG.thigh);
+    bone(J.knL, J.ftL, buildShin(M).group, RIG.shin);
+    bone(J.hipR, J.knR, buildThigh(M, 1), RIG.thigh);
+    bone(J.knR, J.ftR, buildShin(M).group, RIG.shin);
     this.ragdollGroup.add(this.ragTorso, this.ragHead);
     this.ragdollGroup.visible = false;
     scene.add(this.ragdollGroup);
+  }
+
+  /** Reflections for the armor (a prefiltered sky; see makeSkyEnvironment). */
+  setEnvironment(env: THREE.Texture) {
+    for (const m of [this.M.under, this.M.armor, this.M.plate, this.M.accent]) {
+      m.envMap = env;
+      m.envMapIntensity = 1.1;
+      m.needsUpdate = true;
+    }
+  }
+
+  /** Soft additive glow around a light (fakes bloom just for the suit). */
+  private addHalo(parent: THREE.Object3D, size: number, kind: 'thrust' | 'body', x: number, y: number, z: number) {
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: softDot(), color: 0x6feaff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    sprite.position.set(x, y, z);
+    sprite.scale.setScalar(size);
+    sprite.renderOrder = 6;
+    parent.add(sprite);
+    this.halos.push({ sprite, base: size, kind });
   }
 
   /** Flame cones (outer blue + inner white core) pointing down the limb's -Y. */
@@ -198,6 +209,7 @@ export class PlayerVisual {
     flame.visible = false;
     anchor.add(flame);
     this.nozzles.push({ anchor, flame, hand, active: false });
+    return anchor;
   }
 
   /** Thrusters just lit: flare the flames for a moment. */
@@ -218,6 +230,10 @@ export class PlayerVisual {
       this.updateRagdoll(player);
       this.wasRagdoll = true;
       this.flameAmount = 0;
+      // knocked out: the suit's lights stutter
+      const flick = Math.sin(this.time * 23) + Math.sin(this.time * 7.3) > 0.9 ? 0.05 : 0.45 + Math.random() * 0.25;
+      this.glowLevel = flick;
+      this.setGlow(flick);
       return;
     }
     if (this.wasRagdoll) {
@@ -247,9 +263,50 @@ export class PlayerVisual {
     this.root.position.copy(_center);
 
     this.pose(dt, player);
+    this.bend(dt, player);
     this.aimArm(dt, player);
     this.updateFlames(dt, player);
+    this.updateSuit(dt, player);
     this.updateCharge(player);
+  }
+
+  /** Fins, flaps, glow strength and halos. */
+  private updateSuit(dt: number, player: Player) {
+    const k = 1 - Math.exp(-8 * dt);
+    // back fins fan out under boost (and trim slightly in normal flight)
+    const fin = player.boosting ? 0.6 : player.state === 'flight' ? 0.14 : 0.02;
+    const flutter = player.boosting || player.stalling ? Math.sin(this.time * 37) * 0.03 : 0;
+    this.fins.forEach((f, i) => {
+      const side = i === 0 ? -1 : 1;
+      f.rotation.z += (side * (fin + flutter) - f.rotation.z) * k;
+      f.rotation.x += ((player.boosting ? -0.25 : 0) - f.rotation.x) * k;
+    });
+    // calf flaps pop open as air brakes while flaring
+    const flap = player.state === 'flight' ? player.brakeBlend * 1.05 : player.state === 'hover' ? 0.12 : 0;
+    for (const f of this.flaps) f.rotation.x += (flap + (player.stalling ? Math.random() * 0.15 : 0) - f.rotation.x) * k;
+
+    // suit lights: bright when the thrusters run, dim when they're off
+    const target = player.powered ? 1.4 + this.flameAmount * 0.45 + this.ignitionKick : 0.55;
+    this.glowLevel += (target - this.glowLevel) * Math.min(1, dt * 6);
+    this.setGlow(this.glowLevel);
+    for (const h of this.halos) {
+      const mat = h.sprite.material;
+      if (h.kind === 'thrust') {
+        const n = h.sprite.parent?.children.find((c) => c.type === 'Group') as THREE.Group | undefined;
+        const on = n ? n.visible : false;
+        const a = this.flameAmount + this.ignitionKick;
+        mat.opacity = on ? Math.min(0.9, 0.25 + a * 0.22) : 0;
+        h.sprite.scale.setScalar(h.base * (0.8 + a * 0.25) * (0.92 + Math.random() * 0.16));
+      } else {
+        mat.opacity = 0.22 * this.glowLevel;
+        h.sprite.scale.setScalar(h.base * (1 + Math.sin(this.time * 3) * 0.05));
+      }
+    }
+  }
+
+  private setGlow(level: number) {
+    this.M.glow.emissiveIntensity = 1.4 * level;
+    this.M.visor.emissiveIntensity = 1.6 + level;
   }
 
   /** The shooting arm points at the target (overrides the pose for that arm). */
@@ -392,6 +449,69 @@ export class PlayerVisual {
     }
   }
 
+  /** Elbows (negative = forearm forward) and knees (positive = shin back) for each state. */
+  private bend(dt: number, player: Player) {
+    const k = 1 - Math.exp(-12 * dt);
+    const aiming = player.aimTime > 0 ? (player.aimHand > 0 ? this.elbowR : this.elbowL) : null;
+    const set = (g: THREE.Group, x: number) => {
+      const t = g === aiming ? 0 : x; // the shooting arm locks straight
+      g.rotation.x += (t - g.rotation.x) * k;
+    };
+    let eL = 0;
+    let eR = 0;
+    let kL = 0;
+    let kR = 0;
+    switch (player.state) {
+      case 'grounded': {
+        const hs = Math.hypot(player.vel.x, player.vel.z);
+        const amp = Math.min(hs / 7, 1);
+        const s = Math.sin(this.runPhase);
+        eL = eR = -0.25 - amp * 0.9;
+        // the knee folds while that leg swings forward through the air
+        kL = 0.1 + Math.max(0, -Math.cos(this.runPhase)) * 1.3 * amp + Math.max(0, s) * 0.2 * amp;
+        kR = 0.1 + Math.max(0, Math.cos(this.runPhase)) * 1.3 * amp + Math.max(0, -s) * 0.2 * amp;
+        break;
+      }
+      case 'hover': {
+        const takeoff = player.tookOff && player.stateTime < 0.35;
+        eL = eR = -0.25 + Math.sin(this.time * 2.2) * 0.04;
+        kL = takeoff ? 1.3 : 0.22;
+        kR = takeoff ? 1.0 : 0.38;
+        break;
+      }
+      case 'flight': {
+        const b = player.brakeBlend;
+        eL = eR = -0.05 - b * 0.15;
+        kL = 0.04 + b * 0.25;
+        kR = 0.1 + b * 0.35;
+        break;
+      }
+      case 'landing':
+        eL = -0.5;
+        eR = -0.25;
+        kL = 1.6; // front leg: thigh forward, shin straight down
+        kR = 1.0; // back leg: knee on the ground, shin trailing behind
+        break;
+      case 'freefall':
+        eL = eR = -0.9;
+        kL = 1.1 + Math.sin(this.time * 9) * 0.15;
+        kR = 1.0 - Math.sin(this.time * 8) * 0.15;
+        break;
+      case 'rolling':
+        eL = eR = -1.6;
+        kL = kR = 2.3;
+        break;
+      default:
+        eL = eR = -0.4;
+        kL = player.vel.y > 0 ? 1.2 : 0.4;
+        kR = player.vel.y > 0 ? 0.4 : 0.6;
+    }
+    set(this.elbowL, eL);
+    set(this.elbowR, eR);
+    set(this.kneeL, kL);
+    set(this.kneeR, kR);
+  }
+
   private updateRagdoll(player: Player) {
     const p = player.ragdoll.p;
     player.ragdoll.torsoRotation(_q);
@@ -402,9 +522,11 @@ export class PlayerVisual {
     for (const bone of this.ragBones) {
       const a = p[bone.a];
       const b = p[bone.b];
-      bone.mesh.position.addVectors(a, b).multiplyScalar(0.5);
-      _v.subVectors(b, a).normalize();
-      bone.mesh.quaternion.setFromUnitVectors(UP, _v);
+      _v.subVectors(b, a);
+      const len = _v.length();
+      bone.mesh.position.copy(a);
+      bone.mesh.quaternion.setFromUnitVectors(DOWN_Y, _v.divideScalar(len || 1));
+      bone.mesh.scale.set(1, len / bone.len, 1);
     }
   }
 }

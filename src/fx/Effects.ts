@@ -11,7 +11,7 @@ const Y = new THREE.Vector3(0, 1, 0);
 
 /** Soft round dot used for every particle (drawn on a canvas, so no image files needed). */
 let dotTexture: THREE.Texture | null | undefined;
-function softDot(): THREE.Texture | null {
+export function softDot(): THREE.Texture | null {
   if (dotTexture !== undefined) return dotTexture;
   if (typeof document === 'undefined') return (dotTexture = null); // headless tests
   const c = document.createElement('canvas');

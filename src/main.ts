@@ -8,7 +8,8 @@ import { FollowCamera } from './camera/FollowCamera';
 import { Hud } from './ui/Hud';
 import { GameAudio } from './audio/GameAudio';
 import { makeRayHit } from './world/Collision';
-import { Sun } from './fx/Sun';
+import { Sun, SUN_DIR } from './fx/Sun';
+import { makeSkyEnvironment } from './player/HeroModel';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 
 const app = document.getElementById('app')!;
@@ -40,6 +41,7 @@ buildCityMeshes(layout, scene);
 const input = new Input(renderer.domElement);
 const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
+visual.setEnvironment(makeSkyEnvironment(renderer, SUN_DIR)); // armor reflects the sky (city keeps its look for now)
 const cam = new FollowCamera(camera, world);
 const audio = new GameAudio();
 let paused = true;
