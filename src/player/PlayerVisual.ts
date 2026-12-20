@@ -109,6 +109,58 @@ class Joint {
   }
 }
 
+const CHROME = new THREE.MeshPhysicalMaterial({ color: 0xd4d8dc, metalness: 1, roughness: 0.14 });
+
+/**
+ * A hydraulic piston between two body parts: the cylinder hangs from one anchor and
+ * the chrome rod from the other, each aimed at the other's anchor, so it telescopes
+ * as the joint bends.
+ */
+class Piston {
+  private sleeve: THREE.Mesh;
+  private rod: THREE.Mesh;
+  private a = new THREE.Vector3();
+  private b = new THREE.Vector3();
+
+  constructor(
+    private A: THREE.Object3D,
+    private B: THREE.Object3D,
+    len: number,
+    r: number,
+    body: THREE.Material,
+  ) {
+    const sg = new THREE.CylinderGeometry(r, r * 1.1, len, 12).rotateX(Math.PI / 2).translate(0, 0, len / 2);
+    const rg = new THREE.CylinderGeometry(r * 0.5, r * 0.5, len, 8).rotateX(Math.PI / 2).translate(0, 0, len / 2);
+    this.sleeve = new THREE.Mesh(sg, body);
+    this.rod = new THREE.Mesh(rg, CHROME);
+    const cap = new THREE.SphereGeometry(r * 1.25, 10, 8);
+    for (const [anchor, m] of [
+      [A, this.sleeve],
+      [B, this.rod],
+    ] as const) {
+      m.castShadow = true;
+      anchor.add(m);
+      const c = new THREE.Mesh(cap, body);
+      c.castShadow = true;
+      anchor.add(c); // the mounting bolt
+    }
+  }
+
+  update() {
+    this.B.getWorldPosition(this.b);
+    this.sleeve.lookAt(this.b);
+    this.A.getWorldPosition(this.a);
+    this.rod.lookAt(this.a);
+  }
+}
+
+function anchorAt(parent: THREE.Object3D, x: number, y: number, z: number) {
+  const o = new THREE.Object3D();
+  o.position.set(x, y, z);
+  parent.add(o);
+  return o;
+}
+
 interface Hand {
   side: number;
   wrist: Joint;
@@ -160,7 +212,18 @@ export class PlayerVisual {
   private chargeGlow: THREE.Mesh;
   private diamonds: THREE.Mesh[] = [];
 
+  private pistons: Piston[] = [];
+
   // body dynamics
+  /** pelvis offset (x: sway over the planted foot, y: compression after heel strike) */
+  private hipShift = new THREE.Vector2();
+  private hipShiftVel = new THREE.Vector2();
+  private hipShiftTarget = new THREE.Vector2();
+  private strikeTimer = -1;
+  private strikeHalf = 0;
+  private gait = 0;
+  /** how far the wanted heading is ahead of the hips (chest and head turn first) */
+  private turnLead = 0;
   private lastVel = new THREE.Vector3();
   private hasLastVel = false;
   private breathPhase = 0;
@@ -206,6 +269,11 @@ export class PlayerVisual {
       pelvisObj.add(hip);
       this.addNozzle(boot.sole, 0.6, 0);
       this.addHalo(boot.sole, 0.3, 'thrust', 0, -0.02, 0);
+      // hydraulics: outside of the knee, and both sides of the ankle
+      this.pistons.push(new Piston(anchorAt(hip, side * 0.104, -0.25, -0.01), anchorAt(knee, side * 0.088, -0.08, -0.01), 0.16, 0.012, M.under));
+      for (const sd of [-1, 1]) {
+        this.pistons.push(new Piston(anchorAt(knee, sd * 0.074, -0.2, -0.03), anchorAt(ankle, sd * 0.062, 0.005, -0.03), 0.11, 0.008, M.under));
+      }
       const h = joint(hip, 110, 0.5);
       const k = joint(knee, 130, 0.5);
       const a = joint(ankle, 200, 0.7);
@@ -228,7 +296,7 @@ export class PlayerVisual {
     spineObj.add(torso.group);
     this.root.add(spineObj);
     this.spine = joint(spineObj, 170, 0.55);
-    this.spine.inertia = [0, 0.012, -0.025, 0, 0, 0, 0.02, 0, 0]; // chest lags behind, slumps on landing
+    this.spine.inertia = [0, 0.012, -0.025, 0, 0, 0, 0.007, 0, 0]; // chest lags behind, slumps on landing (rigid sideways)
     this.addHalo(torso.chestCore, 0.24, 'body', 0, 0, 0.02);
 
     const neckObj = new THREE.Group();
@@ -239,6 +307,9 @@ export class PlayerVisual {
     neckObj.add(head);
     spineObj.add(neckObj);
     this.neck = joint(neckObj, 140, 0.6);
+    for (const sd of [-1, 1]) {
+      this.pistons.push(new Piston(anchorAt(spineObj, sd * 0.032, 0.49, -0.065), anchorAt(head, sd * 0.032, -0.085, -0.07), 0.1, 0.0075, M.under));
+    }
     this.neck.inertia = [0, 0.015, -0.02, 0, 0, 0, 0.015, 0, 0];
     this.addHalo(head, 0.26, 'body', 0, 0.033, 0.13);
 
@@ -258,6 +329,7 @@ export class PlayerVisual {
       spineObj.add(shoulder);
       this.addNozzle(hand.palm, 0.4, side);
       this.addHalo(hand.palm, 0.24, 'thrust', 0, -0.015, 0);
+      this.pistons.push(new Piston(anchorAt(shoulder, 0, -0.16, -0.1), anchorAt(elbow, 0, -0.07, -0.084), 0.13, 0.01, M.under));
       const s = joint(shoulder, 90, 0.45);
       const e = joint(elbow, 110, 0.5);
       const w = joint(wrist, 240, 0.8);
@@ -437,7 +509,21 @@ export class PlayerVisual {
       _center.y -= 0.45 * Math.sin(Math.PI * t);
       this.root.quaternion.copy(_q);
     } else {
-      this.root.quaternion.slerp(_q, 1 - Math.exp(-(player.state === 'flight' ? 8 : 12) * dt));
+      const grounded = player.state === 'grounded';
+      if (grounded) {
+        // turn-in inertia: the heavy hips and feet come round slowly, while the chest and
+        // head lead (see turnLead in pose)
+        _v.set(0, 0, 1).applyQuaternion(this.root.quaternion);
+        _local.set(0, 0, 1).applyQuaternion(_q);
+        let err = Math.atan2(_local.x, _local.z) - Math.atan2(_v.x, _v.z);
+        if (err > Math.PI) err -= Math.PI * 2;
+        if (err < -Math.PI) err += Math.PI * 2;
+        this.turnLead = THREE.MathUtils.clamp(err, -1.3, 1.3);
+      } else {
+        this.turnLead = 0;
+      }
+      const rate = player.state === 'flight' ? 8 : grounded ? 4.5 : 12;
+      this.root.quaternion.slerp(_q, 1 - Math.exp(-rate * dt));
     }
     if (player.state === 'landing') {
       // crouch down into the landing, then rise
@@ -450,7 +536,12 @@ export class PlayerVisual {
     this.headLook(player, look);
     this.breathe(dt, player);
     this.simulate(dt, player);
+    // pelvis sway / compression moves the whole body (feet are compensated in the pose)
+    _v.set(this.hipShift.x, this.hipShift.y, 0).applyQuaternion(this.root.quaternion);
+    this.root.position.add(_v);
     this.aimArm(dt, player);
+    this.root.updateMatrixWorld(true);
+    for (const pst of this.pistons) pst.update();
     this.updateHands(dt);
     this.updateFlames(dt, player);
     this.updateSuit(dt, player);
@@ -473,8 +564,33 @@ export class PlayerVisual {
       const scale = landed ? 1.6 : 1;
       for (const j of this.joints) j.kick(_kick, scale);
     }
+    // heavy suit landing: the hips sink on their shock absorbers
+    if (this.hasLastVel && (player.state === 'grounded' || player.state === 'landing') && this.lastState !== player.state && this.lastState !== 'rolling') {
+      this.hipShiftVel.y -= THREE.MathUtils.clamp(-this.lastVel.y * 0.07, 0, 2.2);
+    }
     this.lastVel.copy(player.vel);
     this.hasLastVel = true;
+
+    // a beat after each heel strike the pelvis drops (fast) and recovers (slow, overdamped)
+    if (this.strikeTimer >= 0) {
+      this.strikeTimer -= dt;
+      if (this.strikeTimer < 0) this.hipShiftVel.y -= 0.95 * this.gait;
+    }
+    {
+      const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+      const h = dt / steps;
+      for (let i = 0; i < steps; i++) {
+        // sideways: soft spring, so the upper body's mass visibly travels across
+        this.hipShiftVel.x += (90 * (this.hipShiftTarget.x - this.hipShift.x) - 2 * Math.sqrt(90) * 0.7 * this.hipShiftVel.x) * h;
+        // vertical: like a hydraulic damper, slow to come back up
+        this.hipShiftVel.y += (150 * (this.hipShiftTarget.y - this.hipShift.y) - 2 * Math.sqrt(150) * 1.2 * this.hipShiftVel.y) * h;
+        this.hipShift.addScaledVector(this.hipShiftVel, h);
+      }
+      if (this.hipShift.y < -0.07) {
+        this.hipShift.y = -0.07;
+        this.hipShiftVel.y = Math.max(0, this.hipShiftVel.y);
+      }
+    }
 
     // stiffer while running and rolling (quick, athletic), looser in the air
     const st = player.state;
@@ -495,7 +611,7 @@ export class PlayerVisual {
     const pitch = THREE.MathUtils.clamp(Math.atan2(_look.y, Math.hypot(_look.x, _look.z)), -0.6, 0.95);
     this.neck.target.y += yaw * 0.75;
     this.neck.target.x += -pitch * 0.7;
-    this.spine.target.y += yaw * 0.2;
+    this.spine.target.y += yaw * 0.07; // locked core: the neck does most of the turning
   }
 
   /** Breathing: slow at rest, faster after effort (boosting, landing, running). */
@@ -524,27 +640,39 @@ export class PlayerVisual {
     switch (player.state) {
       case 'grounded': {
         const hs = Math.hypot(player.vel.x, player.vel.z);
-        this.runPhase += dt * (4 + hs * 0.9);
-        const amp = Math.min(hs / 7, 1) * (hs > 10 ? 1.1 : 0.75);
+        // heavy gait: longer, slower steps than an unarmored body
+        this.runPhase += dt * (3.2 + hs * 0.75);
+        const amp = Math.min(hs / 7, 1) * (hs > 10 ? 1.05 : 0.75);
         const s = Math.sin(this.runPhase) * amp;
         const c = Math.cos(this.runPhase);
+        this.gait = Math.min(1, hs / 2.5);
         // idle weight shift when standing still
         const idle = 1 - Math.min(1, hs / 2);
         const sway = Math.sin(this.time * 0.6) * 0.035 * idle;
+        // lateral hip sway: shift over the planted foot (right foot is planted while
+        // the left swings forward, i.e. while sin(phase) > 0)
+        this.hipShiftTarget.set(Math.sin(this.runPhase) * 0.035 * this.gait * (hs > 10 ? 0.6 : 1) + sway * 0.4, 0);
+        // heel strike: a leg reaches its furthest forward point every half cycle
+        const half = Math.floor((this.runPhase - Math.PI / 2) / Math.PI);
+        if (half !== this.strikeHalf && this.gait > 0.2) this.strikeTimer = 0.045;
+        this.strikeHalf = half;
+
         this.pelvis.set(0, s * 0.12, sway);
-        this.spine.set(0.04 + amp * 0.22, -s * 0.18, -sway * 0.6);
-        this.neck.set(-0.04 - amp * 0.2, s * 0.1, sway * 0.3);
-        this.hipL.set(-s * 0.95, 0, -0.03 - idle * 0.03);
-        this.hipR.set(s * 0.95, 0, 0.03 + idle * 0.03);
+        this.spine.set(0.04 + amp * 0.12, -s * 0.18, -sway * 0.6);
+        this.neck.set(-0.04 - amp * 0.1, s * 0.1, sway * 0.3);
+        // wider stance so the thigh and calf plates clear each other; ankles keep the soles flat
+        this.hipL.set(-s * 0.9, 0, -0.075 - idle * 0.02);
+        this.hipR.set(s * 0.9, 0, 0.075 + idle * 0.02);
         // the knee folds while that leg swings forward through the air
-        this.kneeL.set(0.08 + idle * 0.05 + Math.max(0, -c) * 1.3 * amp + Math.max(0, s) * 0.2);
-        this.kneeR.set(0.08 + idle * 0.05 + Math.max(0, c) * 1.3 * amp + Math.max(0, -s) * 0.2);
-        this.ankleL.set(Math.max(0, s) * 0.35 - 0.05);
-        this.ankleR.set(Math.max(0, -s) * 0.35 - 0.05);
-        this.shoulderL.set(s * 0.85, 0, -0.1);
-        this.shoulderR.set(-s * 0.85, 0, 0.1);
-        this.elbowL.set(-0.25 - amp * 1.0);
-        this.elbowR.set(-0.25 - amp * 1.0);
+        this.kneeL.set(0.08 + idle * 0.05 + Math.max(0, -c) * 1.25 * amp + Math.max(0, s) * 0.2);
+        this.kneeR.set(0.08 + idle * 0.05 + Math.max(0, c) * 1.25 * amp + Math.max(0, -s) * 0.2);
+        this.ankleL.set(Math.max(0, s) * 0.3 - 0.05, 0, 0.075);
+        this.ankleR.set(Math.max(0, -s) * 0.3 - 0.05, 0, -0.075);
+        // arms held ~12 degrees out so the gauntlets clear the hip plates; heavy, small swing
+        this.shoulderL.set(s * 0.35, 0, -0.22);
+        this.shoulderR.set(-s * 0.35, 0, 0.22);
+        this.elbowL.set(-0.3 - amp * 0.35);
+        this.elbowR.set(-0.3 - amp * 0.35);
         for (const h of this.hands) h.curl = L(0.45, 1.25, Math.min(1, hs / 10));
         break;
       }
@@ -677,6 +805,33 @@ export class PlayerVisual {
         for (const h of this.hands) h.curl = 0.4;
       }
     }
+    if (player.state !== 'grounded') {
+      this.hipShiftTarget.set(0, 0);
+      this.gait = 0;
+    }
+    if (player.state === 'grounded' || player.state === 'landing') {
+      // keep the feet planted while the pelvis sways and sinks: bend the knees by the
+      // amount that shortens the leg by the drop, tilt the legs against the sway
+      const drop = Math.max(0, -this.hipShift.y);
+      const kx = Math.sqrt(2 * drop * 5.28);
+      for (const [h, k, a] of [
+        [this.hipL, this.kneeL, this.ankleL],
+        [this.hipR, this.kneeR, this.ankleR],
+      ]) {
+        k.target.x += kx;
+        h.target.x -= 0.47 * kx;
+        a.target.x -= 0.53 * kx;
+        h.target.z -= this.hipShift.x / 0.82;
+        a.target.z += this.hipShift.x / 0.82;
+      }
+    }
+    // locked torso core: the solid chest and back plates allow far less twist and side bend
+    this.spine.target.y *= 0.35;
+    this.spine.target.z *= 0.35;
+    // turn-in inertia: chest and head turn toward the new heading before the hips
+    this.spine.target.y += this.turnLead * 0.3;
+    this.neck.target.y += this.turnLead * 0.55;
+
     // the shooting hand: arm straight, palm open toward the target
     if (player.aimTime > 0) {
       const right = player.aimHand > 0;
@@ -759,16 +914,16 @@ export class PlayerVisual {
         mat.opacity = on ? Math.min(0.9, 0.25 + a * 0.22) : 0;
         h.sprite.scale.setScalar(h.base * (0.8 + a * 0.25) * (0.92 + Math.random() * 0.16));
       } else {
-        mat.opacity = 0.2 * this.glowLevel;
+        mat.opacity = 0.07 * this.glowLevel;
         h.sprite.scale.setScalar(h.base * (1 + Math.sin(this.time * 3) * 0.05));
       }
     }
   }
 
   private setGlow(level: number) {
-    this.M.glow.emissiveIntensity = 1.4 * level;
-    this.M.visor.emissiveIntensity = 1.6 + level;
-    this.M.pulse.emissiveIntensity = 1.8 * level;
+    this.M.glow.emissiveIntensity = 1.0 * level;
+    this.M.visor.emissiveIntensity = 1.0 + level * 0.6;
+    this.M.pulse.emissiveIntensity = 1.1 * level;
   }
 
   private updateCharge(player: Player) {

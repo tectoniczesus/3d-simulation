@@ -103,7 +103,14 @@ export class Sun {
         if (done.has(m)) continue;
         done.add(m);
         if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhongMaterial || m instanceof THREE.MeshLambertMaterial) {
+          // CSM replaces the material's shader hook: keep any hook it already had
+          const prev = m.onBeforeCompile;
           csm.setupMaterial(m);
+          const csmHook = m.onBeforeCompile;
+          m.onBeforeCompile = (shader, renderer) => {
+            prev.call(m, shader, renderer);
+            csmHook.call(m, shader, renderer);
+          };
         }
       }
     });
