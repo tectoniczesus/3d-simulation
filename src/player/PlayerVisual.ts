@@ -120,6 +120,8 @@ const CHROME = new THREE.MeshPhysicalMaterial({ color: 0xd4d8dc, metalness: 1, r
  * as the joint bends.
  */
 class Piston {
+  /** hidden by default: the sleek suit keeps its hydraulics under the plates */
+  private shown = CONFIG.graphics.showHydraulics;
   private sleeve: THREE.Mesh;
   private rod: THREE.Mesh;
   private a = new THREE.Vector3();
@@ -142,14 +144,17 @@ class Piston {
       [B, this.rod],
     ] as const) {
       m.castShadow = true;
+      m.visible = this.shown;
       anchor.add(m);
       const c = new THREE.Mesh(cap, body);
       c.castShadow = true;
+      c.visible = this.shown;
       anchor.add(c); // the mounting bolt
     }
   }
 
   update() {
+    if (!this.shown) return;
     this.B.getWorldPosition(this.b);
     this.sleeve.lookAt(this.b);
     this.A.getWorldPosition(this.a);
@@ -317,7 +322,7 @@ export class PlayerVisual {
       this.pistons.push(new Piston(anchorAt(spineObj, sd * 0.032, 0.49, -0.065), anchorAt(head, sd * 0.032, -0.085, -0.07), 0.1, 0.0075, M.under));
     }
     this.neck.inertia = [0, 0.015, -0.02, 0, 0, 0, 0.015, 0, 0];
-    this.addHalo(head, 0.26, 'body', 0, 0.033, 0.13);
+    this.addHalo(head, 0.22, 'body', 0, 0.03, 0.11);
 
     const arm = (side: number) => {
       const shoulder = new THREE.Group();
@@ -913,8 +918,10 @@ export class PlayerVisual {
 
   private setGlow(level: number) {
     this.M.glow.emissiveIntensity = 1.0 * level;
-    this.M.visor.emissiveIntensity = 1.0 + level * 0.6;
     this.M.pulse.emissiveIntensity = 1.1 * level;
+    // the eyes stay lit; the reactor breathes on a slow sine and brightens with thrust
+    this.M.visor.emissiveIntensity = 3.2 + level * 0.5;
+    this.M.core.emissiveIntensity = (2.6 + level * 0.7) * (1 + 0.14 * Math.sin(this.time * 2.4));
   }
 
   private updateCharge(player: Player) {

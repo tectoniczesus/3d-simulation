@@ -136,7 +136,8 @@ export const CONFIG = {
     bloom: true, // very bright things (thruster cores, suit lights, the sun) glow
     bloomStrength: 0.7,
     bloomRadius: 0.45,
-    bloomThreshold: 2.0, // only light brighter than this (sunlit walls are ~1-2) blooms
+    bloomThreshold: 2.6, // only light brighter than this blooms: the reactor, eyes and thruster cores
+    showHydraulics: false, // visible pistons at the knees, ankles, elbows, neck and air brakes
   },
   city: {
     seed: 1337,

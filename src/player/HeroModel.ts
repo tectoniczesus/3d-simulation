@@ -14,11 +14,14 @@ import { makeArmorTextures } from './ArmorTextures';
  */
 
 export interface HeroMaterials {
-  under: THREE.MeshPhysicalMaterial; // flexible undersuit / joints
-  armor: THREE.MeshPhysicalMaterial; // graphite gunmetal
-  plate: THREE.MeshPhysicalMaterial; // pearl-white armor plates
-  accent: THREE.MeshPhysicalMaterial; // teal paint stripes
-  glow: THREE.MeshStandardMaterial; // chest core, thruster rings
+  under: THREE.MeshPhysicalMaterial; // gunmetal undersuit and joints
+  armor: THREE.MeshPhysicalMaterial; // glossy metallic red shell
+  plate: THREE.MeshPhysicalMaterial; // polished gold plates
+  accent: THREE.MeshPhysicalMaterial; // darker gold trim
+  glow: THREE.MeshStandardMaterial; // small lights (thruster rings)
+  /** chest reactor core: the brightest light on the suit (blooms) */
+  core: THREE.MeshStandardMaterial;
+  /** eye slits: warm white (blooms) */
   visor: THREE.MeshStandardMaterial;
   /** light strips with an energy pulse scrolling along them */
   pulse: THREE.MeshStandardMaterial;
@@ -28,31 +31,20 @@ export interface HeroMaterials {
 
 export function makeHeroMaterials(): HeroMaterials {
   const M: HeroMaterials = {
-    // rubberized gunmetal undersuit and joints
-    under: new THREE.MeshPhysicalMaterial({ color: 0x1e2024, metalness: 0.35, roughness: 0.68, sheen: 0.25, sheenColor: 0x6a6460 }),
-    // red: paint over metal. Paint is a non-metal coating, so it reflects like lacquer, not
-    // chrome; bare steel only shows where the edges are chipped (see addWear)
+    under: new THREE.MeshPhysicalMaterial({ color: 0x2a2c31, metalness: 0.8, roughness: 0.5 }),
     armor: new THREE.MeshPhysicalMaterial({
-      color: 0x7a1317,
-      metalness: 0.22,
-      roughness: 0.42,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.2,
+      color: 0xb3121e,
+      metalness: 0.9,
+      roughness: 0.3,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.12,
     }),
-    // gold: anodized metal, slightly satin
-    plate: new THREE.MeshPhysicalMaterial({
-      color: 0xbf903f,
-      metalness: 1,
-      roughness: 0.33,
-      clearcoat: 0.2,
-      clearcoatRoughness: 0.3,
-    }),
-    // trim: darker brushed bronze
-    accent: new THREE.MeshPhysicalMaterial({ color: 0x86663a, metalness: 1, roughness: 0.45 }),
-    // lights: white with a pale blue edge (kept restrained so they read as lamps, not cartoon glow)
-    glow: new THREE.MeshStandardMaterial({ color: 0xeefcff, emissive: 0xa9ecff, emissiveIntensity: 1.2 }),
-    visor: new THREE.MeshStandardMaterial({ color: 0xf2fdff, emissive: 0xbff3ff, emissiveIntensity: 1.6 }),
-    pulse: new THREE.MeshStandardMaterial({ color: 0xeefcff, emissive: 0xa9ecff, emissiveIntensity: 1.2 }),
+    plate: new THREE.MeshPhysicalMaterial({ color: 0xd4af37, metalness: 1, roughness: 0.2 }),
+    accent: new THREE.MeshPhysicalMaterial({ color: 0xa8832c, metalness: 1, roughness: 0.28 }),
+    glow: new THREE.MeshStandardMaterial({ color: 0xeefcff, emissive: 0xa9ecff, emissiveIntensity: 1.0 }),
+    core: new THREE.MeshStandardMaterial({ color: 0xf4fdff, emissive: 0xc8f6ff, emissiveIntensity: 4 }),
+    visor: new THREE.MeshStandardMaterial({ color: 0xfff6e6, emissive: 0xffdca8, emissiveIntensity: 4 }),
+    pulse: new THREE.MeshStandardMaterial({ color: 0xeefcff, emissive: 0xa9ecff, emissiveIntensity: 1.0 }),
     heat: new THREE.MeshPhysicalMaterial({
       color: 0x3a3634,
       metalness: 1,
@@ -63,74 +55,65 @@ export function makeHeroMaterials(): HeroMaterials {
   };
 
   // armor plates are single surfaces: draw both sides
-  for (const m of [M.under, M.armor, M.plate, M.accent, M.visor]) m.side = THREE.DoubleSide;
+  for (const m of [M.under, M.armor, M.plate, M.accent, M.visor, M.core]) m.side = THREE.DoubleSide;
 
-  // surface detail: engraved panels and rivets on the red shell, broad polished
-  // plates on the gold, hex weave on the undersuit
+  // fine surface detail, kept subtle so the suit reads as sleek polished metal
   const T = makeArmorTextures();
   if (T) {
     M.armor.normalMap = T.panelNormal;
-    M.armor.normalScale.set(0.45, 0.45);
-    M.armor.roughnessMap = T.panelRough;
-    M.armor.clearcoatNormalMap = T.panelNormal; // the lacquer follows the seams too
-    M.armor.clearcoatNormalScale.set(0.5, 0.5);
+    M.armor.normalScale.set(0.18, 0.18);
     M.plate.normalMap = T.plateNormal;
-    M.plate.normalScale.set(0.6, 0.6);
-    M.plate.roughnessMap = T.plateRough;
+    M.plate.normalScale.set(0.25, 0.25);
     M.accent.normalMap = T.plateNormal;
-    M.accent.roughnessMap = T.plateRough;
+    M.accent.normalScale.set(0.3, 0.3);
     M.heat.normalMap = T.panelNormal;
     M.under.normalMap = T.meshNormal;
-    M.under.normalScale.set(0.8, 0.8);
+    M.under.normalScale.set(0.5, 0.5);
     M.pulse.emissiveMap = T.pulse;
   }
-  addWear(M.armor, [0.55, 0.56, 0.57]);
-  addWear(M.plate, [0.5, 0.48, 0.45]);
-  addWear(M.accent, [0.5, 0.48, 0.45]);
+  addFinish(M.armor);
+  addFinish(M.plate);
+  addFinish(M.accent);
+  addFinish(M.under);
   return M;
 }
 
 /**
- * Weathering in the shader, driven by the per-vertex "wear" attribute (1 at plate
- * edges, fading to 0 a few cm in): paint chips off the edges to bare, smoother steel,
- * grime collects near seams, and the paint's tone varies slightly across a plate.
+ * Finish detail in the shader: each plate gets its own slight roughness and tone
+ * (the "pvar" attribute, one random value per plate) so they don't look identical,
+ * a faint brushed grain in the roughness, and a little darkening toward plate edges
+ * (the "wear" attribute) so the seams between layered plates read as thin dark lines.
  */
-function addWear(mat: THREE.MeshPhysicalMaterial, bare: [number, number, number]) {
+function addFinish(mat: THREE.MeshPhysicalMaterial) {
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
     prev.call(mat, shader, renderer);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float wear;\nvarying float vWear;\nvarying vec2 vWearUv;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWear = wear;\nvWearUv = uv;');
+      .replace('#include <common>', '#include <common>\nattribute float wear;\nattribute float pvar;\nvarying float vWear;\nvarying float vPvar;\nvarying vec2 vFinUv;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWear = wear;\nvPvar = pvar;\nvFinUv = uv;');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying float vWear;
-        varying vec2 vWearUv;
-        float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float wNoise(vec2 p) {
+        varying float vPvar;
+        varying vec2 vFinUv;
+        float fHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float fNoise(vec2 p) {
           vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), f.x), f.y);
-        }
-        float wFbm(vec2 p) { return wNoise(p) * 0.55 + wNoise(p * 2.7 + 3.1) * 0.3 + wNoise(p * 6.3 + 7.7) * 0.15; }`,
+          return mix(mix(fHash(i), fHash(i + vec2(1.0, 0.0)), f.x), mix(fHash(i + vec2(0.0, 1.0)), fHash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }`,
       )
       .replace(
         '#include <metalnessmap_fragment>',
         `#include <metalnessmap_fragment>
-        float wN = wFbm(vWearUv * 34.0);
-        float chip = smoothstep(0.64, 0.7, vWear * 0.72 + wN * 0.5);
-        float grime = smoothstep(0.15, 1.0, vWear) * (1.0 - chip) * (0.45 + 0.55 * wFbm(vWearUv * 8.0));
-        diffuseColor.rgb *= 0.9 + 0.2 * wFbm(vWearUv * 2.2);
-        diffuseColor.rgb *= 1.0 - grime * 0.35;
-        roughnessFactor = mix(roughnessFactor, 0.8, grime * 0.45);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(${bare.join(', ')}), chip);
-        metalnessFactor = mix(metalnessFactor, 1.0, chip);
-        roughnessFactor = mix(roughnessFactor, 0.26, chip);`,
-      )
-      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat *= 1.0 - chip;\n#endif');
+        float brushed = fNoise(vFinUv * vec2(6.0, 260.0)) * 0.6 + fNoise(vFinUv * vec2(3.0, 90.0)) * 0.4;
+        roughnessFactor = clamp(roughnessFactor + (vPvar - 0.5) * 0.1 + (brushed - 0.5) * 0.07, 0.05, 1.0);
+        float seam = smoothstep(0.7, 1.0, vWear);
+        diffuseColor.rgb *= (0.96 + 0.08 * vPvar) * (1.0 - seam * 0.22);`,
+      );
   };
-  mat.customProgramCacheKey = () => 'hero-wear';
+  mat.customProgramCacheKey = () => 'hero-finish';
 }
 
 // ------------------------------------------------------------------ shape helpers
@@ -454,13 +437,74 @@ export function plate(secs: Section[], opts: { a0?: number; a1?: number; off?: n
     }
     return parts;
   };
-  const geo = mergeGeometries([
+  const merged = mergeGeometries([
     surface(outer, faceWear),
     surface(inner, () => 0.5),
     ...strip(outer, rim), // chamfer
     ...strip(rim, inner), // side wall
-  ]);
-  return geo!;
+  ])!;
+  merged.setAttribute('pvar', new THREE.BufferAttribute(new Float32Array(merged.attributes.position.count).fill(Math.random()), 1));
+  return merged;
+}
+
+/**
+ * A flat inlay that follows a lofted surface (eye slits, grille, trim). The outline is
+ * given in the surface's own coordinates, [angle around, height], so it wraps the curve.
+ * The shape is subdivided so it hugs the surface instead of cutting through it.
+ */
+function decal(secs: Section[], outline: [number, number][], off: number, t = 0.002) {
+  const asc = secs[0].y < secs[secs.length - 1].y ? secs : [...secs].reverse();
+  // densify the outline edges
+  const pts: THREE.Vector2[] = [];
+  outline.forEach(([a, y], i) => {
+    const [a2, y2] = outline[(i + 1) % outline.length];
+    for (let k = 0; k < 4; k++) pts.push(new THREE.Vector2(a + ((a2 - a) * k) / 4, y + ((y2 - y) * k) / 4));
+  });
+  let tris = THREE.ShapeUtils.triangulateShape(pts, []).map((f) => f.map((i) => pts[i].clone()));
+  for (let level = 0; level < 3; level++) {
+    const next: THREE.Vector2[][] = [];
+    for (const [p, q, r] of tris) {
+      const pq = p.clone().add(q).multiplyScalar(0.5);
+      const qr = q.clone().add(r).multiplyScalar(0.5);
+      const rp = r.clone().add(p).multiplyScalar(0.5);
+      next.push([p, pq, rp], [pq, q, qr], [rp, qr, r], [pq, qr, rp]);
+    }
+    tris = next;
+  }
+  const v = new THREE.Vector3();
+  const pos: number[] = [];
+  const map = (pt: THREE.Vector2, o: number) => surfacePoint(sectionAtY(asc, pt.y), pt.x, o, v).toArray();
+  for (const tri of tris) for (const pt of tri) pos.push(...map(pt, off + t));
+  // side wall down to the surface
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[i];
+    const p1 = pts[(i + 1) % pts.length];
+    const a = map(p0, off + t), b = map(p1, off + t), c = map(p0, off), d = map(p1, off);
+    pos.push(...a, ...c, ...b, ...b, ...c, ...d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Hexagon outline with a hole (for rings and trim), facing +Z. */
+function hexRing(outer: number, inner: number, depth: number) {
+  const shape = new THREE.Shape();
+  const hole = new THREE.Path();
+  for (let i = 0; i <= 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    if (i === 0) {
+      shape.moveTo(Math.cos(a) * outer, Math.sin(a) * outer);
+      hole.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+    } else {
+      shape.lineTo(Math.cos(a) * outer, Math.sin(a) * outer);
+      hole.lineTo(Math.cos(a) * inner, Math.sin(a) * inner);
+    }
+  }
+  shape.holes.push(hole);
+  return new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: depth * 0.3, bevelSize: depth * 0.3, bevelSegments: 2 });
 }
 
 /** Mirror a list of sections for the left side (x offsets flip). */
@@ -478,12 +522,12 @@ function frontOuter(side: number, spread = 1.2): [number, number] {
 
 /** Torso above the waist (spine joint). */
 const TORSO = smooth([
-  { y: -0.03, w: 0.145, d: 0.105 },
-  { y: 0.05, w: 0.148, d: 0.108 },
-  { y: 0.14, w: 0.168, d: 0.114, z: 0.006 },
-  { y: 0.24, w: 0.195, d: 0.124, z: 0.014 },
-  { y: 0.32, w: 0.207, d: 0.126, z: 0.014 },
-  { y: 0.39, w: 0.198, d: 0.118, z: 0.006 },
+  { y: -0.03, w: 0.138, d: 0.102 },
+  { y: 0.05, w: 0.137, d: 0.104 },
+  { y: 0.14, w: 0.165, d: 0.112, z: 0.006 },
+  { y: 0.24, w: 0.204, d: 0.124, z: 0.014 },
+  { y: 0.32, w: 0.222, d: 0.128, z: 0.016 },
+  { y: 0.39, w: 0.214, d: 0.12, z: 0.008 },
   { y: 0.44, w: 0.15, d: 0.098 },
   { y: 0.475, w: 0.08, d: 0.068 },
   { y: 0.5, w: 0.062, d: 0.058 },
@@ -492,9 +536,9 @@ const TORSO = smooth([
 const PELVIS = smooth([
   { y: -0.205, w: 0.04, d: 0.045 },
   { y: -0.18, w: 0.12, d: 0.095 },
-  { y: -0.11, w: 0.163, d: 0.114, z: -0.006 },
-  { y: -0.03, w: 0.158, d: 0.11 },
-  { y: 0.05, w: 0.146, d: 0.105 },
+  { y: -0.11, w: 0.156, d: 0.112, z: -0.006 },
+  { y: -0.03, w: 0.146, d: 0.106 },
+  { y: 0.05, w: 0.136, d: 0.103 },
 ]);
 
 const NECK = smooth([
@@ -519,8 +563,8 @@ const HEAD = smooth([
 const UPPER_ARM = smooth([
   { y: 0.065, w: 0.002, d: 0.002 },
   { y: 0.055, w: 0.05, d: 0.05 },
-  { y: 0.025, w: 0.08, d: 0.08, x: 0.008 },
-  { y: -0.045, w: 0.079, d: 0.077, x: 0.01 },
+  { y: 0.025, w: 0.086, d: 0.084, x: 0.01 },
+  { y: -0.045, w: 0.083, d: 0.08, x: 0.012 },
   { y: -0.12, w: 0.064, d: 0.071, z: 0.008 },
   { y: -0.2, w: 0.057, d: 0.06 },
   { y: -0.265, w: 0.05, d: 0.052 },
@@ -543,9 +587,9 @@ const FOREARM = smooth([
 const THIGH = smooth([
   { y: 0.055, w: 0.002, d: 0.002 },
   { y: 0.045, w: 0.06, d: 0.07 },
-  { y: 0.0, w: 0.09, d: 0.095, z: -0.005 },
-  { y: -0.08, w: 0.088, d: 0.09, z: 0.005 },
-  { y: -0.2, w: 0.078, d: 0.08, z: 0.01 },
+  { y: 0.0, w: 0.094, d: 0.098, z: -0.005 },
+  { y: -0.08, w: 0.094, d: 0.096, z: 0.007 },
+  { y: -0.2, w: 0.082, d: 0.084, z: 0.012 },
   { y: -0.31, w: 0.064, d: 0.066, z: 0.005 },
   { y: -0.39, w: 0.056, d: 0.058 },
   { y: -0.42, w: 0.035, d: 0.035 },
@@ -556,8 +600,8 @@ const SHIN = smooth([
   { y: 0.042, w: 0.002, d: 0.002 },
   { y: 0.035, w: 0.045, d: 0.045 },
   { y: 0.0, w: 0.058, d: 0.06 },
-  { y: -0.08, w: 0.058, d: 0.066, z: -0.012 },
-  { y: -0.17, w: 0.053, d: 0.06, z: -0.012 },
+  { y: -0.08, w: 0.062, d: 0.072, z: -0.016 },
+  { y: -0.17, w: 0.056, d: 0.064, z: -0.015 },
   { y: -0.27, w: 0.042, d: 0.044, z: -0.004 },
   { y: -0.34, w: 0.037, d: 0.038 },
   { y: -0.37, w: 0.03, d: 0.03 },
@@ -584,7 +628,7 @@ export const RIG = {
   thigh: 0.4, // hip -> knee
   shin: 0.36, // knee -> ankle
   soleY: -0.088, // ankle -> bottom of the boot
-  shoulderX: 0.215,
+  shoulderX: 0.228,
   shoulderY: 0.42, // above the waist
   upperArm: 0.29, // shoulder -> elbow
   forearm: 0.26, // elbow -> wrist
@@ -596,6 +640,7 @@ export const RIG = {
 // ------------------------------------------------------------------ parts
 function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) {
   if (!geo.attributes.wear) geo.setAttribute('wear', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count), 1));
+  if (!geo.attributes.pvar) geo.setAttribute('pvar', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(Math.random()), 1));
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   m.castShadow = true;
@@ -677,7 +722,7 @@ export function buildPelvis(M: HeroMaterials): THREE.Group {
     g.add(part(plate(slice(PELVIS, -0.15, -0.05), { a0, a1, off: 0.015 }), M.armor)); // hip plates
   }
   g.add(part(plate(slice(PELVIS, -0.165, -0.05), { a0: Math.PI - 0.85, a1: Math.PI + 0.85, off: 0.012 }), M.armor));
-  g.add(part(hex(0.024, 0.012), M.glow, 0, -0.012, 0.128)); // buckle light
+  g.add(part(hex(0.024, 0.012), M.accent, 0, -0.012, 0.126)); // buckle
   return g;
 }
 
@@ -696,69 +741,56 @@ export function buildTorso(M: HeroMaterials): TorsoHandles {
   const c = new THREE.Group();
   g.add(c);
   c.add(part(loft(TORSO), M.under));
-  // chest plate: hugs the pecs and wraps under the arms
-  c.add(part(plate(slice(TORSO, 0.155, 0.44), { a0: -1.35, a1: 1.35, off: 0.014 }), M.armor));
-  // segmented abdomen bands (gold)
-  for (let i = 0; i < 3; i++) {
-    // each band overlaps the one below it, like shingles
-    const y0 = -0.005 + i * 0.048;
-    c.add(part(plate(slice(TORSO, y0, y0 + 0.055), { a0: -0.95 + i * 0.03, a1: 0.95 - i * 0.03, off: 0.012 + (2 - i) * 0.004 }), M.plate));
-  }
-  // rib plates under the arms
+  // pectoral plates: two layered halves, each with a gold trim along its lower edge
   for (const s of [-1, 1]) {
-    const [a0, a1] = s > 0 ? [1.3, 2.1] : [-2.1, -1.3];
-    c.add(part(plate(slice(TORSO, 0.02, 0.29), { a0, a1, off: 0.013 }), M.armor));
-    // rib vents with light behind the slats
-    const vx = s * 0.222;
-    c.add(part(rbox(0.006, 0.1, 0.07, 0.002), M.pulse, vx, 0.205, 0.01));
-    for (let i = 0; i < 3; i++) c.add(part(rbox(0.014, 0.016, 0.085, 0.005), M.under, vx + s * 0.004, 0.24 - i * 0.035, 0.01));
+    const [a0, a1] = s > 0 ? [0.3, 1.38] : [-1.38, -0.3];
+    c.add(part(plate(slice(TORSO, 0.17, 0.44), { a0, a1, off: 0.014 }), M.armor));
+    c.add(part(plate(slice(TORSO, 0.163, 0.182), { a0: a0 + s * 0.03, a1: a1 - s * 0.05, off: 0.021, t: 0.004 }), M.plate));
   }
-  // back plate with a gold spine ridge
+  // gold sternum plate framing the reactor, overlapping the inner edges of the pecs
+  c.add(part(plate(slice(TORSO, 0.2, 0.425), { a0: -0.38, a1: 0.38, off: 0.02 }), M.plate));
+  // segmented abdomen bands (gold), each overlapping the one below like shingles
+  for (let i = 0; i < 3; i++) {
+    const y0 = -0.005 + i * 0.048;
+    c.add(part(plate(slice(TORSO, y0, y0 + 0.055), { a0: -0.9 + i * 0.03, a1: 0.9 - i * 0.03, off: 0.012 + (2 - i) * 0.004 }), M.plate));
+  }
+  // oblique and rib plates (red), smaller plates layered over the waist
+  for (const s of [-1, 1]) {
+    const [a0, a1] = s > 0 ? [1.3, 2.15] : [-2.15, -1.3];
+    c.add(part(plate(slice(TORSO, 0.1, 0.3), { a0, a1, off: 0.013 }), M.armor));
+    const [b0, b1] = s > 0 ? [0.85, 1.55] : [-1.55, -0.85];
+    c.add(part(plate(slice(TORSO, -0.02, 0.11), { a0: b0, a1: b1, off: 0.015 }), M.armor));
+  }
+  // back: red plate with a gold spine ridge and lat plates
   c.add(part(plate(slice(TORSO, 0.04, 0.44), { a0: Math.PI - 1.0, a1: Math.PI + 1.0, off: 0.014 }), M.armor));
-  c.add(part(plate(slice(TORSO, 0.06, 0.42), { a0: Math.PI - 0.1, a1: Math.PI + 0.1, off: 0.021 }), M.plate));
+  c.add(part(plate(slice(TORSO, 0.06, 0.42), { a0: Math.PI - 0.09, a1: Math.PI + 0.09, off: 0.021 }), M.plate));
+  c.add(part(plate(slice(TORSO, -0.02, 0.1), { a0: Math.PI - 0.7, a1: Math.PI + 0.7, off: 0.016 }), M.armor));
   // collar ring
   c.add(part(plate(slice(TORSO, 0.43, 0.485), { off: 0.011 }), M.plate));
 
-  // hex chest core with a rim, bolts, and light chevrons running down to the abs
-  c.add(part(hex(0.06, 0.02), M.plate, 0, 0.3, 0.152));
-  const core = part(hex(0.044, 0.02), M.glow, 0, 0.3, 0.16);
-  c.add(core);
+  // reactor: hex core of light in a dark well, two thin concentric rings over it, framed
+  // by a raised gold hex ring with bolts
+  const reactor = new THREE.Group();
+  reactor.position.set(0, 0.3, 0.166);
+  c.add(reactor);
+  reactor.add(part(hex(0.052, 0.014), M.under, 0, 0, 0));
+  const core = part(hex(0.043, 0.012), M.core, 0, 0, 0.004);
+  reactor.add(core);
+  reactor.add(part(hexRing(0.032, 0.0275, 0.003), M.accent, 0, 0, 0.009));
+  reactor.add(part(hexRing(0.019, 0.0155, 0.003), M.accent, 0, 0, 0.009));
+  reactor.add(part(hex(0.008, 0.004), M.accent, 0, 0, 0.011));
+  reactor.add(part(hexRing(0.066, 0.051, 0.007), M.plate, 0, 0, 0.0));
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    c.add(part(new THREE.SphereGeometry(0.0065, 6, 4), M.armor, Math.cos(a) * 0.053, 0.3 + Math.sin(a) * 0.053, 0.163));
-  }
-  for (const s of [-1, 1]) {
-    const strip = part(rbox(0.1, 0.014, 0.014, 0.006), M.pulse, s * 0.075, 0.215, 0.148);
-    strip.rotation.set(0, s * 0.35, s * 0.62);
-    c.add(strip);
+    reactor.add(part(new THREE.SphereGeometry(0.0045, 8, 6), M.accent, Math.cos(a) * 0.0585, Math.sin(a) * 0.0585, 0.009));
   }
 
-  // backpack flight unit
-  g.add(part(rbox(0.26, 0.28, 0.08, 0.03, 0.9), M.armor, 0, 0.29, -0.165));
-  g.add(part(rbox(0.16, 0.18, 0.015, 0.006), M.plate, 0, 0.31, -0.207));
-  for (let i = 0; i < 4; i++) g.add(part(rbox(0.06, 0.011, 0.014, 0.004), M.under, 0, 0.38 - i * 0.03, -0.216));
-  for (const s of [-1, 1]) {
-    g.add(part(new THREE.CylinderGeometry(0.038, 0.048, 0.22, 16), M.under, s * 0.088, 0.22, -0.215));
-    g.add(part(new THREE.TorusGeometry(0.044, 0.007, 6, 18).rotateX(Math.PI / 2), M.accent, s * 0.088, 0.27, -0.215));
-    g.add(part(new THREE.CylinderGeometry(0.05, 0.042, 0.026, 16), M.heat, s * 0.088, 0.1, -0.215));
-    g.add(part(new THREE.CylinderGeometry(0.034, 0.034, 0.01, 16), M.glow, s * 0.088, 0.085, -0.215));
-  }
-  const fins: THREE.Group[] = [];
-  for (const s of [-1, 1]) {
-    const pivot = new THREE.Group();
-    pivot.position.set(s * 0.11, 0.41, -0.19);
-    const fin = part(rbox(0.022, 0.24, 0.1, 0.009, 0.5), M.plate, 0, -0.11, -0.02);
-    fin.add(part(rbox(0.024, 0.15, 0.018, 0.005), M.accent, 0, -0.01, -0.045));
-    pivot.add(fin);
-    g.add(pivot);
-    fins.push(pivot);
-  }
   const airbrakes: Flap[] = [];
   for (const s of [-1, 1]) {
     const [a0, a1] = s > 0 ? [Math.PI - 1.2, Math.PI - 0.55] : [Math.PI + 0.55, Math.PI + 1.2];
     airbrakes.push(hingedFlap(g, TORSO, 0.17, 0.39, a0, a1, 0.024, M.armor, 1.0, M.plate));
   }
-  return { group: g, chest: c, fins, chestCore: core, airbrakes };
+  return { group: g, chest: c, fins: [], chestCore: core, airbrakes };
 }
 
 export function buildNeck(M: HeroMaterials): THREE.Group {
@@ -772,19 +804,58 @@ export function buildNeck(M: HeroMaterials): THREE.Group {
 
 export function buildHead(M: HeroMaterials): THREE.Group {
   const g = new THREE.Group();
-  g.add(part(loft(HEAD), M.armor)); // helmet shell
-  // faceplate (gold), narrowing to the chin, with a raised brow and a wrap-around visor band
-  g.add(part(plate(slice(HEAD, -0.128, 0.064), { a0: -1.05, a1: 1.05, off: 0.006 }), M.plate));
-  g.add(part(plate(slice(HEAD, 0.05, 0.066), { a0: -1.0, a1: 1.0, off: 0.012 }), M.armor));
-  g.add(part(plate(slice(HEAD, 0.021, 0.045), { a0: -0.98, a1: 0.98, off: 0.011 }), M.visor));
-  // crest running from the brow over the top to the back
-  g.add(part(plate(slice(HEAD, -0.06, 0.15), { a0: Math.PI - 0.13, a1: Math.PI + 0.13, off: 0.008 }), M.plate));
-  // chin vents
-  for (let i = 0; i < 3; i++) g.add(part(rbox(0.05 - i * 0.01, 0.006, 0.01, 0.003), M.under, 0, -0.085 - i * 0.014, 0.118 - i * 0.008));
-  // ear pieces
+  // the helmet is modelled large and scaled so the head is ~1/7.5 of the body's height
+  const h = new THREE.Group();
+  h.scale.setScalar(0.84);
+  g.add(h);
+  h.add(part(loft(HEAD), M.armor)); // glossy red shell
+  // dark seam, then the gold faceplate on top of it
+  h.add(part(plate(slice(HEAD, -0.134, 0.07), { a0: -1.1, a1: 1.1, off: 0.004, t: 0.003 }), M.under));
+  h.add(part(plate(slice(HEAD, -0.128, 0.064), { a0: -1.05, a1: 1.05, off: 0.006 }), M.plate));
+  // red brow plate overlapping the top of the faceplate, and a raised crest over the top
+  h.add(part(plate(slice(HEAD, 0.056, 0.104), { a0: -1.18, a1: 1.18, off: 0.012 }), M.armor));
+  h.add(part(plate(slice(HEAD, 0.07, 0.15), { a0: -0.09, a1: 0.09, off: 0.019 }), M.plate));
+  h.add(part(plate(slice(HEAD, -0.05, 0.15), { a0: Math.PI - 0.11, a1: Math.PI + 0.11, off: 0.008 }), M.plate));
+
+  // faceplate surface is at off 0.013. Eye slits: narrow at the nose, sweeping up and
+  // back to a sharp point, set in a dark recess
+  const FACE = 0.013;
   for (const s of [-1, 1]) {
-    g.add(part(new THREE.CylinderGeometry(0.034, 0.038, 0.014, 18).rotateZ(Math.PI / 2), M.plate, s * 0.1, 0.0, -0.005));
-    g.add(part(new THREE.CylinderGeometry(0.014, 0.014, 0.016, 12).rotateZ(Math.PI / 2), M.glow, s * 0.104, 0.0, -0.005));
+    const eye: [number, number][] = [
+      [0.1, 0.021],
+      [0.13, 0.036],
+      [0.56, 0.05],
+      [0.74, 0.048],
+      [0.6, 0.032],
+      [0.2, 0.019],
+    ];
+    const rim: [number, number][] = [
+      [0.07, 0.016],
+      [0.11, 0.042],
+      [0.56, 0.057],
+      [0.8, 0.052],
+      [0.62, 0.026],
+      [0.2, 0.013],
+    ];
+    const flip = (pts: [number, number][]) => pts.map(([a, y]) => [a * s, y] as [number, number]);
+    h.add(part(decal(HEAD, flip(rim), FACE, 0.0012), M.under));
+    h.add(part(decal(HEAD, flip(eye), FACE + 0.0012, 0.0012), M.visor));
+    // cheek ridge, running from under the eye down toward the jaw
+    const [c0, c1] = s > 0 ? [0.5, 0.64] : [-0.64, -0.5];
+    h.add(part(plate(slice(HEAD, -0.09, -0.005), { a0: c0, a1: c1, off: 0.015, t: 0.004 }), M.plate));
+  }
+  // chin ridge
+  h.add(part(plate(slice(HEAD, -0.134, -0.114), { a0: -0.6, a1: 0.6, off: 0.013, t: 0.004 }), M.plate));
+  // mouth grille: dark panel in a gold-bronze trim, with three slats
+  h.add(part(decal(HEAD, [[-0.4, -0.101], [0.4, -0.101], [0.34, -0.057], [-0.34, -0.057]], FACE, 0.0022), M.accent));
+  h.add(part(decal(HEAD, [[-0.33, -0.095], [0.33, -0.095], [0.285, -0.063], [-0.285, -0.063]], FACE + 0.0022, 0.0008), M.under));
+  for (const y of [-0.088, -0.079, -0.07]) {
+    h.add(part(decal(HEAD, [[-0.27, y], [0.27, y], [0.27, y + 0.0035], [-0.27, y + 0.0035]], FACE + 0.003, 0.0008), M.accent));
+  }
+  // ear discs
+  for (const s of [-1, 1]) {
+    h.add(part(new THREE.CylinderGeometry(0.03, 0.034, 0.01, 28).rotateZ(Math.PI / 2), M.plate, s * 0.101, -0.004, -0.008));
+    h.add(part(new THREE.CylinderGeometry(0.018, 0.018, 0.012, 24).rotateZ(Math.PI / 2), M.accent, s * 0.104, -0.004, -0.008));
   }
   return g;
 }
@@ -806,12 +877,16 @@ export function buildUpperArm(M: HeroMaterials, side: number): THREE.Group {
 export function buildForearm(M: HeroMaterials, side: number): THREE.Group {
   const g = new THREE.Group();
   g.add(part(loft(FOREARM), M.under));
-  g.add(part(plate(slice(FOREARM, -0.21, -0.015), { off: 0.013 }), M.plate)); // gauntlet
-  g.add(part(plate(slice(FOREARM, -0.255, -0.205), { off: 0.012 }), M.armor)); // wrist cuff
-  g.add(part(plate(slice(FOREARM, -0.03, 0.005), { off: 0.012 }), M.armor)); // elbow cuff
-  // light strip and a small housing on the outside of the forearm
-  g.add(part(rbox(0.008, 0.12, 0.016, 0.004), M.pulse, side * 0.072, -0.1, 0));
-  g.add(part(rbox(0.024, 0.07, 0.05, 0.01), M.armor, side * 0.064, -0.1, -0.03));
+  // layered gauntlet: red sleeve, a long gold plate over the outside, a smaller one on top
+  g.add(part(plate(slice(FOREARM, -0.205, -0.02), { off: 0.011 }), M.armor));
+  const [o0, o1] = side > 0 ? [0.35, 2.35] : [-2.35, -0.35];
+  g.add(part(plate(slice(FOREARM, -0.19, -0.035), { a0: o0, a1: o1, off: 0.017 }), M.plate));
+  const [p0, p1] = side > 0 ? [0.9, 1.9] : [-1.9, -0.9];
+  g.add(part(plate(slice(FOREARM, -0.12, -0.05), { a0: p0, a1: p1, off: 0.023 }), M.armor));
+  // elbow cap, and a wrist cuff with a gold band
+  g.add(part(plate(slice(FOREARM, -0.035, 0.012), { off: 0.013 }), M.armor));
+  g.add(part(plate(slice(FOREARM, -0.255, -0.2), { off: 0.012 }), M.armor));
+  g.add(part(plate(slice(FOREARM, -0.215, -0.202), { off: 0.016, t: 0.004 }), M.plate));
   return g;
 }
 
@@ -833,13 +908,14 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
     { y: -0.086, w: 0.017, d: 0.043, n: 3 },
     { y: -0.092, w: 0.002, d: 0.002 },
   ]);
-  g.add(part(loft(palmSecs), M.armor));
-  g.add(part(rbox(0.008, 0.05, 0.08, 0.004), M.plate, side * 0.023, -0.048, 0)); // back-of-hand plate
+  g.add(part(loft(palmSecs), M.plate)); // gold palm
+  g.add(part(rbox(0.008, 0.05, 0.08, 0.004), M.armor, side * 0.023, -0.048, 0)); // back-of-hand plate
   // palm emitter (faces -side X)
   const emitter = new THREE.Group();
   emitter.position.set(-side * 0.023, RIG.palmY, 0);
-  emitter.add(part(new THREE.TorusGeometry(0.022, 0.005, 8, 20).rotateY(Math.PI / 2), M.heat));
-  emitter.add(part(new THREE.CylinderGeometry(0.018, 0.018, 0.006, 18).rotateZ(Math.PI / 2), M.glow));
+  emitter.add(part(new THREE.TorusGeometry(0.017, 0.0035, 8, 24).rotateY(Math.PI / 2), M.heat));
+  emitter.add(part(new THREE.TorusGeometry(0.011, 0.002, 6, 20).rotateY(Math.PI / 2), M.accent));
+  emitter.add(part(new THREE.CylinderGeometry(0.014, 0.014, 0.004, 20).rotateZ(Math.PI / 2), M.glow));
   g.add(emitter);
   const palm = new THREE.Object3D();
   palm.position.set(-side * 0.026, RIG.palmY, 0);
@@ -895,8 +971,9 @@ export function buildThigh(M: HeroMaterials, side: number): { group: THREE.Group
   g.add(part(plate(slice(THIGH, -0.3, -0.1), { a0: Math.PI - 0.75, a1: Math.PI + 0.75, off: 0.012 }), M.plate)); // hamstring plate
   g.add(part(plate(slice(THIGH, -0.43, -0.355), { a0: -0.9, a1: 0.9, off: 0.018 }), M.plate)); // knee guard
   g.add(part(plate(slice(THIGH, -0.37, -0.315), { a0: -1.0, a1: 1.0, off: 0.024 }), M.armor)); // lame above it
-  g.add(part(rbox(0.012, 0.08, 0.006, 0.003), M.pulse, 0, -0.15, 0.104)); // light strip
-  for (let i = 0; i < 3; i++) g.add(part(rbox(0.01, 0.012, 0.07, 0.004), M.under, side * 0.095, -0.24 - i * 0.026, 0));
+  // inner thigh plate (smaller, red)
+  const [i0, i1] = side > 0 ? [-1.9, -0.6] : [0.6, 1.9];
+  g.add(part(plate(slice(THIGH, -0.27, -0.08), { a0: i0, a1: i1, off: 0.012 }), M.armor));
   // air brake over the hamstring plate
   const airbrake = hingedFlap(g, THIGH, -0.28, -0.1, Math.PI - 0.55, Math.PI + 0.55, 0.022, M.armor, 0.85, M.plate);
   return { group: g, airbrake };
@@ -911,13 +988,14 @@ export interface ShinHandles {
 export function buildShin(M: HeroMaterials): ShinHandles {
   const g = new THREE.Group();
   g.add(part(loft(SHIN), M.under));
-  g.add(part(plate(slice(SHIN, -0.33, -0.015), { a0: -1.35, a1: 1.35, off: 0.013 }), M.plate)); // shin guard
+  g.add(part(plate(slice(SHIN, -0.21, -0.015), { a0: -1.3, a1: 1.3, off: 0.016 }), M.plate)); // upper shin guard
+  g.add(part(plate(slice(SHIN, -0.33, -0.19), { a0: -1.15, a1: 1.15, off: 0.013 }), M.armor)); // lower shin plate, tucked under it
+  g.add(part(plate(slice(SHIN, -0.215, -0.2), { a0: -1.25, a1: 1.25, off: 0.021, t: 0.004 }), M.accent)); // trim
   g.add(part(plate(slice(SHIN, -0.3, -0.04), { a0: Math.PI - 1.55, a1: Math.PI + 1.55, off: 0.013 }), M.armor)); // calf
   g.add(part(plate(slice(SHIN, -0.372, -0.31), { off: 0.014 }), M.armor)); // ankle cuff
   const flap = new THREE.Group();
   flap.position.set(0, -0.07, -0.088);
   const f = part(rbox(0.07, 0.15, 0.014, 0.006, 0.8), M.armor, 0, -0.075, -0.004);
-  f.add(part(rbox(0.03, 0.09, 0.004, 0.002), M.pulse, 0, 0, -0.008));
   flap.add(f);
   g.add(flap);
   return { group: g, flap };
