@@ -198,7 +198,27 @@ export function buildCityCollision(layout: CityLayout): World {
 }
 
 /** How many shock-wave hits the facade shader remembers (broken windows). */
-export const SHATTER_N = 64;
+export const SHATTER_N = 48;
+
+/** Uniforms shared by the facade shader and GlassBreaker. */
+export interface GlassUniforms {
+  /** blast centres (xyz) and radius (w; 0 = unused slot) */
+  uShatter: { value: THREE.Vector4[] };
+  /** when each blast went off (uGlassTime clock), packed four to a vec4 */
+  uShatterT: { value: THREE.Vector4[] };
+  uGlassTime: { value: number };
+  /** speed of the shock front: windows break as it reaches them */
+  uShockSpeed: { value: number };
+}
+
+export function makeGlassUniforms(): GlassUniforms {
+  return {
+    uShatter: { value: Array.from({ length: SHATTER_N }, () => new THREE.Vector4(0, 0, 0, 0)) },
+    uShatterT: { value: Array.from({ length: SHATTER_N / 4 }, () => new THREE.Vector4()) },
+    uGlassTime: { value: 0 },
+    uShockSpeed: { value: CONFIG.flight.shockSpeed },
+  };
+}
 
 /**
  * Facades, drawn in the building shader from world position (no textures, any size):
@@ -215,9 +235,9 @@ export const SHATTER_N = 64;
  * The grid fades to its average when windows shrink below a pixel, so distant
  * towers don't shimmer.
  */
-function addFacades(mat: THREE.MeshStandardMaterial, shatter: THREE.Vector4[]) {
+function addFacades(mat: THREE.MeshStandardMaterial, glass: GlassUniforms) {
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uShatter = { value: shatter };
+    Object.assign(shader.uniforms, glass);
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -250,6 +270,9 @@ function addFacades(mat: THREE.MeshStandardMaterial, shatter: THREE.Vector4[]) {
         '#include <common>',
         `#include <common>
         uniform vec4 uShatter[${SHATTER_N}];
+        uniform vec4 uShatterT[${SHATTER_N / 4}];
+        uniform float uGlassTime;
+        uniform float uShockSpeed;
         varying float vBroken;
         varying vec3 vFW;
         varying vec3 vFN;
@@ -393,14 +416,19 @@ function addFacades(mat: THREE.MeshStandardMaterial, shatter: THREE.Vector4[]) {
           if (alongZ) wcen.z = vCenter.z + cu; else wcen.x = vCenter.x + cu;
           wcen.y = vCenter.y + (street ? 2.2 : (id.y + 0.5) * floorH);
           float broken = 0.0;
+          float cracked = 0.0;
           // (only buildings a blast reached look through the list)
           for (int i = 0; i < ${SHATTER_N}; i++) {
             if (vBroken < 0.5) break;
             vec4 e = uShatter[i];
             if (e.w <= 0.0) break;
-            {
-              vec3 dv = e.xyz - wcen;
-              if (dot(dv, fN) > 0.0 && length(dv) < e.w * (0.65 + 0.35 * fHash(id + vec2(float(i) * 1.3, vSeed)))) broken = 1.0;
+            vec3 dv = e.xyz - wcen;
+            float dist = length(dv);
+            // the shock front spreads out from the boom: panes go as it reaches them
+            if (dot(dv, fN) > 0.0 && (uGlassTime - uShatterT[i / 4][i - (i / 4) * 4]) * uShockSpeed > dist) {
+              float reach = e.w * (0.65 + 0.35 * fHash(id + vec2(float(i) * 1.3, vSeed)));
+              if (dist < reach) broken = 1.0;
+              else if (dist < reach * 1.4) cracked = 1.0;
             }
           }
           if (broken > 0.5) {
@@ -408,6 +436,26 @@ function addFacades(mat: THREE.MeshStandardMaterial, shatter: THREE.Vector4[]) {
             vec2 fe = min(f - lo, hi - f) / (hi - lo);
             float jag = 0.04 + 0.14 * fNoise(f * vec2(23.0, 17.0) + id * 3.1);
             broken = step(jag, min(fe.x, fe.y));
+          }
+          float crack = 0.0;
+          if (cracked > 0.5 && broken < 0.5 && farF < 0.9) {
+            // spider-web cracks from an impact point: radial lines and broken rings
+            vec2 dims = (hi - lo) * vec2(street ? shopW : bay, street ? 4.4 : floorH);
+            vec2 ip = (vec2(fHash(id + 1.7 + vSeed), fHash(id + 3.1 + vSeed)) * 0.6 + 0.2) * dims;
+            vec2 pw = (f - lo) / (hi - lo) * dims - ip;
+            float rr = length(pw);
+            float a = (atan(pw.y, pw.x) / 6.2832 + 0.5) * 11.0;
+            float sector = floor(a);
+            float wob = (fNoise(vec2(rr * 9.0, sector * 7.0)) - 0.5) * 0.35;
+            float fa = fract(a + wob);
+            float dRad = min(fa, 1.0 - fa) * (6.2832 / 11.0) * rr;
+            float k = floor(log(max(rr, 1e-3) / 0.06) / 0.55 + 0.5);
+            float rk = 0.06 * exp(k * 0.55) * (0.85 + 0.3 * fHash(vec2(sector, k)));
+            float dRing = abs(rr - rk) + step(0.55, fHash(vec2(sector * 1.3, k + 0.7))) * 10.0;
+            float lw = max(0.004, fwidth(rr) * 0.7);
+            crack = 1.0 - smoothstep(lw * 0.4, lw, min(dRad, dRing));
+            crack *= clamp(0.008 / lw, 0.15, 1.0);   // thin lines fade with distance
+            crack = max(crack, 1.0 - smoothstep(0.03, 0.06, rr)); // crushed spot at the impact
           }
 
           // --- the room behind
@@ -432,6 +480,11 @@ function addFacades(mat: THREE.MeshStandardMaterial, shatter: THREE.Vector4[]) {
             gMetal = 0.0;
             gRough = 1.0;
           }
+          // cracks catch the light: white, rough lines that block the view inside
+          glassCol = mix(glassCol, vec3(0.75, 0.8, 0.8), crack);
+          gRough = mix(gRough, 0.6, crack);
+          gMetal = mix(gMetal, 0.0, crack);
+          transmit *= 1.0 - crack;
           diffuseColor.rgb = mix(base, glassCol, win);
           fRough = gRough;
           fMetal = gMetal;
@@ -535,9 +588,9 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   broken.setUsage(THREE.DynamicDrawUsage);
   boxGeo.setAttribute('aBroken', broken);
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.05 });
-  // shock-wave hits that broke windows (see GlassBreaker); w = radius, 0 = unused
-  const shatter = Array.from({ length: SHATTER_N }, () => new THREE.Vector4(0, 0, 0, 0));
-  addFacades(mat, shatter);
+  // shock-wave hits that broke windows (see GlassBreaker)
+  const glassUniforms = makeGlassUniforms();
+  addFacades(mat, glassUniforms);
   const mesh = new THREE.InstancedMesh(boxGeo, mat, n);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
@@ -562,7 +615,7 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     buildings: mesh,
     ocean,
     lamps,
-    shatter,
+    glassUniforms,
     broken,
     /** reflections for the glass and the sea */
     setEnvironment(env: THREE.Texture) {

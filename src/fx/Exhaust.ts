@@ -236,6 +236,7 @@ export class ThrustPlume {
       this.hazeMat.userData.noShadowSetup = true;
       const g = new THREE.CylinderGeometry(radius * 1.6, radius * 3.2, 1, 20, 1, true).translate(0, -0.5, 0);
       this.haze = new THREE.Mesh(g, this.hazeMat);
+      this.haze.userData.noAO = true;
       this.haze.scale.y = 1.9;
       this.haze.renderOrder = 4;
       this.group.add(this.haze);

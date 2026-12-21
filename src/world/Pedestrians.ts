@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../config';
 import type { CityLayout, Rect } from './City';
+import type { World } from './Collision';
 
 /**
  * People on the streets. They walk loops around the blocks on the sidewalks, cross
@@ -47,15 +48,34 @@ interface Person {
   tx: number;
   tz: number;
   t: number;
-  /** knocked down: direction of the fall, how far over (0 standing .. 1 flat) */
-  fallYaw: number;
-  fall: number;
+  /** knocked down: a tumbling body (centre of mass, velocity, orientation, spin) */
+  body: Body | null;
   flee: number;
   shirt: THREE.Color;
   pants: THREE.Color;
   skin: THREE.Color;
   hair: THREE.Color;
 }
+
+/** A knocked-over person as a rigid body: a capsule from feet to head. */
+interface Body {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Quaternion;
+  spin: THREE.Vector3;
+  /** time spent lying still; then getting up (0..1) */
+  still: number;
+  getUp: number;
+  lieRot: THREE.Quaternion;
+  liePos: THREE.Vector3;
+  airborne: boolean;
+}
+
+/** height of the centre of mass above the feet */
+const COM = 0.95;
+/** half length of the body capsule's core, and its radius */
+const HALF = 0.68;
+const RAD = 0.2;
 
 const MAX_DRAWN = 1400;
 const DRAW_RANGE = 260;
@@ -154,6 +174,7 @@ export class Pedestrians {
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
   private axis = new THREE.Vector3();
+  private offset = new THREE.Matrix4().makeTranslation(0, -COM, 0);
 
   /** someone got knocked over by the hero (speed of the hit) */
   onKnock: (speed: number, at: THREE.Vector3) => void = () => {};
@@ -163,6 +184,7 @@ export class Pedestrians {
     layout: CityLayout,
     private surfaceHeight: (x: number, z: number) => number,
     perBlock = 7,
+    private world?: World,
   ) {
     const cfg = CONFIG.city;
     this.pitch = cfg.blockSize + cfg.streetWidth;
@@ -194,8 +216,7 @@ export class Pedestrians {
           tx: 0,
           tz: 0,
           t: 0,
-          fallYaw: 0,
-          fall: 0,
+          body: null,
           flee: 0,
           shirt: new THREE.Color(pick(SHIRTS)).multiplyScalar(0.8 + Math.random() * 0.4),
           pants: new THREE.Color(pick(PANTS)),
@@ -286,15 +307,24 @@ export class Pedestrians {
     return Infinity;
   }
 
-  /** Make everyone within `radius` run from `center`; those within `knock` fall over. */
+  /**
+   * Make everyone within `radius` run from `center`; those within `knock` are thrown
+   * by the blast (harder the closer they are).
+   */
   scare(center: THREE.Vector3, radius: number, knock = 0) {
     for (const p of this.people) {
       const dx = p.x - center.x;
       const dz = p.z - center.z;
-      const d2 = dx * dx + dz * dz + (p.y - center.y) * (p.y - center.y) * 0.3;
+      const dy = p.y + COM - center.y;
+      const d2 = dx * dx + dz * dz + dy * dy * 0.3;
       if (d2 > radius * radius) continue;
-      if (knock > 0 && d2 < knock * knock && p.state !== S.Down) {
-        this.knockDown(p, Math.atan2(dx, dz));
+      if (knock > 0 && d2 < knock * knock && !p.body) {
+        const d = Math.sqrt(d2) || 1;
+        const k = 1 - d / knock;
+        const push = 3 + k * 9;
+        this.v.set(dx / d, 0, dz / d).multiplyScalar(push);
+        this.v.y = 1.5 + k * 5;
+        this.knockDown(p, this.v);
         continue;
       }
       this.startFlee(p, center);
@@ -302,7 +332,7 @@ export class Pedestrians {
   }
 
   private startFlee(p: Person, from: { x: number; z: number }) {
-    if (p.state === S.Down) {
+    if (p.body) {
       p.flee = Math.max(p.flee, 1);
       return;
     }
@@ -315,11 +345,142 @@ export class Pedestrians {
     p.state = S.Flee;
   }
 
-  private knockDown(p: Person, fallYaw: number) {
+  /** Thrown with velocity `vel`: becomes a tumbling body until they get up again. */
+  private knockDown(p: Person, vel: THREE.Vector3) {
     p.state = S.Down;
-    p.fallYaw = fallYaw;
-    p.timer = 2.5 + Math.random() * 2;
     p.flee = 8;
+    const sp = vel.length();
+    // the push catches the body above its centre of mass: it pitches over that way
+    const spin = new THREE.Vector3(vel.z, 0, -vel.x).normalize().multiplyScalar(2 + sp * 0.35);
+    spin.x += (Math.random() - 0.5) * sp * 0.2;
+    spin.y += (Math.random() - 0.5) * sp * 0.3;
+    spin.z += (Math.random() - 0.5) * sp * 0.2;
+    p.body = {
+      pos: new THREE.Vector3(p.x, p.y + COM, p.z),
+      vel: vel.clone(),
+      rot: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw),
+      spin,
+      still: 0,
+      getUp: 0,
+      lieRot: new THREE.Quaternion(),
+      liePos: new THREE.Vector3(),
+      airborne: true,
+    };
+  }
+
+  private axisV = new THREE.Vector3();
+  private nrm = new THREE.Vector3();
+  /** Rigid-body step for a thrown person; returns true when they're back on their feet. */
+  private stepBody(p: Person, b: Body, dt: number) {
+    if (b.getUp > 0 || b.still > 2.2 + (p.scale - 0.92) * 10) {
+      // get up: from lying to standing, facing the way the body lay
+      if (b.getUp === 0) {
+        b.lieRot.copy(b.rot);
+        b.liePos.copy(b.pos);
+        const ax = this.axisV.set(0, 1, 0).applyQuaternion(b.rot);
+        p.yaw = Math.atan2(-ax.x, -ax.z);
+      }
+      b.getUp = Math.min(1, b.getUp + dt / 1.1);
+      const e = b.getUp * b.getUp * (3 - 2 * b.getUp);
+      this.q2.setFromAxisAngle(this.axis.set(0, 1, 0), p.yaw);
+      b.rot.slerpQuaternions(b.lieRot, this.q2, e);
+      const gy = this.surfaceHeight(b.liePos.x, b.liePos.z);
+      b.pos.set(b.liePos.x, b.liePos.y + (gy + COM - b.liePos.y) * e, b.liePos.z);
+      return b.getUp >= 1;
+    }
+    const g = CONFIG.gravity;
+    b.vel.y -= g * dt;
+    b.vel.multiplyScalar(Math.exp(-dt * 0.05 * b.vel.length())); // air drag on a person
+    b.pos.addScaledVector(b.vel, dt);
+    const w = b.spin.length();
+    if (w > 1e-4) {
+      this.q.setFromAxisAngle(this.axisV.copy(b.spin).divideScalar(w), w * dt);
+      b.rot.premultiply(this.q);
+    }
+    // walls: bounce off buildings (hit by the hero hard enough, people hit walls)
+    let support = false;
+    if (this.world && this.world.resolveSphere(b.pos, RAD + 0.1, this.nrm)) {
+      const vn = b.vel.dot(this.nrm);
+      if (this.nrm.y > 0.5) {
+        support = true; // lying on something (a curb edge, a step)
+        if (vn < 0) b.vel.addScaledVector(this.nrm, vn < -4 ? -vn * 1.25 : -vn);
+      } else {
+        if (vn < 0) b.vel.addScaledVector(this.nrm, -vn * 1.3); // bounced off a wall
+        b.spin.multiplyScalar(0.7);
+      }
+    }
+    // the ground: the lowest end of the body capsule
+    const ax = this.axisV.set(0, 1, 0).applyQuaternion(b.rot);
+    const reach = Math.abs(ax.y) * HALF + RAD;
+    const gy = this.surfaceHeight(b.pos.x, b.pos.z);
+    if (b.pos.y - reach < gy) {
+      support = true;
+      b.pos.y = gy + reach;
+      if (b.vel.y < 0) b.vel.y = b.vel.y < -4 ? -b.vel.y * 0.25 : 0;
+    }
+    b.airborne = !support && b.pos.y - reach > gy + 0.02;
+    if (support) {
+      // friction: slide to a stop
+      const f = Math.exp(-dt * 5);
+      b.vel.x *= f;
+      b.vel.z *= f;
+      // gravity topples the body onto the ground: turn its axis toward horizontal
+      const tilt = Math.abs(ax.y);
+      if (tilt > 0.02) {
+        this.v.set(ax.x, 0, ax.z);
+        if (this.v.lengthSq() < 1e-6) this.v.set(Math.sin(p.yaw), 0, Math.cos(p.yaw));
+        this.v.normalize();
+        // (whichever end is up, it keeps falling the way it leans)
+        const torqueAxis = this.nrm.crossVectors(ax, this.v).normalize();
+        b.spin.addScaledVector(torqueAxis, dt * 14 * tilt);
+      }
+      b.spin.multiplyScalar(Math.exp(-dt * 4));
+    }
+    const moving = b.vel.lengthSq() + b.spin.lengthSq() * 0.2;
+    if (!b.airborne && moving < 0.5 && Math.abs(ax.y) < 0.25) b.still += dt;
+    p.x = b.pos.x;
+    p.z = b.pos.z;
+    p.y = this.surfaceHeight(p.x, p.z);
+    return false;
+  }
+
+  /** After getting up off the street: head back to the nearest sidewalk. */
+  private returnToSidewalk(p: Person) {
+    let best = 0;
+    let bestD = Infinity;
+    this.rects.forEach((r, i) => {
+      const dx = Math.max(r.minX - p.x, 0, p.x - r.maxX);
+      const dz = Math.max(r.minZ - p.z, 0, p.z - r.maxZ);
+      const d = dx * dx + dz * dz;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    const r = this.rects[best];
+    const x0 = r.minX + p.inset;
+    const x1 = r.maxX - p.inset;
+    const z0 = r.minZ + p.inset;
+    const z1 = r.maxZ - p.inset;
+    let tx = Math.min(x1, Math.max(x0, p.x));
+    let tz = Math.min(z1, Math.max(z0, p.z));
+    if (tx > x0 && tx < x1 && tz > z0 && tz < z1) {
+      // inside the loop (on the grass of a park): out to the nearest side
+      const opts = [tx - x0, x1 - tx, tz - z0, z1 - tz];
+      const m = Math.min(...opts);
+      if (m === opts[0]) tx = x0;
+      else if (m === opts[1]) tx = x1;
+      else if (m === opts[2]) tz = z0;
+      else tz = z1;
+    }
+    p.block = best;
+    p.fx = p.x;
+    p.fz = p.z;
+    p.tx = tx;
+    p.tz = tz;
+    p.t = 0;
+    p.state = S.Cross;
+    if (Math.hypot(tx - p.x, tz - p.z) < 0.05) this.endCrossing(p);
   }
 
   update(dt: number, hero: THREE.Vector3, heroVel: THREE.Vector3, camPos: THREE.Vector3) {
@@ -334,9 +495,13 @@ export class Pedestrians {
       const dz = p.z - hero.z;
       const dh2 = dx * dx + dz * dz;
       const above = hero.y - p.y;
-      if (p.state !== S.Down && dh2 < 0.75 * 0.75 && above > -1.6 && above < 1.7 && heroSpeed > 4) {
+      if (p.state !== S.Down && dh2 < 0.8 * 0.8 && above > -1.6 && above < 1.7 && heroSpeed > 4) {
         // bowled over, thrown the way he was going
-        this.knockDown(p, Math.atan2(hx, hz));
+        // momentum: a 200 kg armoured suit into an 75 kg person; up and away
+        const k = Math.min(1, 28 / heroSpeed);
+        this.v.set(hx * 0.7 * k, 0, hz * 0.7 * k);
+        this.v.y = Math.min(9, 1.5 + heroSpeed * 0.12) + Math.max(0, heroVel.y * 0.3);
+        this.knockDown(p, this.v);
         this.v.set(p.x, p.y + 1, p.z);
         this.onKnock(heroSpeed, this.v);
       } else if (p.state !== S.Down && p.state !== S.Flee && dh2 < 14 * 14 && above < 10 && heroSpeed > 22) {
@@ -411,16 +576,21 @@ export class Pedestrians {
           if (t >= 1) this.endCrossing(p);
           break;
         }
-        case S.Down:
-          p.timer -= dt;
-          // fall fast, lie still, get up slower
-          if (p.timer > 0) p.fall = Math.min(1, p.fall + dt * 3.2);
-          else p.fall = Math.max(0, p.fall - dt * 1.6);
-          if (p.timer <= 0 && p.fall <= 0) {
-            p.state = S.Flee;
-            this.startFlee(p, hero);
+        case S.Down: {
+          const b = p.body!;
+          if (this.stepBody(p, b, dt)) {
+            p.body = null;
+            p.state = S.Walk;
+            this.returnToSidewalk(p);
+            p.flee = 6 + Math.random() * 4;
+          }
+          targetYaw = p.yaw;
+          if (b.airborne) {
+            p.phase += dt * 14; // flailing
+            amp = 0.9;
           }
           break;
+        }
       }
       // turn smoothly toward where they're heading
       let dy = targetYaw - p.yaw;
@@ -432,25 +602,23 @@ export class Pedestrians {
       const cz = p.z - camPos.z;
       if (drawn >= MAX_DRAWN || cx * cx + cz * cz > range2) continue;
       const i = drawn++;
-      const bob = amp > 0 ? Math.abs(Math.sin(p.phase)) * (amp > 0.6 ? 0.06 : 0.025) : 0;
-      this.q.setFromAxisAngle(this.axis.set(0, 1, 0), p.yaw);
-      if (p.fall > 0) {
-        // tip over around the feet, toward the fall direction
-        const e = p.fall * p.fall * (3 - 2 * p.fall);
-        this.axis.set(Math.cos(p.fallYaw), 0, -Math.sin(p.fallYaw));
-        this.q2.setFromAxisAngle(this.axis, e * Math.PI * 0.5);
-        this.q.premultiply(this.q2);
-      }
-      this.v.set(p.x, p.y + bob, p.z);
+      const bob = amp > 0 && !p.body ? Math.abs(Math.sin(p.phase)) * (amp > 0.6 ? 0.06 : 0.025) : 0;
       this.sc.setScalar(p.scale);
-      this.m.compose(this.v, this.q, this.sc);
+      if (p.body) {
+        // body frame: centre of mass at b.pos, feet COM below it along the body axis
+        this.m.compose(p.body.pos, p.body.rot, this.sc);
+        this.m.multiply(this.offset);
+      } else {
+        this.q.setFromAxisAngle(this.axis.set(0, 1, 0), p.yaw);
+        this.v.set(p.x, p.y + bob, p.z);
+        this.m.compose(this.v, this.q, this.sc);
+      }
       this.mesh.setMatrixAt(i, this.m);
       p.shirt.toArray(this.attrs.aShirt.array, i * 3);
       p.pants.toArray(this.attrs.aPants.array, i * 3);
       p.skin.toArray(this.attrs.aSkin.array, i * 3);
       p.hair.toArray(this.attrs.aHair.array, i * 3);
-      // limbs flail a little while falling
-      this.attrs.aAnim.setXY(i, p.state === S.Down ? p.fall * 2.0 : p.phase, p.state === S.Down ? 0.5 * p.fall : amp);
+      this.attrs.aAnim.setXY(i, p.phase, amp);
     }
     this.mesh.count = drawn;
     this.mesh.instanceMatrix.needsUpdate = true;

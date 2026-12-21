@@ -86,6 +86,7 @@ export const CONFIG = {
     brakeExitSpeed: 14, // braking below this -> hover
     soundBarrier: 110, // m/s: crossing it = sonic boom
     boomShatterRadius: 40, // a boom next to buildings blows out windows this far around
+    shockSpeed: 140, // m/s: how fast the shock front spreads (windows break as it arrives)
     boomShatterNear: 18, // ...but only if a building is at most this close when it happens
     crashSpeed: 40, // hitting something harder than this while powered = ragdoll
     bounce: 0.35,
@@ -139,6 +140,9 @@ export const CONFIG = {
     bloomStrength: 0.7,
     bloomRadius: 0.45,
     bloomThreshold: 2.6, // only light brighter than this blooms: the reactor, eyes and thruster cores
+    ao: true, // ambient occlusion: soft contact shadows in corners and under things
+    aoIntensity: 0.85,
+    filmLook: true, // vignette, lens fringing, colour grading, film grain
     reflections: true, // glass, sea and armor reflect the city (a camera-following probe)
     reflectionSize: 320,
     showHydraulics: false, // visible pistons at the knees, ankles, elbows, neck and air brakes

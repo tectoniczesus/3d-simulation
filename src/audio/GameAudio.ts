@@ -226,6 +226,30 @@ export class GameAudio {
     }
   }
 
+  private lastTinkle = 0;
+  /** Shards landing on the street: a few high pings (rate-limited). */
+  glassTinkle(count: number, distance: number) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.currentTime - this.lastTinkle < 0.03) return;
+    this.lastTinkle = ctx.currentTime;
+    const att = 1 / (1 + distance / 25);
+    const now = ctx.currentTime;
+    for (let i = 0; i < Math.min(4, count); i++) {
+      const t = now + Math.random() * 0.03;
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      const f = 3000 + Math.random() * 5500;
+      o.frequency.setValueAtTime(f, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime((0.015 + Math.random() * 0.03) * att, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.04 + Math.random() * 0.1);
+      o.connect(g).connect(this.master);
+      o.start(t);
+      o.stop(t + 0.2);
+    }
+  }
+
   /** Thud of hitting something (rate-limited so a tumbling ragdoll doesn't machine-gun). */
   impact(speed: number) {
     const ctx = this.ctx;

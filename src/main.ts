@@ -19,6 +19,8 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { makeAOPass, makeFilmPass } from './fx/PostFX';
 
 const app = document.getElementById('app')!;
 
@@ -44,14 +46,20 @@ scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4238, 1.1));
 // The scene renders into a multisampled HDR target, then tone mapping happens in OutputPass.
 let composer: EffectComposer | null = null;
 let bloom: UnrealBloomPass | null = null;
+let film: ShaderPass | null = null;
 if (CONFIG.graphics.bloom) {
   const G = CONFIG.graphics;
   const target = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 });
   composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
+  if (G.ao) composer.addPass(makeAOPass(scene, camera, window.innerWidth, window.innerHeight, G.aoIntensity));
   bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), G.bloomStrength, G.bloomRadius, G.bloomThreshold);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
+  if (G.filmLook) {
+    film = makeFilmPass();
+    composer.addPass(film);
+  }
   composer.setSize(window.innerWidth, window.innerHeight);
 }
 
@@ -60,7 +68,7 @@ const layout = generateCity();
 const world = buildCityCollision(layout);
 const city = buildCityMeshes(layout, scene);
 // windows blown out by shock waves, and the glass raining down
-const glass = new GlassBreaker(scene, layout, city.shatter, city.broken, makeSurfaceHeight(layout));
+const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
 // people on the sidewalks
 const people = new Pedestrians(scene, layout, makeSurfaceHeight(layout), CONFIG.city.pedestriansPerBlock);
 people.onKnock = (speed, at) => audio.impact(Math.min(speed, 30) * (1 / (1 + at.distanceTo(camera.position) / 30)));
@@ -150,6 +158,10 @@ glass.onShatter = (amount, at) => {
   audio.glassShatter(amount, at.distanceTo(camera.position));
   cam.shake(6 + amount * 14);
 };
+// a puff of pulverised glass out of blown windows, and the tinkle of shards landing
+glass.onPane = (at, nx, nz) => dust.emit(at, _d.set(nx * 4, 0.5, nz * 4), 3, 3, 0.8, 2.0);
+glass.onLand = (count, at) => audio.glassTinkle(count, at.distanceTo(camera.position));
+glass.setViewport(window.innerHeight * renderer.getPixelRatio(), camera.fov);
 player.onIgnite = () => {
   visual.ignite();
   audio.ignite();
@@ -180,6 +192,7 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   composer?.setSize(window.innerWidth, window.innerHeight);
+  glass.setViewport(window.innerHeight * renderer.getPixelRatio(), camera.fov);
 });
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
@@ -329,6 +342,10 @@ function frame(now: number) {
   hud.update(dt, player);
   skyDome.update(camera.position);
   probe?.update(renderer, scene, camera.position);
+  if (film) {
+    film.uniforms.uTime.value = performance.now() / 1000;
+    film.uniforms.uAspect.value = camera.aspect;
+  }
   if (composer) composer.render(dt);
   else renderer.render(scene, camera);
   sun.renderOverlay(renderer);
