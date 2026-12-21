@@ -68,7 +68,11 @@ export class World {
 
   constructor(private cellSize = 25) {}
 
+  /** top of the highest box: rays above it can't hit anything but sky */
+  maxY = -Infinity;
+
   addBox(b: AABB): number {
+    this.maxY = Math.max(this.maxY, b.maxY);
     const index = this.boxes.length;
     this.boxes.push(b);
     this.stamps.push(0);
@@ -272,8 +276,13 @@ export class World {
     let hit = false;
     let bestAxis = -1;
     let bestBox = -1;
-    const ex = o.x + dir.x * maxDist;
-    const ez = o.z + dir.z * maxDist;
+    // only the stretch of the ray that's below the tallest box and above the ground
+    // can hit a box: gather candidates along that part only
+    let reach = maxDist;
+    if (dir.y > 1e-6) reach = Math.min(reach, Math.max(0, (this.maxY - o.y) / dir.y + 1));
+    else if (dir.y < -1e-6) reach = Math.min(reach, Math.max(0, (o.y - WATER_Y) / -dir.y + 1));
+    const ex = o.x + dir.x * reach;
+    const ez = o.z + dir.z * reach;
     const od = [o.x, o.y, o.z];
     const dd = [dir.x, dir.y, dir.z];
 

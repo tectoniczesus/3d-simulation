@@ -193,7 +193,8 @@ export class Player {
   step(dt: number, input: Controls, view: View) {
     this.stateTime += dt;
     // the suit won't stand on the sea: touching down on water relights the thrusters
-    if ((this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') && this.world.isWater(this.pos.x, this.pos.z)) {
+    // (standing on a pier is fine)
+    if ((this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') && this.world.isWater(this.pos.x, this.pos.z) && this.pos.y < 0) {
       this.onMessage('Over water: thrusters on');
       this.takeoff();
     }

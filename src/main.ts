@@ -36,7 +36,7 @@ app.appendChild(renderer.domElement);
 const SKY = 0x9cc4e4;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 200, 1300);
+scene.fog = new THREE.Fog(SKY, 260, 2000);
 
 const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.1, 3500);
 
@@ -79,7 +79,7 @@ const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
 // sky dome, and a reflection probe that follows the camera: glass, sea and armor
 // reflect the real city around you (the plain sky map is the fallback)
-const skyDome = new SkyDome(new THREE.Color(SKY));
+const skyDome = new SkyDome(new THREE.Color(SKY), SUN_DIR);
 scene.add(skyDome.mesh);
 let probe: ReflectionProbe | null = null;
 if (CONFIG.graphics.reflections) {
@@ -314,6 +314,7 @@ function frame(now: number) {
   vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
 
   glass.update(fdt);
+  city.props.update(performance.now() / 1000, camera.position);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
   exhaust.update(fdt, camera, renderer.domElement.height);
   spray.update(fdt);
@@ -340,7 +341,7 @@ function frame(now: number) {
   sun.update(dt, renderPos, player.state === 'ragdoll' ? undefined : _heroSphere);
 
   hud.update(dt, player);
-  skyDome.update(camera.position);
+  skyDome.update(camera.position, performance.now() / 1000);
   probe?.update(renderer, scene, camera.position);
   if (film) {
     film.uniforms.uTime.value = performance.now() / 1000;

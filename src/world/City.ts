@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { World, WATER_Y, type AABB } from './Collision';
 import { Ocean } from './Ocean';
-import { curbBox, lampBox, lampSpots, makeLamps, makeRoadMaterial, makeSidewalks } from './Streets';
+import { curbBox, lampBox, lampSpots, makeRoadMaterial, makeSidewalks } from './Streets';
+import { buildPropMeshes, generateStreetProps, propBoxes, type Prop } from './Props';
 import { reflectable } from '../fx/Reflections';
 
 export interface Building {
@@ -23,6 +24,10 @@ export interface CityLayout {
   buildings: Building[];
   blocks: Rect[];
   parks: Rect[];
+  /** paved squares with a fountain or a monument */
+  plazas: Rect[];
+  /** trees, cars, traffic lights, street furniture, rooftop and waterfront features */
+  props: Prop[];
   /** half the width of the whole city, in meters */
   halfSize: number;
   /** half the width of the land (city + waterfront park); the sea is beyond */
@@ -42,13 +47,19 @@ function mulberry32(seed: number) {
   };
 }
 
-const PALETTE_CONCRETE = [0x9a9a96, 0xb4b0a6, 0x8c8f94, 0xc8c2b4, 0x7d7a74];
-const PALETTE_BRICK = [0x8a4b3c, 0x9c5a44, 0x7a4636, 0xa8705a];
-const PALETTE_GLASS = [0x5a7088, 0x4c6278, 0x6d8496, 0x3f5468, 0x7890a0];
+const PALETTE_CONCRETE = [0x9a9a96, 0xb4b0a6, 0x8c8f94, 0xc8c2b4, 0x7d7a74, 0xa89f8e, 0xd2cbbd];
+const PALETTE_BRICK = [0x8a4b3c, 0x9c5a44, 0x7a4636, 0xa8705a, 0x6e3b30, 0xb08060];
+const PALETTE_GLASS = [0x5a7088, 0x4c6278, 0x6d8496, 0x3f5468, 0x7890a0, 0x55707a];
 
 /**
- * Generates the city as pure data (no rendering) so it can be used
- * by both the game and the headless physics test.
+ * Generates the city as pure data (no rendering) so it can be used by both the game
+ * and the headless physics test.
+ *
+ * Districts: a downtown of supertall towers in the middle, a second high-rise
+ * cluster (midtown), low brick and concrete neighbourhoods toward the water, a big
+ * park, and a few paved plazas downtown. Tall buildings get a stone podium with a
+ * tower set back on it, sometimes a second setback and a spire; low ones get water
+ * tanks and machinery on the roof; some glass towers have a helipad.
  */
 export function generateCity(cfg = CONFIG.city): CityLayout {
   const rand = mulberry32(cfg.seed);
@@ -58,11 +69,30 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
   const buildings: Building[] = [];
   const blocks: Rect[] = [];
   const parks: Rect[] = [];
+  const plazas: Rect[] = [];
+  const props: Prop[] = [];
 
   const smooth = (t: number) => {
     const x = Math.min(Math.max(t, 0), 1);
     return x * x * (3 - 2 * x);
   };
+  // high-rise clusters: centre (in units of halfSize), radius, peak height
+  const clusters = [
+    { x: 0, z: 0, r: 0.55, h: cfg.downtownMaxHeight },
+    { x: 0.5, z: -0.52, r: 0.32, h: cfg.downtownMaxHeight * 0.75 },
+  ];
+  const heightAt = (x: number, z: number) => {
+    let h = cfg.edgeMaxHeight;
+    for (const c of clusters) {
+      const d = Math.hypot(x / halfSize - c.x, z / halfSize - c.z) / c.r;
+      h = Math.max(h, THREE.MathUtils.lerp(c.h, cfg.edgeMaxHeight, smooth(d)));
+    }
+    return h;
+  };
+  // the big park: a rectangle of blocks off-centre
+  const parkX0 = Math.round(n * 0.62);
+  const parkZ0 = Math.round(n * 0.18);
+  const inBigPark = (bx: number, bz: number) => bx >= parkX0 && bx < parkX0 + 4 && bz >= parkZ0 && bz < parkZ0 + 6;
 
   for (let bx = 0; bx < n; bx++) {
     for (let bz = 0; bz < n; bz++) {
@@ -76,12 +106,17 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
       const distNorm = Math.hypot(cxB, czB) / halfSize; // 0 center .. ~1.4 corners
 
       // keep the very center block for buildings (spawn), parks elsewhere
-      if (distNorm > 0.15 && rand() < cfg.parkChance) {
+      if (inBigPark(bx, bz) || (distNorm > 0.15 && rand() < cfg.parkChance)) {
         parks.push(block);
         continue;
       }
+      if (distNorm > 0.12 && distNorm < 0.5 && rand() < 0.035) {
+        plazas.push(block);
+        continue;
+      }
 
-      const maxH = THREE.MathUtils.lerp(cfg.downtownMaxHeight, cfg.edgeMaxHeight, smooth(distNorm));
+      const maxH = heightAt(cxB, czB);
+      const highrise = maxH > 60;
 
       // split the block into 1, 2 or 4 lots
       const inner: Rect = {
@@ -95,7 +130,7 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
       const midX = (inner.minX + inner.maxX) / 2;
       const midZ = (inner.minZ + inner.maxZ) / 2;
       const a = cfg.alley / 2;
-      if (split < 0.3) {
+      if (split < (highrise ? 0.45 : 0.2)) {
         lots.push(inner);
       } else if (split < 0.6) {
         if (rand() < 0.5) {
@@ -117,32 +152,48 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
         if (distNorm < 0.45 && rand() < 0.08) h *= 1.5; // the odd supertall tower
         h = Math.max(h, 8);
 
-        const glassy = rand() < 0.25 + 0.5 * (1 - smooth(distNorm));
-        const brick = !glassy && rand() < 0.5;
-        const palette = glassy ? PALETTE_GLASS : brick ? PALETTE_BRICK : PALETTE_CONCRETE;
+        const tall = smooth((h - 20) / 120);
+        const glassy = rand() < 0.1 + 0.75 * tall;
+        const brick = !glassy && rand() < 0.65 - 0.4 * tall;
         const style = glassy ? 2 : brick ? 0 : 1;
+        const palette = glassy ? PALETTE_GLASS : brick ? PALETTE_BRICK : PALETTE_CONCRETE;
         const color = palette[Math.floor(rand() * palette.length)];
 
         const w = lot.maxX - lot.minX;
         const d = lot.maxZ - lot.minZ;
-        if (h > 55 && rand() < 0.55) {
-          // setback tower: wide base + narrower top
+        let top: Rect = lot;
+        if (h > 60 && w > 18 && d > 18 && rand() < 0.65) {
+          // stone or brick podium, the tower set back on it
+          const podH = 9 + Math.floor(rand() * 4) * 3.9;
+          const podStyle = rand() < 0.5 ? 0 : 1;
+          const podPal = podStyle === 0 ? PALETTE_BRICK : PALETTE_CONCRETE;
+          buildings.push({ box: lotBox(lot, 0, podH), color: podPal[Math.floor(rand() * podPal.length)], style: podStyle });
+          const ix = Math.min(w * 0.25, 2 + rand() * 5);
+          const iz = Math.min(d * 0.25, 2 + rand() * 5);
+          top = { minX: lot.minX + ix, maxX: lot.maxX - ix, minZ: lot.minZ + iz, maxZ: lot.maxZ - iz };
+          if (h > 110 && rand() < 0.6) {
+            // a second setback near the top
+            const y1 = h * (0.7 + rand() * 0.12);
+            buildings.push({ box: lotBox(top, podH, y1), color, style });
+            const jx = (top.maxX - top.minX) * (0.1 + rand() * 0.1);
+            const jz = (top.maxZ - top.minZ) * (0.1 + rand() * 0.1);
+            top = { minX: top.minX + jx, maxX: top.maxX - jx, minZ: top.minZ + jz, maxZ: top.maxZ - jz };
+            buildings.push({ box: lotBox(top, y1, h), color, style });
+          } else {
+            buildings.push({ box: lotBox(top, podH, h), color, style });
+          }
+        } else if (h > 45 && rand() < 0.4) {
+          // classic setback: wide base + narrower top
           const baseH = h * (0.45 + 0.2 * rand());
-          buildings.push({ box: { ...lotBox(lot, 0, baseH) }, color, style });
+          buildings.push({ box: lotBox(lot, 0, baseH), color, style });
           const insetX = w * (0.12 + 0.12 * rand());
           const insetZ = d * (0.12 + 0.12 * rand());
-          const top: Rect = {
-            minX: lot.minX + insetX,
-            maxX: lot.maxX - insetX,
-            minZ: lot.minZ + insetZ,
-            maxZ: lot.maxZ - insetZ,
-          };
+          top = { minX: lot.minX + insetX, maxX: lot.maxX - insetX, minZ: lot.minZ + insetZ, maxZ: lot.maxZ - insetZ };
           buildings.push({ box: lotBox(top, baseH, h), color, style });
-          addRoofProps(top, h);
         } else {
           buildings.push({ box: lotBox(lot, 0, h), color, style });
-          addRoofProps(lot, h);
         }
+        addRoof(top, h, style);
       }
     }
   }
@@ -151,18 +202,39 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
     return { minX: r.minX, minY: y0, minZ: r.minZ, maxX: r.maxX, maxY: y1, maxZ: r.maxZ };
   }
 
-  // AC units / stair huts on roofs: little ledges to land on and swing from
-  function addRoofProps(r: Rect, roofY: number) {
+  function addRoof(r: Rect, roofY: number, style: number) {
+    const w = r.maxX - r.minX;
+    const d = r.maxZ - r.minZ;
+    const cx = (r.minX + r.maxX) / 2;
+    const cz = (r.minZ + r.maxZ) / 2;
+    const prop = (kind: Prop['kind'], x: number, z: number, s = 1, h = 0) =>
+      props.push({ kind, x, y: roofY, z, yaw: Math.floor(rand() * 4) * (Math.PI / 2), s, v: 0, c: 0, h });
+    let busy = false;
+    if (roofY > 130 && rand() < 0.55) {
+      prop('spire', cx, cz, 1, Math.min(70, roofY * (0.12 + rand() * 0.18))); // spire with aviation lights
+      busy = true;
+    } else if (style === 2 && roofY > 60 && w > 16 && d > 16 && rand() < 0.4) {
+      prop('helipad', cx, cz, Math.min(w, d) * 0.36);
+      busy = true;
+    }
+    if (style !== 2 && roofY < 75 && w > 10 && d > 10 && rand() < 0.45) {
+      // a wooden water tank on steel legs, toward a corner
+      const x = rand() < 0.5 ? r.minX + 3.5 : r.maxX - 3.5;
+      const z = rand() < 0.5 ? r.minZ + 3.5 : r.maxZ - 3.5;
+      prop('tank', x, z);
+    }
+    // AC units and stair huts: little ledges to land on
     const count = Math.floor(rand() * 3);
     for (let i = 0; i < count; i++) {
       const sx = 2 + rand() * 4;
       const sz = 2 + rand() * 4;
       const sh = 0.8 + rand() * 2.7;
-      const w = r.maxX - r.minX - sx - 2;
-      const d = r.maxZ - r.minZ - sz - 2;
-      if (w <= 0 || d <= 0) continue;
-      const x = r.minX + 1 + rand() * w;
-      const z = r.minZ + 1 + rand() * d;
+      const ww = w - sx - 2;
+      const dd = d - sz - 2;
+      if (ww <= 0 || dd <= 0) continue;
+      const x = r.minX + 1 + rand() * ww;
+      const z = r.minZ + 1 + rand() * dd;
+      if (busy && Math.abs(x + sx / 2 - cx) < 6 && Math.abs(z + sz / 2 - cz) < 6) continue;
       buildings.push({
         box: { minX: x, minY: roofY, minZ: z, maxX: x + sx, maxY: roofY + sh, maxZ: z + sz },
         color: 0x6e6e6e,
@@ -176,15 +248,22 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
   for (const b of buildings) {
     const cx = (b.box.minX + b.box.maxX) / 2;
     const cz = (b.box.minZ + b.box.maxZ) / 2;
-    if (Math.hypot(cx, cz) < pitch * 2.5 && b.box.maxY > spawnBox.maxY) spawnBox = b.box;
+    if (b.style < 3 && Math.hypot(cx, cz) < pitch * 2.5 && b.box.maxY > spawnBox.maxY) spawnBox = b.box;
   }
   const spawn = new THREE.Vector3(
     (spawnBox.minX + spawnBox.maxX) / 2,
     spawnBox.maxY + 0.5,
     (spawnBox.minZ + spawnBox.maxZ) / 2,
   );
+  // nothing on the spawn roof's middle (so you don't start inside a spire)
+  for (let i = props.length - 1; i >= 0; i--) {
+    const p = props[i];
+    if (Math.abs(p.y - spawnBox.maxY) < 0.01 && Math.abs(p.x - spawn.x) < 8 && Math.abs(p.z - spawn.z) < 8) props.splice(i, 1);
+  }
 
-  return { buildings, blocks, parks, halfSize, landHalf: halfSize + cfg.waterfront, spawn };
+  const landHalf = halfSize + cfg.waterfront;
+  props.push(...generateStreetProps({ blocks, parks, plazas, halfSize, landHalf }, rand));
+  return { buildings, blocks, parks, plazas, props, halfSize, landHalf, spawn };
 }
 
 export function buildCityCollision(layout: CityLayout): World {
@@ -194,6 +273,8 @@ export function buildCityCollision(layout: CityLayout): World {
   // raised sidewalks (you step up the curb) and solid lamp posts
   for (const b of layout.blocks) world.addBox(curbBox(b));
   for (const s of lampSpots(layout)) world.addBox(lampBox(s));
+  // tree trunks, parked cars, traffic-light poles, tanks, spires, fountains, piers...
+  for (const p of layout.props) for (const b of propBoxes(p)) world.addBox(b);
   return world;
 }
 
@@ -490,6 +571,28 @@ function addFacades(mat: THREE.MeshStandardMaterial, glass: GlassUniforms) {
           fMetal = gMetal;
           fWin = win;
           fSeeIn = win * transmit;
+        } else if (fN.y > 0.5) {
+          // roofs: membrane sheets with seams, tar patches, water stains, a lighter
+          // parapet band round the edge; gravel on older buildings
+          vec2 rp = vFW.xz;
+          vec2 rel = rp - vCenter.xz;
+          float edge = min(vSize.x * 0.5 - abs(rel.x), vSize.z * 0.5 - abs(rel.y));
+          float n1 = fNoise(rp * 0.15 + vSeed * 17.0);
+          float n2 = fNoise(rp * 1.3);
+          float n3 = fNoise(rp * 9.0);
+          float tone = 0.8 + 0.2 * fHash(vec2(vSeed, 3.3));
+          vec3 roof = vStyle > 2.5
+            ? diffuseColor.rgb * (0.85 + 0.25 * n2)
+            : mix(vec3(0.33, 0.33, 0.34), vec3(0.42, 0.41, 0.39), n1) * tone;
+          if (vStyle < 0.5) roof = mix(roof, vec3(0.38, 0.36, 0.33) * (0.8 + 0.4 * n3), 0.6); // gravel
+          vec2 sp = rp / vec2(1.0, 6.0);
+          vec2 saa = max(fwidth(sp), vec2(1e-4));
+          float seam = 1.0 - smoothstep(0.0, saa.x * 1.5 + 0.02, abs(fract(sp.x) - 0.5) * 2.0 - 0.96);
+          roof *= 1.0 - 0.12 * seam * (1.0 - smoothstep(0.1, 0.4, saa.x)) * step(vStyle, 2.5);
+          roof *= 1.0 - 0.35 * smoothstep(0.6, 0.85, fNoise(rp * 0.4 + 9.0)) * step(vStyle, 2.5); // tar patches
+          roof *= 0.85 + 0.15 * smoothstep(0.0, 4.0, edge);                                     // dirt at the parapet
+          roof = mix(roof, vec3(0.62, 0.6, 0.56) * (0.9 + 0.2 * n2), (1.0 - smoothstep(0.4, 0.5, edge)) * step(vStyle, 2.5));
+          diffuseColor.rgb = roof;
         }`,
       )
       .replace(
@@ -565,8 +668,8 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   // raised sidewalks with curbs (parks are grass inside a paved path), and street lamps
   const tiles = makeSidewalks(layout);
   scene.add(tiles);
-  const lamps = makeLamps(lampSpots(layout));
-  scene.add(lamps.poles, lamps.lenses);
+  // trees, cars, traffic lights, lamps, street furniture, rooftop and waterfront features
+  const props = buildPropMeshes(layout, scene);
 
   const m = new THREE.Matrix4();
   const c = new THREE.Color();
@@ -605,7 +708,8 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
 
   const ocean = new Ocean(scene, L);
   // everything here shows up in reflections
-  for (const o of [ground, street, wall, tiles, lamps.poles, lamps.lenses, mesh, ocean.mesh]) reflectable(o);
+  for (const o of [ground, street, wall, tiles, mesh, ocean.mesh]) reflectable(o);
+  if (props.landmarks) reflectable(props.landmarks);
   scene.traverse((o) => {
     if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material === railMat) reflectable(o);
   });
@@ -614,7 +718,7 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     tiles,
     buildings: mesh,
     ocean,
-    lamps,
+    props,
     glassUniforms,
     broken,
     /** reflections for the glass and the sea */

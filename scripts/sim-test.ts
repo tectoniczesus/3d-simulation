@@ -7,6 +7,7 @@ import { buildCityCollision, generateCity, makeGlassUniforms, makeSurfaceHeight 
 import { GlassBreaker } from '../src/fx/GlassBreaker';
 import { Pedestrians } from '../src/world/Pedestrians';
 import { Player, type View } from '../src/player/Player';
+import { makeRayHit } from '../src/world/Collision';
 import { J } from '../src/player/Ragdoll';
 
 const layout = generateCity();
@@ -184,7 +185,14 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
 
 // 6. boosting into a building = crash -> ragdoll; slow bump = bounce
 {
-  const b = world.boxes.find((b) => b.minY === 0 && b.maxY > 60 && b.minX > 9 && b.minX < 14)!;
+  // a tower with a clear 120 m run-up along +x at 30 m up
+  const probe = makeRayHit();
+  const b = world.boxes.find((b) => {
+    if (b.minY !== 0 || b.maxY < 60 || b.minX < 9) return false;
+    const o = new THREE.Vector3(b.minX - 121, 31, (b.minZ + b.maxZ) / 2);
+    if (insideAnyBox(new THREE.Vector3(b.minX - 120, 30, o.z)) || insideAnyBox(new THREE.Vector3(b.minX - 120, 29, o.z))) return false;
+    return world.raycast(o, new THREE.Vector3(1, 0, 0), 130, probe) && world.boxes[probe.box] === b;
+  })!;
   const cz = (b.minZ + b.maxZ) / 2;
   const input = new FakeControls();
   const p = new Player(world, new THREE.Vector3(b.minX - 120, 30, cz));
@@ -587,18 +595,21 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   // fly through someone at 20 m/s
   const target = people.people[0];
   target.state = 0;
-  const hero = new THREE.Vector3(target.x - 0.3, target.y + 0.5, target.z);
+  // run into them along the sidewalk (the way they're facing)
+  const hv = new THREE.Vector3(Math.sin(target.yaw), 0, Math.cos(target.yaw)).multiplyScalar(20);
+  const hero = new THREE.Vector3(target.x, target.y + 0.5, target.z).addScaledVector(hv, -0.3 / 20);
   let knocked = 0;
   people.onKnock = () => knocked++;
-  people.update(1 / 60, hero, new THREE.Vector3(20, 0, 0), hero);
+  people.update(1 / 60, hero, hv, hero);
   const down = (target.state as number) === 4;
   let peakH = 0;
   let thrown = 0;
   const x0 = target.x;
+  const z0 = target.z;
   for (let t = 0; t < 4; t += 1 / 60) {
     people.update(1 / 60, far, still, far);
     if (target.body) peakH = Math.max(peakH, target.body.pos.y - target.y);
-    thrown = Math.max(thrown, Math.abs(target.x - x0));
+    thrown = Math.max(thrown, Math.hypot(target.x - x0, target.z - z0));
   }
   for (let t = 0; t < 20; t += 1 / 30) people.update(1 / 30, far, still, far);
   const back = target.body === null && [0, 2, 3].includes(target.state as number);

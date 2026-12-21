@@ -149,15 +149,15 @@ export const CONFIG = {
   },
   city: {
     seed: 1337,
-    blocksPerSide: 22,
+    blocksPerSide: 30,
     blockSize: 46,
     streetWidth: 18,
     sidewalk: 3,
     alley: 3,
-    downtownMaxHeight: 170,
-    edgeMaxHeight: 28,
-    parkChance: 0.06,
-    pedestriansPerBlock: 7,
+    downtownMaxHeight: 190,
+    edgeMaxHeight: 26,
+    parkChance: 0.04,
+    pedestriansPerBlock: 6,
     curbHeight: 0.15, // sidewalks stand this far above the road
     waterfront: 60, // park and promenade between the last street and the sea
   },
