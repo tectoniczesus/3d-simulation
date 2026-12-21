@@ -10,7 +10,6 @@ import { World, makeRayHit } from '../src/world/Collision';
 import { BRIDGE, addBridgeCollision, bridgeLayout, buildBridge } from '../src/world/Bridge';
 import { Ocean } from '../src/world/Ocean';
 import { DAMAGE } from '../src/player/HeroModel';
-import { stoppingDistance } from '../src/player/Braking';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -109,29 +108,6 @@ function flyTop(keys: string[], secs: number) {
     boost > std * 1.08 && heavy < std,
     `boost top speed: stock ${(std * 3.6).toFixed(0)} km/h, twin booster ${(boost * 3.6).toFixed(0)}, heavy armor ${(heavy * 3.6).toFixed(0)}`,
   );
-}
-
-// ---------------------------------------------------------------- 3. braking cue accuracy
-{
-  // the HUD's stop-point estimate vs. actually braking from ~95 m/s
-  applyLoadout(lo({}));
-  const { p, k } = flyTop(['ShiftLeft'], 6);
-  k.let('ShiftLeft');
-  k.let('KeyW');
-  run(p, k, 0.05, 0.05);
-  const v0 = p.speed;
-  const predicted = stoppingDistance(v0, p.brakeBlend);
-  const start = p.pos.clone();
-  k.hold('KeyS');
-  let tt = 0;
-  let actual = -1;
-  run(p, k, 6, 0.05, () => {
-    if (actual >= 0) return;
-    tt += dt;
-    if (p.speed < 3) actual = Math.hypot(p.pos.x - start.x, p.pos.z - start.z); // stopped (S would now back up)
-  });
-  const ratio = actual / predicted;
-  check('stop-point cue matches real braking', ratio > 0.85 && ratio < 1.2, `from ${(v0 * 3.6).toFixed(0)} km/h: predicted ${predicted.toFixed(0)} m, actually stopped in ${actual.toFixed(0)} m (${tt.toFixed(1)} s)`);
 }
 
 // ---------------------------------------------------------------- 4. suit damage

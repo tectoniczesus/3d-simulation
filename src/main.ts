@@ -26,7 +26,7 @@ import { addBridgeCollision, buildBridge } from './world/Bridge';
 import { WASH } from './world/Props';
 import { applyLoadout, loadLoadout, saveLoadout } from './player/Loadout';
 import { SuitDamage } from './player/SuitDamage';
-import { FlightCues } from './ui/FlightCues';
+import { DamagePanel } from './ui/DamagePanel';
 import { Garage } from './ui/Garage';
 import { DownwashRings, ImpactDecals } from './fx/Ground';
 
@@ -179,7 +179,7 @@ window.addEventListener('keydown', (e) => {
     else openGarage();
   } else if (e.code === 'Escape' && garage.open) closeGarage(false);
 });
-const cues = new FlightCues(app);
+const damagePanel = new DamagePanel(app);
 
 // --- effects
 // thruster gas: glowing hot exhaust, and the spent vapor it leaves hanging in the air
@@ -371,7 +371,7 @@ function frame(now: number) {
   cam.update(dt, mx + (garage.open ? 70 * dt : 0), my, renderPos, speed);
   visual.update(fdt, player, renderPos, cam.forward);
   if (!paused) suitDamage.update(fdt, player);
-  cues.update(dt, camera, player, world, suitDamage, !paused && !garage.open && player.state !== 'ragdoll');
+  damagePanel.update(dt, suitDamage, !paused && !garage.open);
 
   // air brakes open at speed: vapor streams off their edges
   if (!paused && player.airbrake > 0.3 && speed > 35) {
@@ -513,7 +513,6 @@ function frame(now: number) {
     charging: player.charging && !paused,
     charge: player.charge,
     airbrake: paused ? 0 : player.airbrake,
-    warning: paused ? 0 : cues.warning,
   });
 
   _heroSphere.center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);

@@ -14,8 +14,6 @@ export interface AudioState {
   charge: number;
   /** air brakes open, 0..1 */
   airbrake?: number;
-  /** collision warning: 0 none, 1 caution, 2 pull up / brake now */
-  warning?: number;
 }
 
 export class GameAudio {
@@ -33,7 +31,6 @@ export class GameAudio {
   private chargeOsc!: OscillatorNode;
   private chargeOsc2!: OscillatorNode;
   private lastImpact = 0;
-  private warnTimer = 0;
   private lastSpark = 0;
   private time = 0;
   muted = false;
@@ -128,16 +125,6 @@ export class GameAudio {
     set(this.windFilter.frequency, 350 + sp * 16 + (s.stalling ? 400 : 0) - ab * 500);
     set(this.roarGain.gain, w * 0.8 + ab * 0.7);
     set(this.roarFilter.frequency, 90 + sp * 2.5 - ab * 40);
-
-    // collision warning tone: slow beeps for caution, fast for pull-up
-    const warn = s.warning ?? 0;
-    if (warn > 0) {
-      this.warnTimer -= dt;
-      if (this.warnTimer <= 0) {
-        this.warnTimer = warn >= 2 ? 0.16 : 0.5;
-        this.tone('square', warn >= 2 ? 1250 : 880, warn >= 2 ? 1250 : 880, 0.07, 0.05);
-      }
-    } else this.warnTimer = 0;
 
     const t = s.powered ? s.thrust : 0;
     set(this.rumbleGain.gain, s.powered ? 0.25 + t * 0.22 : 0, 0.04);
