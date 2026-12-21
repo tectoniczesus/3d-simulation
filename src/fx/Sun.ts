@@ -3,6 +3,7 @@ import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { CONFIG } from '../config';
 import { makeRayHit, type World } from '../world/Collision';
 import { LensFlare, canvasTexture, radial } from './LensFlare';
+import { REFLECT_LAYER } from './Reflections';
 
 /** Direction toward the sun. */
 /** Direction toward the sun: ~32 degrees up, low enough for long shadows and to catch it in view while flying. */
@@ -86,6 +87,7 @@ export class Sun {
       }),
     );
     disc.scale.setScalar(260);
+    disc.layers.enable(REFLECT_LAYER); // the sun shows in reflections too
     this.anchor.add(disc);
 
     if (G.lensFlare) this.flare = new LensFlare();

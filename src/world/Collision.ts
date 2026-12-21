@@ -47,6 +47,8 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
  * at y = WATER_Y.
  */
 export const WATER_Y = -0.8;
+/** boxes this low can be stepped onto (curbs) */
+const STEP_HEIGHT = 0.3;
 
 export class World {
   readonly boxes: AABB[] = [];
@@ -124,6 +126,19 @@ export class World {
       let moved = false;
       this.query(pos.x - r, pos.z - r, pos.x + r, pos.z + r, (b) => {
         if (pos.y + h < b.minY || pos.y > b.maxY) return;
+        // low steps (curbs): stand up onto them instead of being stopped
+        const step = b.maxY - pos.y;
+        if (step > 0 && step <= STEP_HEIGHT && b.minY <= pos.y + 0.01) {
+          const ox = pos.x - clamp(pos.x, b.minX, b.maxX);
+          const oz = pos.z - clamp(pos.z, b.minZ, b.maxZ);
+          if (ox * ox + oz * oz < r * r * 0.36) {
+            pos.y = b.maxY;
+            if (vel.y < 0) vel.y = 0;
+            out.ground = true;
+            moved = true;
+            return;
+          }
+        }
         const y0 = pos.y + r;
         const y1 = pos.y + h - r;
         // closest point between the capsule's core segment and the box

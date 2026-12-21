@@ -12,6 +12,7 @@ import { Sun, SUN_DIR } from './fx/Sun';
 import { makeSkyEnvironment } from './player/HeroModel';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 import { GasParticles } from './fx/Exhaust';
+import { ReflectionProbe, SkyDome } from './fx/Reflections';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -61,9 +62,20 @@ const city = buildCityMeshes(layout, scene);
 const input = new Input(renderer.domElement);
 const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
-const skyEnv = makeSkyEnvironment(renderer, SUN_DIR);
-visual.setEnvironment(skyEnv); // armor reflects the sky
-city.setEnvironment(skyEnv); // so do the glass facades and the sea
+// sky dome, and a reflection probe that follows the camera: glass, sea and armor
+// reflect the real city around you (the plain sky map is the fallback)
+const skyDome = new SkyDome(new THREE.Color(SKY));
+scene.add(skyDome.mesh);
+let probe: ReflectionProbe | null = null;
+if (CONFIG.graphics.reflections) {
+  probe = new ReflectionProbe(CONFIG.graphics.reflectionSize);
+  visual.setEnvironment(probe.texture);
+  city.setEnvironment(probe.texture);
+} else {
+  const skyEnv = makeSkyEnvironment(renderer, SUN_DIR);
+  visual.setEnvironment(skyEnv);
+  city.setEnvironment(skyEnv);
+}
 const cam = new FollowCamera(camera, world);
 const audio = new GameAudio();
 let paused = true;
@@ -291,6 +303,8 @@ function frame(now: number) {
   sun.update(dt, renderPos, player.state === 'ragdoll' ? undefined : _heroSphere);
 
   hud.update(dt, player);
+  skyDome.update(camera.position);
+  probe?.update(renderer, scene, camera.position);
   if (composer) composer.render(dt);
   else renderer.render(scene, camera);
   sun.renderOverlay(renderer);

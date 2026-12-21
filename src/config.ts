@@ -137,6 +137,8 @@ export const CONFIG = {
     bloomStrength: 0.7,
     bloomRadius: 0.45,
     bloomThreshold: 2.6, // only light brighter than this blooms: the reactor, eyes and thruster cores
+    reflections: true, // glass, sea and armor reflect the city (a camera-following probe)
+    reflectionSize: 320,
     showHydraulics: false, // visible pistons at the knees, ankles, elbows, neck and air brakes
   },
   city: {
@@ -149,6 +151,7 @@ export const CONFIG = {
     downtownMaxHeight: 170,
     edgeMaxHeight: 28,
     parkChance: 0.06,
+    curbHeight: 0.15, // sidewalks stand this far above the road
     waterfront: 60, // park and promenade between the last street and the sea
   },
 };

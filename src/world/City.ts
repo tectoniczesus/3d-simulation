@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { World, type AABB } from './Collision';
 import { Ocean } from './Ocean';
+import { curbBox, lampBox, lampSpots, makeLamps, makeRoadMaterial, makeSidewalks } from './Streets';
+import { reflectable } from '../fx/Reflections';
 
 export interface Building {
   box: AABB;
@@ -189,6 +191,9 @@ export function buildCityCollision(layout: CityLayout): World {
   const world = new World(25);
   world.landHalf = layout.landHalf;
   for (const b of layout.buildings) world.addBox(b.box);
+  // raised sidewalks (you step up the curb) and solid lamp posts
+  for (const b of layout.blocks) world.addBox(curbBox(b));
+  for (const s of lampSpots(layout)) world.addBox(lampBox(s));
   return world;
 }
 
@@ -334,7 +339,12 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   };
   const ground = layer(L * 2, 0xa9a59b, 0.85, 0); // promenade
   layer((L - 12) * 2, 0x4d7536, 0.95, 1); // waterfront park
-  layer(layout.halfSize * 2 + 6, 0x3b3d42, 0.95, 2); // streets
+  // the street grid: asphalt with lane markings, crosswalks and stop lines
+  const street = layer(layout.halfSize * 2 + CONFIG.city.streetWidth, 0x3b3d42, 0.95, 2);
+  street.material = makeRoadMaterial(layout);
+  (street.material as THREE.MeshStandardMaterial).polygonOffset = true;
+  (street.material as THREE.MeshStandardMaterial).polygonOffsetFactor = -2;
+  (street.material as THREE.MeshStandardMaterial).polygonOffsetUnits = -8;
 
   // seawall: the land is a slab standing in the sea, with a railing along the edge
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x8e8a80, roughness: 0.9 });
@@ -354,25 +364,14 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     scene.add(rail);
   }
 
-  // Flat tiles (sidewalks + parks): visual only, almost no height
-  const tileGeo = new THREE.PlaneGeometry(1, 1);
-  tileGeo.rotateX(-Math.PI / 2);
-  const tiles = new THREE.InstancedMesh(
-    tileGeo,
-    new THREE.MeshStandardMaterial({ roughness: 0.9 }),
-    layout.blocks.length,
-  );
-  tiles.receiveShadow = true;
+  // raised sidewalks with curbs (parks are grass inside a paved path), and street lamps
+  const tiles = makeSidewalks(layout);
+  scene.add(tiles);
+  const lamps = makeLamps(lampSpots(layout));
+  scene.add(lamps.poles, lamps.lenses);
+
   const m = new THREE.Matrix4();
   const c = new THREE.Color();
-  const parkSet = new Set(layout.parks);
-  layout.blocks.forEach((r, i) => {
-    m.makeScale(r.maxX - r.minX, 1, r.maxZ - r.minZ);
-    m.setPosition((r.minX + r.maxX) / 2, 0.02, (r.minZ + r.maxZ) / 2);
-    tiles.setMatrixAt(i, m);
-    tiles.setColorAt(i, c.setHex(parkSet.has(r) ? 0x4f7a3a : 0x77777a));
-  });
-  scene.add(tiles);
 
   // Buildings
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -401,12 +400,18 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   scene.add(mesh);
 
   const ocean = new Ocean(scene, L);
+  // everything here shows up in reflections
+  for (const o of [ground, street, wall, tiles, lamps.poles, lamps.lenses, mesh, ocean.mesh]) reflectable(o);
+  scene.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material === railMat) reflectable(o);
+  });
   return {
     ground,
     tiles,
     buildings: mesh,
     ocean,
-    /** sky reflections for the glass and the sea */
+    lamps,
+    /** reflections for the glass and the sea */
     setEnvironment(env: THREE.Texture) {
       mat.envMap = env;
       mat.envMapIntensity = 1;
