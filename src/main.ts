@@ -12,6 +12,10 @@ import { Sun, SUN_DIR } from './fx/Sun';
 import { makeSkyEnvironment } from './player/HeroModel';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 import { GasParticles } from './fx/Exhaust';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const app = document.getElementById('app')!;
 
@@ -32,6 +36,21 @@ scene.fog = new THREE.Fog(SKY, 200, 1300);
 const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.1, 3500);
 
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4238, 1.1));
+
+// --- post-processing: bloom makes the hottest light (thruster cores, suit lights, sun) glow.
+// The scene renders into a multisampled HDR target, then tone mapping happens in OutputPass.
+let composer: EffectComposer | null = null;
+let bloom: UnrealBloomPass | null = null;
+if (CONFIG.graphics.bloom) {
+  const G = CONFIG.graphics;
+  const target = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 });
+  composer = new EffectComposer(renderer, target);
+  composer.addPass(new RenderPass(scene, camera));
+  bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), G.bloomStrength, G.bloomRadius, G.bloomThreshold);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  composer.setSize(window.innerWidth, window.innerHeight);
+}
 
 // --- world
 const layout = generateCity();
@@ -123,6 +142,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer?.setSize(window.innerWidth, window.innerHeight);
 });
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
@@ -250,7 +270,8 @@ function frame(now: number) {
   sun.update(dt, renderPos, player.state === 'ragdoll' ? undefined : _heroSphere);
 
   hud.update(dt, player);
-  renderer.render(scene, camera);
+  if (composer) composer.render(dt);
+  else renderer.render(scene, camera);
   sun.renderOverlay(renderer);
 }
 requestAnimationFrame(frame);

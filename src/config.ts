@@ -133,6 +133,10 @@ export const CONFIG = {
     shadowDistance: 1000, // how far out buildings still cast shadows
     lensFlare: true,
     heatHaze: true, // shimmering air behind the thrusters (costs an extra scene pass)
+    bloom: true, // very bright things (thruster cores, suit lights, the sun) glow
+    bloomStrength: 0.7,
+    bloomRadius: 0.45,
+    bloomThreshold: 2.0, // only light brighter than this (sunlit walls are ~1-2) blooms
   },
   city: {
     seed: 1337,
