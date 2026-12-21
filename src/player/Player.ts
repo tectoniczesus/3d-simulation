@@ -191,6 +191,11 @@ export class Player {
 
   step(dt: number, input: Controls, view: View) {
     this.stateTime += dt;
+    // the suit won't stand on the sea: touching down on water relights the thrusters
+    if ((this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') && this.world.isWater(this.pos.x, this.pos.z)) {
+      this.onMessage('Over water: thrusters on');
+      this.takeoff();
+    }
     // flaps fold away once you're out of flight
     if (this.state !== 'flight') this.airbrake = Math.max(0, this.airbrake - dt / CONFIG.flight.airbrakeCloseTime);
     if (input.wasPressed('KeyR')) {

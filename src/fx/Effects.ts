@@ -38,7 +38,7 @@ function glowMaterial(color: number, opacity: number, additive = true) {
 }
 
 // ------------------------------------------------------------------------------------------
-type ParticleMode = 'thrust' | 'spark' | 'dust';
+type ParticleMode = 'thrust' | 'spark' | 'dust' | 'mist';
 
 /**
  * A pool of particles recycled in a ring. Each mode has its own color ramp:
@@ -74,7 +74,7 @@ export class Particles {
       map: softDot(),
       vertexColors: true,
       transparent: true,
-      blending: mode === 'dust' ? THREE.NormalBlending : THREE.AdditiveBlending,
+      blending: mode === 'dust' || mode === 'mist' ? THREE.NormalBlending : THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.points = new THREE.Points(geo, mat);
@@ -142,6 +142,12 @@ export class Particles {
         this.col[c + 1] = t * (0.45 + 0.55 * t);
         this.col[c + 2] = t * t * t;
         this.col[c + 3] = 1;
+      } else if (this.mode === 'mist') {
+        // sea spray: white droplets that hang and thin out
+        this.col[c] = 0.86;
+        this.col[c + 1] = 0.9;
+        this.col[c + 2] = 0.93;
+        this.col[c + 3] = 0.5 * Math.min(1, (1 - t) * 6) * t;
       } else {
         this.col[c] = 0.62;
         this.col[c + 1] = 0.6;

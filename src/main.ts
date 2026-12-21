@@ -55,13 +55,15 @@ if (CONFIG.graphics.bloom) {
 // --- world
 const layout = generateCity();
 const world = buildCityCollision(layout);
-buildCityMeshes(layout, scene);
+const city = buildCityMeshes(layout, scene);
 
 // --- player, camera, HUD, sound
 const input = new Input(renderer.domElement);
 const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
-visual.setEnvironment(makeSkyEnvironment(renderer, SUN_DIR)); // armor reflects the sky (city keeps its look for now)
+const skyEnv = makeSkyEnvironment(renderer, SUN_DIR);
+visual.setEnvironment(skyEnv); // armor reflects the sky
+city.setEnvironment(skyEnv); // so do the glass facades and the sea
 const cam = new FollowCamera(camera, world);
 const audio = new GameAudio();
 let paused = true;
@@ -80,6 +82,7 @@ const exhaust = new GasParticles(scene, 900, 'hot', 4, 0);
 const spentGas = new GasParticles(scene, 700, 'vapor', 2.2, 0.7);
 const sparks = new Particles(scene, 500, 0.35, 'spark', 1.5, 22);
 const dust = new Particles(scene, 500, 3.2, 'dust', 1.6, -1.5);
+const spray = new Particles(scene, 900, 2.4, 'mist', 1.3, 6);
 const contrails = visual.nozzles.map((n) => new Contrail(scene, n.hand === 0 ? 0.32 : 0.2));
 const vapor = new VaporCone(scene);
 const shockwaves = new Shockwave(scene);
@@ -226,7 +229,23 @@ function frame(now: number) {
         const r = 0.5 + Math.random();
         _v.set(_hit.point.x + Math.cos(a) * r, _hit.point.y + 0.2, _hit.point.z + Math.sin(a) * r);
         _d.set(Math.cos(a), 0.15, Math.sin(a)).multiplyScalar(8 + Math.random() * 8 * k);
-        dust.emit(_v, _d, 1, 2, 0.8, 1.6);
+        if (_hit.water) {
+          // over the sea the jets blow up a ring of spray instead of dust
+          _d.y += 3 + Math.random() * 5 * k;
+          spray.emit(_v, _d, 2, 3, 0.7, 1.5);
+        } else {
+          dust.emit(_v, _d, 1, 2, 0.8, 1.6);
+        }
+      }
+      // skimming low and fast over the water kicks up a rooster tail behind you
+      if (_hit.water && speed > 20 && _hit.dist < 8) {
+        const s = (1 - _hit.dist / 8) * Math.min(1, (speed - 20) / 40);
+        const n = Math.floor(s * 6 + Math.random());
+        for (let i = 0; i < n; i++) {
+          _v.set(_hit.point.x + (Math.random() - 0.5) * 2, _hit.point.y + 0.1, _hit.point.z + (Math.random() - 0.5) * 2);
+          _d.set(player.vel.x * 0.25 + (Math.random() - 0.5) * 6, 6 + Math.random() * 10 * s, player.vel.z * 0.25 + (Math.random() - 0.5) * 6);
+          spray.emit(_v, _d, 1, 2, 0.9, 1.8, player.vel);
+        }
       }
     }
   }
@@ -248,6 +267,8 @@ function frame(now: number) {
   vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
 
   exhaust.update(fdt, camera, renderer.domElement.height);
+  spray.update(fdt);
+  city.ocean.update(dt);
   spentGas.update(fdt, camera, renderer.domElement.height);
   sparks.update(fdt);
   dust.update(fdt);

@@ -149,6 +149,7 @@ export const CONFIG = {
     downtownMaxHeight: 170,
     edgeMaxHeight: 28,
     parkChance: 0.06,
+    waterfront: 60, // park and promenade between the last street and the sea
   },
 };
 

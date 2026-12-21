@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { World, type AABB } from './Collision';
+import { Ocean } from './Ocean';
 
 export interface Building {
   box: AABB;
   color: number;
+  /** facade: 0 brick, 1 concrete (punched windows), 2 glass curtain wall */
+  style: number;
 }
 
 export interface Rect {
@@ -20,6 +23,8 @@ export interface CityLayout {
   parks: Rect[];
   /** half the width of the whole city, in meters */
   halfSize: number;
+  /** half the width of the land (city + waterfront park); the sea is beyond */
+  landHalf: number;
   spawn: THREE.Vector3;
 }
 
@@ -111,7 +116,9 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
         h = Math.max(h, 8);
 
         const glassy = rand() < 0.25 + 0.5 * (1 - smooth(distNorm));
-        const palette = glassy ? PALETTE_GLASS : rand() < 0.5 ? PALETTE_BRICK : PALETTE_CONCRETE;
+        const brick = !glassy && rand() < 0.5;
+        const palette = glassy ? PALETTE_GLASS : brick ? PALETTE_BRICK : PALETTE_CONCRETE;
+        const style = glassy ? 2 : brick ? 0 : 1;
         const color = palette[Math.floor(rand() * palette.length)];
 
         const w = lot.maxX - lot.minX;
@@ -119,7 +126,7 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
         if (h > 55 && rand() < 0.55) {
           // setback tower: wide base + narrower top
           const baseH = h * (0.45 + 0.2 * rand());
-          buildings.push({ box: { ...lotBox(lot, 0, baseH) }, color });
+          buildings.push({ box: { ...lotBox(lot, 0, baseH) }, color, style });
           const insetX = w * (0.12 + 0.12 * rand());
           const insetZ = d * (0.12 + 0.12 * rand());
           const top: Rect = {
@@ -128,10 +135,10 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
             minZ: lot.minZ + insetZ,
             maxZ: lot.maxZ - insetZ,
           };
-          buildings.push({ box: lotBox(top, baseH, h), color });
+          buildings.push({ box: lotBox(top, baseH, h), color, style });
           addRoofProps(top, h);
         } else {
-          buildings.push({ box: lotBox(lot, 0, h), color });
+          buildings.push({ box: lotBox(lot, 0, h), color, style });
           addRoofProps(lot, h);
         }
       }
@@ -157,6 +164,7 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
       buildings.push({
         box: { minX: x, minY: roofY, minZ: z, maxX: x + sx, maxY: roofY + sh, maxZ: z + sz },
         color: 0x6e6e6e,
+        style: 3, // rooftop machinery: no windows
       });
     }
   }
@@ -174,26 +182,177 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
     (spawnBox.minZ + spawnBox.maxZ) / 2,
   );
 
-  return { buildings, blocks, parks, halfSize, spawn };
+  return { buildings, blocks, parks, halfSize, landHalf: halfSize + cfg.waterfront, spawn };
 }
 
 export function buildCityCollision(layout: CityLayout): World {
   const world = new World(25);
+  world.landHalf = layout.landHalf;
   for (const b of layout.buildings) world.addBox(b.box);
   return world;
 }
 
-/** Creates the visible city: instanced building boxes, sidewalks, parks and ground. */
+/**
+ * Facades, drawn in the building shader from world position (no textures, any size):
+ * a grid of floors and bays. Glass towers (style 2) are curtain walls: glass between
+ * thin mullions and spandrel bands. Brick and concrete (0, 1) get punched windows with
+ * ledges. Every building gets glass storefronts at street level. The glass is smooth
+ * and reflects the sky (envMap), each tower has its own tint, and individual panes
+ * vary a little (some have blinds down). The grid fades to its average when the
+ * windows shrink below a pixel, so distant towers don't shimmer.
+ */
+function addFacades(mat: THREE.MeshStandardMaterial) {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aStyle;
+        attribute float aSeed;
+        varying vec3 vFW;
+        varying vec3 vFN;
+        varying float vStyle;
+        varying float vSeed;
+        varying vec3 vCenter;
+        varying vec3 vSize;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        mat4 fm = modelMatrix * instanceMatrix;
+        vFW = (fm * vec4(transformed, 1.0)).xyz;
+        vFN = normalize(mat3(fm) * objectNormal);
+        vStyle = aStyle;
+        vSeed = aSeed;
+        vCenter = (fm * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        vSize = vec3(length(fm[0].xyz), length(fm[1].xyz), length(fm[2].xyz));`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vFW;
+        varying vec3 vFN;
+        varying float vStyle;
+        varying float vSeed;
+        varying vec3 vCenter;
+        varying vec3 vSize;
+        float fHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        // soft-edged box mask, antialiased by the pixel footprint aa
+        float fBox(vec2 f, vec2 lo, vec2 hi, vec2 aa) {
+          vec2 m = smoothstep(lo - aa, lo + aa, f) * (1.0 - smoothstep(hi - aa, hi + aa, f));
+          return m.x * m.y;
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float fWin = 0.0;
+        float fRough = 0.06;
+        float fMetal = 0.0;
+        vec3 fN = normalize(vFN);
+        if (abs(fN.y) < 0.5 && vStyle < 2.5) {
+          // position across this face, measured from its corner, so a whole number
+          // of window bays fits each wall exactly
+          bool alongZ = abs(fN.x) > 0.5;
+          float W = alongZ ? vSize.z : vSize.x;
+          float u = (alongZ ? vFW.z - vCenter.z : vFW.x - vCenter.x) + W * 0.5;
+          float h = vFW.y - vCenter.y;
+          float topY = vCenter.y + vSize.y;
+          bool curtain = vStyle > 1.5;
+          float bay = W / max(1.0, floor(W / (curtain ? 1.6 : 3.1) + 0.5));
+          float floorH = curtain ? 3.9 : 3.5;
+          vec2 cell = vec2(u / bay, h / floorH);
+          vec2 id = floor(cell);
+          vec2 f = fract(cell);
+          vec2 aa = max(fwidth(cell), vec2(1e-4));
+          vec2 lo = curtain ? vec2(0.05, 0.2) : vec2(0.22, 0.3);
+          vec2 hi = curtain ? vec2(0.95, 0.97) : vec2(0.78, 0.86);
+          float win = fBox(f, lo, hi, aa);
+          float coverage = (hi.x - lo.x) * (hi.y - lo.y);
+          win = mix(win, coverage, smoothstep(0.2, 0.55, max(aa.x, aa.y)));
+          // street level: tall shop windows between piers
+          float shopW = W / max(1.0, floor(W / 4.6 + 0.5));
+          float sf = fBox(vec2(fract(u / shopW), h), vec2(0.07, 0.45), vec2(0.93, 3.9), vec2(fwidth(u / shopW), fwidth(h)));
+          if (h < 4.4 && vCenter.y < 0.5) win = sf;
+          // no windows in the parapet at the top
+          win *= 1.0 - smoothstep(topY - 1.6, topY - 1.2, vFW.y);
+          // ledges / floor lines on masonry
+          if (!curtain) diffuseColor.rgb *= 1.0 - 0.1 * (1.0 - smoothstep(0.0, 0.06, f.y)) * (1.0 - smoothstep(0.2, 0.55, aa.y));
+          // each pane slightly different; some with blinds down
+          float r = fHash(id + vec2(vSeed * 13.7 + fN.x * 5.0, fN.z * 3.0));
+          float b = fHash(vec2(vSeed, 7.3));
+          vec3 tint = b < 0.25 ? vec3(0.05, 0.09, 0.14) : b < 0.5 ? vec3(0.05, 0.1, 0.09) : b < 0.75 ? vec3(0.11, 0.085, 0.06) : vec3(0.12, 0.13, 0.14);
+          if (!curtain) tint = vec3(0.045, 0.055, 0.065);
+          tint *= 0.8 + 0.4 * r;
+          float blinds = step(0.9, r);
+          vec3 glass = mix(tint, vec3(0.42, 0.4, 0.36), blinds * 0.8);
+          fRough = mix(0.03 + r * 0.05, 0.45, blinds);
+          fMetal = curtain ? 0.6 : 0.25;
+          fMetal = mix(fMetal, 0.0, blinds);
+          diffuseColor.rgb = mix(diffuseColor.rgb, glass, win);
+          fWin = win;
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, fRough, fWin);`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, fMetal, fWin);`,
+      )
+      .replace(
+        '#include <lights_fragment_maps>',
+        `#include <lights_fragment_maps>
+        // the sky map is only for reflections; ambient light comes from the hemisphere light
+        iblIrradiance *= 0.0;`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'city-facades';
+}
+
+/** Creates the visible city: instanced building boxes, sidewalks, parks, ground and shore. */
 export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
-  // Ground (roads)
-  const groundSize = layout.halfSize * 2 + 2000;
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(groundSize, groundSize),
-    new THREE.MeshStandardMaterial({ color: 0x3b3d42, roughness: 0.95 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
-  scene.add(ground);
+  const L = layout.landHalf;
+  // Land: concrete promenade along the shore, a park belt, then the city's asphalt.
+  // (Layers are separated with polygon offset instead of height, so they never flicker.)
+  const layer = (size: number, color: number, rough: number, offset: number) => {
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: rough });
+    if (offset) {
+      mat.polygonOffset = true;
+      mat.polygonOffsetFactor = -offset;
+      mat.polygonOffsetUnits = -offset * 4;
+    }
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.receiveShadow = true;
+    scene.add(m);
+    return m;
+  };
+  const ground = layer(L * 2, 0xa9a59b, 0.85, 0); // promenade
+  layer((L - 12) * 2, 0x4d7536, 0.95, 1); // waterfront park
+  layer(layout.halfSize * 2 + 6, 0x3b3d42, 0.95, 2); // streets
+
+  // seawall: the land is a slab standing in the sea, with a railing along the edge
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x8e8a80, roughness: 0.9 });
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(L * 2, 6, L * 2), wallMat);
+  wall.position.y = -3.005;
+  wall.receiveShadow = true;
+  scene.add(wall);
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.4, metalness: 0.7 });
+  for (const [x, z, sx, sz] of [
+    [0, L - 0.3, L * 2, 0.08],
+    [0, -L + 0.3, L * 2, 0.08],
+    [L - 0.3, 0, 0.08, L * 2],
+    [-L + 0.3, 0, 0.08, L * 2],
+  ]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(sx, 0.08, sz), railMat);
+    rail.position.set(x, 1.05, z);
+    scene.add(rail);
+  }
 
   // Flat tiles (sidewalks + parks): visual only, almost no height
   const tileGeo = new THREE.PlaneGeometry(1, 1);
@@ -218,8 +377,18 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   // Buildings
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);
   boxGeo.translate(0, 0.5, 0);
+  const n = layout.buildings.length;
+  const styles = new Float32Array(n);
+  const seeds = new Float32Array(n);
+  layout.buildings.forEach((b, i) => {
+    styles[i] = b.style;
+    seeds[i] = (Math.abs(Math.sin(b.box.minX * 12.9898 + b.box.minZ * 78.233 + b.box.minY)) * 43758.5453) % 1;
+  });
+  boxGeo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(styles, 1));
+  boxGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 1));
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.05 });
-  const mesh = new THREE.InstancedMesh(boxGeo, mat, layout.buildings.length);
+  addFacades(mat);
+  const mesh = new THREE.InstancedMesh(boxGeo, mat, n);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   layout.buildings.forEach((b, i) => {
@@ -230,5 +399,19 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     mesh.setColorAt(i, c.setHex(b.color));
   });
   scene.add(mesh);
-  return { ground, tiles, buildings: mesh };
+
+  const ocean = new Ocean(scene, L);
+  return {
+    ground,
+    tiles,
+    buildings: mesh,
+    ocean,
+    /** sky reflections for the glass and the sea */
+    setEnvironment(env: THREE.Texture) {
+      mat.envMap = env;
+      mat.envMapIntensity = 1;
+      mat.needsUpdate = true;
+      ocean.setEnvironment(env);
+    },
+  };
 }

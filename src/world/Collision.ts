@@ -16,6 +16,8 @@ export interface RayHit {
   normal: THREE.Vector3;
   /** index into world.boxes, or -1 for the ground plane */
   box: number;
+  /** the ground that was hit is the sea */
+  water: boolean;
 }
 
 export interface Contacts {
@@ -29,7 +31,7 @@ export interface Contacts {
 }
 
 export function makeRayHit(): RayHit {
-  return { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), box: -1 };
+  return { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), box: -1, water: false };
 }
 
 export function makeContacts(): Contacts {
@@ -40,10 +42,24 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 /**
  * Collision world: a list of boxes plus a uniform grid on the XZ plane so
- * we only test boxes near the player / along a ray. Ground is the plane y = 0.
+ * we only test boxes near the player / along a ray. Ground is the plane y = 0 on the
+ * land (a square of half-size landHalf); outside it is the sea, whose surface is solid
+ * at y = WATER_Y.
  */
+export const WATER_Y = -0.8;
+
 export class World {
   readonly boxes: AABB[] = [];
+  /** half-size of the land square; outside it is open water */
+  landHalf = Infinity;
+
+  isWater(x: number, z: number) {
+    return Math.abs(x) > this.landHalf || Math.abs(z) > this.landHalf;
+  }
+
+  groundY(x: number, z: number) {
+    return this.isWater(x, z) ? WATER_Y : 0;
+  }
   private grid = new Map<number, number[]>();
   private stamps: number[] = [];
   private stamp = 0;
@@ -177,8 +193,9 @@ export class World {
       if (!moved) break;
     }
 
-    if (pos.y < 0) {
-      pos.y = 0;
+    const gy = this.groundY(pos.x, pos.z);
+    if (pos.y < gy) {
+      pos.y = gy;
       if (vel.y < 0) vel.y = 0;
       out.ground = true;
     }
@@ -225,8 +242,9 @@ export class World {
       }
       touched = true;
     });
-    if (p.y < r) {
-      p.y = r;
+    const gy = this.groundY(p.x, p.z);
+    if (p.y < gy + r) {
+      p.y = gy + r;
       outNormal.set(0, 1, 0);
       touched = true;
     }
@@ -274,19 +292,29 @@ export class World {
       }
     });
 
+    let water = false;
     if (dir.y < -1e-9) {
-      const t = -o.y / dir.y;
-      if (t >= 0 && t < best) {
+      // land (y = 0) where the ray comes down over land, else the sea surface
+      for (const [gy, wantWater] of [
+        [0, false],
+        [WATER_Y, true],
+      ] as const) {
+        const t = (gy - o.y) / dir.y;
+        if (t < 0 || t >= best) continue;
+        if (this.isWater(o.x + dir.x * t, o.z + dir.z * t) !== wantWater) continue;
         best = t;
         bestAxis = 1;
         bestBox = -1;
+        water = wantWater;
         hit = true;
+        break;
       }
     }
 
     if (!hit) return false;
     out.dist = best;
     out.box = bestBox;
+    out.water = bestBox === -1 && water;
     out.point.copy(o).addScaledVector(dir, best);
     out.normal.set(0, 0, 0);
     if (bestBox === -1) out.normal.y = 1;

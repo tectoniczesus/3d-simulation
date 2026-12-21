@@ -205,6 +205,32 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check('slow bump does not ragdoll', q.state === 'hover' && q.pos.x < b.minX, `state ${q.state}, x ${q.pos.x.toFixed(2)} (wall at ${b.minX})`);
 }
 
+// the sea: out past the seawall you can't stand on the water; the suit keeps you up
+{
+  const input = new FakeControls();
+  const x = layout.landHalf + 80;
+  const p = new Player(world, new THREE.Vector3(x, 0, 0));
+  input.hold('Space');
+  run(p, input, 1.5, 0);
+  input.let('Space');
+  input.hold('KeyC');
+  let stood = false;
+  let minY = Infinity;
+  run(p, input, 5, 0, 0, () => {
+    if (p.state === 'grounded' || p.state === 'rolling') stood = true;
+    minY = Math.min(minY, p.pos.y);
+  });
+  const hit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), box: -1, water: false };
+  const rayWater = world.raycast(new THREE.Vector3(x, 30, 0), new THREE.Vector3(0, -1, 0), 100, hit) && hit.water;
+  const hitLand = { ...hit, point: new THREE.Vector3(), normal: new THREE.Vector3() };
+  const rayLand = world.raycast(new THREE.Vector3(layout.landHalf - 5, 30, 0), new THREE.Vector3(0, -1, 0), 100, hitLand) && !hitLand.water;
+  check(
+    'sea: no standing on water',
+    !stood && p.state === 'hover' && minY > -0.85 && rayWater && Math.abs(hit.point.y + 0.8) < 1e-6 && rayLand && Math.abs(hitLand.point.y) < 1e-6,
+    `state ${p.state}, stood=${stood}, lowest y ${minY.toFixed(2)}, ray hits water at ${hit.point.y.toFixed(2)}, land at ${hitLand.point.y.toFixed(2)}`,
+  );
+}
+
 // 7. descend with C -> landing
 {
   const input = new FakeControls();
