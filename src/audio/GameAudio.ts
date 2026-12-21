@@ -193,6 +193,39 @@ export class GameAudio {
     this.tone('sine', 90, 30, 0.35, 0.5 * power * att);
   }
 
+  /**
+   * Windows blowing out: a sharp crack, a hiss of breaking glass, then a shower of
+   * little high pings as the pieces rain down and hit the street.
+   * amount 0..1 (how much glass), distance in metres.
+   */
+  glassShatter(amount: number, distance: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const att = 1 / (1 + distance / 40);
+    const k = Math.min(1, amount);
+    this.burst('highpass', 5200, 1800, 0.35 + k * 0.5, (0.25 + k * 0.45) * att, 0.002);
+    this.burst('bandpass', 3200, 900, 0.9 + k * 0.8, (0.12 + k * 0.25) * att, 0.01);
+    const now = ctx.currentTime;
+    const pings = 8 + Math.round(k * 34);
+    for (let i = 0; i < pings; i++) {
+      // falling shards land over a couple of seconds
+      const t = now + 0.05 + Math.pow(Math.random(), 0.7) * (0.6 + k * 1.9);
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      const f = 2600 + Math.random() * 5200;
+      o.frequency.setValueAtTime(f, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.93, t + 0.12);
+      const g = ctx.createGain();
+      const v = (0.02 + Math.random() * 0.05) * att;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(v, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05 + Math.random() * 0.12);
+      o.connect(g).connect(this.master);
+      o.start(t);
+      o.stop(t + 0.25);
+    }
+  }
+
   /** Thud of hitting something (rate-limited so a tumbling ragdoll doesn't machine-gun). */
   impact(speed: number) {
     const ctx = this.ctx;

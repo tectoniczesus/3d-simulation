@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { CONFIG } from '../src/config';
 import type { Controls } from '../src/core/Input';
-import { buildCityCollision, generateCity } from '../src/world/City';
+import { buildCityCollision, generateCity, makeSurfaceHeight, SHATTER_N } from '../src/world/City';
+import { GlassBreaker } from '../src/fx/GlassBreaker';
 import { Player, type View } from '../src/player/Player';
 import { J } from '../src/player/Ragdoll';
 
@@ -510,6 +511,38 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
     'flare brake from boost',
     stopTime > 0 && stopTime < 3.5 && y0 - minY < 15 && maxJump < 0.03 && tilt < 0.08,
     `${v0.toFixed(0)} m/s -> hover in ${stopTime.toFixed(2)} s, dropped ${(y0 - minY).toFixed(1)} m, body jump at handoff ${(maxJump * 57.3).toFixed(1)}°, tilt after ${(tilt * 57.3).toFixed(1)}°`,
+  );
+}
+
+// glass: a shock wave beside a tower blows out windows; the shards fall and settle on the street
+{
+  const b = layout.buildings.filter((x) => x.style <= 2 && x.box.minY < 0.5).sort((u, v) => v.box.maxY - u.box.maxY)[0];
+  const shatter = Array.from({ length: SHATTER_N }, () => new THREE.Vector4());
+  const broken = new THREE.InstancedBufferAttribute(new Float32Array(layout.buildings.length), 1);
+  const surface = makeSurfaceHeight(layout);
+  const glass = new GlassBreaker(new THREE.Scene(), layout, shatter, broken, surface);
+  let sounds = 0;
+  glass.onShatter = () => sounds++;
+  const cz = (b.box.minZ + b.box.maxZ) / 2;
+  const at = new THREE.Vector3(b.box.minX - 9, 30, cz);
+  const amount = glass.blast(at, 55);
+  const missed = glass.blast(new THREE.Vector3(0, 600, 0), 24);
+  const g = glass as unknown as { pos: Float32Array; rest: Uint8Array; alive: Uint8Array; mesh: THREE.InstancedMesh };
+  const n = g.mesh.count;
+  for (let t = 0; t < 8; t += 1 / 60) glass.update(1 / 60);
+  let settled = 0;
+  let wrong = 0;
+  for (let i = 0; i < n; i++) {
+    if (g.rest[i] !== 1) continue;
+    settled++;
+    const x = g.pos[i * 3];
+    const z = g.pos[i * 3 + 2];
+    if (Math.abs(g.pos[i * 3 + 1] - surface(x, z) - 0.01) > 1e-3) wrong++;
+  }
+  check(
+    'sonic boom shatters glass',
+    amount > 0 && missed === 0 && sounds === 1 && n > 50 && shatter[0].w === 55 && broken.getX(layout.buildings.indexOf(b)) === 1 && settled > n * 0.8 && wrong === 0,
+    `${n} shards, ${settled} settled on the street (${wrong} misplaced), open sky blast broke ${missed}`,
   );
 }
 

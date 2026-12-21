@@ -135,7 +135,8 @@ export class Player {
   /** called when the thrusters light up (for the ignition burst) */
   onIgnite: () => void = () => {};
 
-  private supersonic = false;
+  /** above the sound barrier (since the boom) */
+  supersonic = false;
   private hoverForwardTime = 0;
   private ragdollHinted = false;
 

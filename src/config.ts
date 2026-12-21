@@ -85,6 +85,8 @@ export const CONFIG = {
     stallSpeed: 9, // slower than this in flight -> drop back to hover
     brakeExitSpeed: 14, // braking below this -> hover
     soundBarrier: 110, // m/s: crossing it = sonic boom
+    boomShatterRadius: 55, // the boom blows out windows this far around
+    passShatterRadius: 24, // flying supersonic past buildings breaks windows this close
     crashSpeed: 40, // hitting something harder than this while powered = ragdoll
     bounce: 0.35,
     heroLandingSpeed: 7, // powered landings harder than this get the hero landing
