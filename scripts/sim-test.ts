@@ -5,6 +5,7 @@ import { CONFIG } from '../src/config';
 import type { Controls } from '../src/core/Input';
 import { buildCityCollision, generateCity, makeSurfaceHeight, SHATTER_N } from '../src/world/City';
 import { GlassBreaker } from '../src/fx/GlassBreaker';
+import { Pedestrians } from '../src/world/Pedestrians';
 import { Player, type View } from '../src/player/Player';
 import { J } from '../src/player/Ragdoll';
 
@@ -526,7 +527,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   const cz = (b.box.minZ + b.box.maxZ) / 2;
   const at = new THREE.Vector3(b.box.minX - 9, 30, cz);
   const amount = glass.blast(at, 55);
-  const missed = glass.blast(new THREE.Vector3(0, 600, 0), 24);
+  const missed = glass.blast(new THREE.Vector3(0, 600, 0), 24) + glass.blast(new THREE.Vector3((b.box.minX + b.box.maxX) / 2, b.box.maxY + 30, cz), 40, undefined, 18);
   const g = glass as unknown as { pos: Float32Array; rest: Uint8Array; alive: Uint8Array; mesh: THREE.InstancedMesh };
   const n = g.mesh.count;
   for (let t = 0; t < 8; t += 1 / 60) glass.update(1 / 60);
@@ -542,7 +543,53 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   check(
     'sonic boom shatters glass',
     amount > 0 && missed === 0 && sounds === 1 && n > 50 && shatter[0].w === 55 && broken.getX(layout.buildings.indexOf(b)) === 1 && settled > n * 0.8 && wrong === 0,
-    `${n} shards, ${settled} settled on the street (${wrong} misplaced), open sky blast broke ${missed}`,
+    `${n} shards, ${settled} settled on the street (${wrong} misplaced), booms in open sky / 30 m above a tower broke ${missed}`,
+  );
+}
+
+// people: stay on the sidewalks (or on a crossing), cross streets, get bowled over, run from blasts
+{
+  const surface = makeSurfaceHeight(layout);
+  const people = new Pedestrians(new THREE.Scene(), layout, surface, 7);
+  const far = new THREE.Vector3(0, 5000, 0);
+  const still = new THREE.Vector3();
+  const blocks0 = people.people.map((p) => p.block);
+  let off = 0;
+  let maxStep = 0;
+  const prev = people.people.map((p) => [p.x, p.z]);
+  for (let t = 0; t < 60; t += 1 / 30) {
+    people.update(1 / 30, far, still, far);
+    people.people.forEach((p, i) => {
+      maxStep = Math.max(maxStep, Math.hypot(p.x - prev[i][0], p.z - prev[i][1]));
+      prev[i][0] = p.x;
+      prev[i][1] = p.z;
+      if (p.state === 2) return; // crossing the street
+      const r = layout.blocks[p.block];
+      const edge = Math.min(p.x - r.minX, r.maxX - p.x, p.z - r.minZ, r.maxZ - p.z);
+      if (edge < 1.0 || edge > CONFIG.city.sidewalk) off++;
+      if (Math.abs(p.y - CONFIG.city.curbHeight) > 1e-6) off++;
+    });
+  }
+  const moved = people.people.filter((p, i) => p.block !== blocks0[i]).length;
+  // fly through someone at 20 m/s
+  const target = people.people[0];
+  target.state = 0;
+  const hero = new THREE.Vector3(target.x - 0.3, target.y + 0.5, target.z);
+  let knocked = 0;
+  people.onKnock = () => knocked++;
+  people.update(1 / 60, hero, new THREE.Vector3(20, 0, 0), hero);
+  const down = (target.state as number) === 4;
+  for (let t = 0; t < 6; t += 1 / 30) people.update(1 / 30, far, still, far);
+  const upAgain = (target.state as number) === 3 || (target.state as number) === 0;
+  // a blast: the crowd around it runs
+  const c = new THREE.Vector3(people.people[200].x, 1, people.people[200].z);
+  people.scare(c, 40, 0);
+  const near = people.people.filter((p) => Math.hypot(p.x - c.x, p.z - c.z) < 35);
+  const fleeing = near.filter((p) => p.state === 3 || p.state === 2).length;
+  check(
+    'people walk the sidewalks',
+    people.people.length > 2000 && off === 0 && moved > 100 && maxStep < 0.4 && down && knocked === 1 && upAgain && fleeing === near.length,
+    `${people.people.length} people, ${off} off the sidewalk, ${moved} crossed to another block in 60 s, bowled over: ${down} (up again: ${upAgain}), ${fleeing}/${near.length} ran from a blast`,
   );
 }
 

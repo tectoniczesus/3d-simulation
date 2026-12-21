@@ -3,6 +3,7 @@ import { CONFIG } from './config';
 import { Input } from './core/Input';
 import { buildCityCollision, buildCityMeshes, generateCity, makeSurfaceHeight } from './world/City';
 import { GlassBreaker } from './fx/GlassBreaker';
+import { Pedestrians } from './world/Pedestrians';
 import { Player, BODY_CENTER } from './player/Player';
 import { PlayerVisual } from './player/PlayerVisual';
 import { FollowCamera } from './camera/FollowCamera';
@@ -60,7 +61,9 @@ const world = buildCityCollision(layout);
 const city = buildCityMeshes(layout, scene);
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.shatter, city.broken, makeSurfaceHeight(layout));
-const lastGlassBlast = new THREE.Vector3(1e9, 0, 0);
+// people on the sidewalks
+const people = new Pedestrians(scene, layout, makeSurfaceHeight(layout), CONFIG.city.pedestriansPerBlock);
+people.onKnock = (speed, at) => audio.impact(Math.min(speed, 30) * (1 / (1 + at.distanceTo(camera.position) / 30)));
 
 // --- player, camera, HUD, sound
 const input = new Input(renderer.domElement);
@@ -126,6 +129,8 @@ player.onMessage = (t) => hud.flash(t);
 player.onImpact = (speed) => {
   cam.shake(speed);
   audio.impact(speed);
+  // a hard landing sends people running (and flattens anyone right there)
+  if (speed > 14) people.scare(player.pos, 10 + speed * 0.6, speed > 30 ? 3 : 0);
 };
 player.onSonicBoom = () => {
   cam.shake(70);
@@ -135,8 +140,11 @@ player.onSonicBoom = () => {
   shockwaves.trigger(_center, _v.copy(player.vel).normalize(), 48, 0.8);
   audio.sonicBoom();
   // the boom blows out windows all around, if there are buildings close by
-  if (glass.blast(_center, CONFIG.flight.boomShatterRadius, _v) > 0) hud.flash('SONIC BOOM - GLASS SHATTERED');
-  lastGlassBlast.copy(_center);
+  if (glass.blast(_center, CONFIG.flight.boomShatterRadius, _v, CONFIG.flight.boomShatterNear) > 0) {
+    hud.flash('SONIC BOOM - GLASS SHATTERED');
+  }
+  // people below run for it; the ones right under it are knocked flat
+  people.scare(_center, 120, 14);
 };
 glass.onShatter = (amount, at) => {
   audio.glassShatter(amount, at.distanceTo(camera.position));
@@ -164,6 +172,7 @@ player.onRepulsor = (shot) => {
   debris.burst(shot.end, shot.normal, Math.round(3 + shot.power * 12), 8 + shot.power * 10);
   dust.emit(shot.end, _d.copy(shot.normal).multiplyScalar(3), 6 + shot.power * 14, 8, 1.0, 2.2);
   audio.blastHit(shot.power, camera.position.distanceTo(shot.end));
+  people.scare(shot.end, 25 + shot.power * 25, 2 + shot.power * 4);
 };
 
 window.addEventListener('resize', () => {
@@ -291,16 +300,8 @@ function frame(now: number) {
   _center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
   vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
 
-  // flying supersonic close past buildings: the shock cone keeps breaking windows
-  if (player.supersonic && player.powered && !paused) {
-    _center.set(player.pos.x, player.pos.y + BODY_CENTER, player.pos.z);
-    const r = CONFIG.flight.passShatterRadius;
-    if (_center.distanceTo(lastGlassBlast) > r * 0.6) {
-      glass.blast(_center, r, _v.copy(player.vel).normalize());
-      lastGlassBlast.copy(_center);
-    }
-  }
   glass.update(fdt);
+  if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
   exhaust.update(fdt, camera, renderer.domElement.height);
   spray.update(fdt);
   city.ocean.update(dt);

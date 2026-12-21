@@ -3,8 +3,8 @@ import { CONFIG } from '../config';
 import { SHATTER_N, type CityLayout } from '../world/City';
 
 /**
- * Breaking glass. A shock wave (the sonic boom, or flying supersonic close past
- * buildings) blows the windows out of every facade facing it within its radius:
+ * Breaking glass. A sonic boom right next to buildings blows the windows out of
+ * every facade facing it within its radius:
  *  - the building shader shows those panes broken (dark holes with jagged glass
  *    left in the frames); they stay broken
  *  - real shards burst out of the facades, tumble down glinting, bounce on the
@@ -94,8 +94,19 @@ export class GlassBreaker {
    * travels (the flight direction), which throws the shards along with it.
    * Returns how much glass broke (0 = nothing in reach).
    */
-  blast(center: THREE.Vector3, radius: number, push?: THREE.Vector3): number {
+  blast(center: THREE.Vector3, radius: number, push?: THREE.Vector3, near = radius): number {
     const r2 = radius * radius;
+    // only if a building is really close (within `near`) does anything break
+    let closest = Infinity;
+    for (const b of this.layout.buildings) {
+      if (b.style > 2) continue;
+      const bx = b.box;
+      const dx = Math.max(bx.minX - center.x, 0, center.x - bx.maxX);
+      const dy = Math.max(bx.minY - center.y, 0, center.y - bx.maxY);
+      const dz = Math.max(bx.minZ - center.z, 0, center.z - bx.maxZ);
+      closest = Math.min(closest, Math.hypot(dx, dy, dz));
+    }
+    if (closest > near) return 0;
     let area = 0;
     const faces: Face[] = [];
     const hit: number[] = [];

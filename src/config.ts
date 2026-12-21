@@ -85,8 +85,8 @@ export const CONFIG = {
     stallSpeed: 9, // slower than this in flight -> drop back to hover
     brakeExitSpeed: 14, // braking below this -> hover
     soundBarrier: 110, // m/s: crossing it = sonic boom
-    boomShatterRadius: 55, // the boom blows out windows this far around
-    passShatterRadius: 24, // flying supersonic past buildings breaks windows this close
+    boomShatterRadius: 40, // a boom next to buildings blows out windows this far around
+    boomShatterNear: 18, // ...but only if a building is at most this close when it happens
     crashSpeed: 40, // hitting something harder than this while powered = ragdoll
     bounce: 0.35,
     heroLandingSpeed: 7, // powered landings harder than this get the hero landing
@@ -153,6 +153,7 @@ export const CONFIG = {
     downtownMaxHeight: 170,
     edgeMaxHeight: 28,
     parkChance: 0.06,
+    pedestriansPerBlock: 7,
     curbHeight: 0.15, // sidewalks stand this far above the road
     waterfront: 60, // park and promenade between the last street and the sea
   },
