@@ -32,6 +32,22 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 app.appendChild(renderer.domElement);
+// if a shader ever fails to compile, say so on screen (objects using it would just
+// vanish otherwise), with the GPU's error text, so it can be reported and fixed
+renderer.debug.onShaderError = (gl, _program, vs, fs) => {
+  const log = [gl.getShaderInfoLog(vs), gl.getShaderInfoLog(fs)].filter((l) => l && l.trim()).join('\n');
+  console.error('Shader compile error:\n' + log);
+  let box = document.getElementById('shader-error');
+  if (!box) {
+    box = document.createElement('pre');
+    box.id = 'shader-error';
+    box.style.cssText =
+      'position:fixed;left:8px;bottom:8px;max-width:60vw;max-height:40vh;overflow:auto;margin:0;padding:8px 10px;' +
+      'background:rgba(60,0,0,0.85);color:#ffd0d0;font:12px monospace;z-index:1000;white-space:pre-wrap;pointer-events:auto';
+    document.body.appendChild(box);
+  }
+  box.textContent = 'Shader error (please report):\n' + log.slice(0, 1500);
+};
 
 const SKY = 0x9cc4e4;
 const scene = new THREE.Scene();

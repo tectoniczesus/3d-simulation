@@ -647,16 +647,16 @@ function propMaterial(time: { value: number }, wind = false) {
       )
       .replace(
         '#include <color_vertex>',
-        `vColor = vec3(1.0);
+        `vColor = vec4(1.0); // (three's vColor is a vec4)
         #ifdef USE_COLOR
-          vColor = color.rgb;
+          vColor.rgb = color.rgb;
         #endif
         vKind = aKind;
         vInst = vec3(1.0);
         #ifdef USE_INSTANCING_COLOR
           vInst = instanceColor.rgb;
           // paint and leaves take the instance colour
-          if (aKind < 0.5 || (aKind > 4.5 && aKind < 5.5)) vColor *= instanceColor.rgb;
+          if (aKind < 0.5 || (aKind > 4.5 && aKind < 5.5)) vColor.rgb *= instanceColor.rgb;
         #endif`,
       )
       .replace(
