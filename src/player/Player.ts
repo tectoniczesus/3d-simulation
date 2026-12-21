@@ -145,6 +145,12 @@ export class Player {
   onMessage: (text: string) => void = () => {};
   /** called with the impact speed (m/s) on hard landings / hits, for camera shake */
   onImpact: (speed: number) => void = () => {};
+  /** a hit that can damage the suit: the velocity going into it (world space) and the impact speed */
+  onHit: (vel: THREE.Vector3, speed: number) => void = () => {};
+  /** called on respawn */
+  onRespawn: () => void = () => {};
+  /** thruster output, 0..1 (damaged thrusters deliver less) */
+  power = 1;
   onSonicBoom: () => void = () => {};
 
   constructor(
@@ -164,6 +170,7 @@ export class Player {
   }
 
   respawn() {
+    this.onRespawn();
     this.pos.copy(this.spawn);
     this.prevPos.copy(this.spawn);
     this.vel.set(0, 0, 0);
@@ -388,7 +395,7 @@ export class Player {
     _acc.set(wish.x * F.hoverSpeed - this.vel.x, vy - this.vel.y, wish.z * F.hoverSpeed - this.vel.z);
     _acc.multiplyScalar(F.hoverGain);
     // thrusters spool up after ignition, so the catch isn't instant
-    const maxAccel = F.hoverMaxAccel * (0.25 + 0.75 * this.spool);
+    const maxAccel = F.hoverMaxAccel * (0.25 + 0.75 * this.spool) * (0.6 + 0.4 * this.power);
     if (_acc.length() > maxAccel) _acc.setLength(maxAccel);
     this.hoverAccel.lerp(_acc, Math.min(1, dt * 6));
     this.thrust = Math.min(3, _tmp.copy(_acc).setY(_acc.y + g).length() / g);
@@ -470,7 +477,7 @@ export class Player {
     // rest into braking, g*tan(lean) - exactly what a body leaning that far can push
     const reverse = g / Math.cos(this.brakeLean);
     this.thrust = THREE.MathUtils.lerp(Math.min(3, thrust / F.cruiseThrust), reverse / g, bb);
-    _acc.copy(this.flightDir).multiplyScalar(thrust * (1 - bb));
+    _acc.copy(this.flightDir).multiplyScalar(thrust * (1 - bb) * this.power);
     if (bb > 0 && sp > 0.5) {
       _tmp.copy(this.vel).divideScalar(sp);
       _acc.addScaledVector(_tmp, -g * Math.tan(this.brakeLean) * bb);
@@ -585,6 +592,7 @@ export class Player {
       // glance off the wall
       this.vel.addScaledVector(c.wallNormal, into * F.bounce);
       this.onImpact(into);
+      this.onHit(_preVel, into);
     }
     if (c.ceiling && into > 3) this.vel.y -= into * F.bounce;
     return false;
@@ -596,6 +604,7 @@ export class Player {
     this.bank = 0;
     if (impact > CONFIG.flight.heroLandingSpeed) {
       this.onImpact(impact * 0.8);
+      this.onHit(preVel, impact * 0.6);
       this.setState('landing');
     } else {
       this.setState('grounded');
@@ -815,6 +824,7 @@ export class Player {
     }
     if (impact >= F.rollSpeed) {
       this.onImpact(impact * 0.4);
+      this.onHit(preVel, impact * 0.5);
       if (hs > 6) {
         // roll: turn part of the fall into forward speed
         _tmp.set(preVel.x, 0, preVel.z).normalize();
@@ -837,6 +847,7 @@ export class Player {
     _center.set(this.pos.x, this.pos.y + BODY_CENTER, this.pos.z);
     this.ragdoll.start(_center, _q, vel, dt);
     this.onImpact(vel.length());
+    this.onHit(vel, vel.length());
     this.ragdollHinted = false;
     this.bank = 0;
     this.charging = false;
@@ -850,7 +861,12 @@ export class Player {
     const pel = this.ragdoll.p[J.pelvis];
     this.pos.set(pel.x, pel.y - BODY_CENTER, pel.z);
     this.ragdoll.velocity(this.vel, dt);
-    if (this.ragdoll.impact > 10) this.onImpact(this.ragdoll.impact * 0.5);
+    if (this.ragdoll.impact > 10) {
+      this.onImpact(this.ragdoll.impact * 0.5);
+      // tumbling: knocks land wherever (random direction)
+      _tmp.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).setLength(this.ragdoll.impact);
+      this.onHit(_tmp, this.ragdoll.impact * 0.5);
+    }
 
     if (!this.ragdollHinted && this.ragdoll.stillTime > R.settleHint) {
       this.ragdollHinted = true;

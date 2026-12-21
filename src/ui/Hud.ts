@@ -21,6 +21,7 @@ const CONTROLS = `
   <div>Blast the ground to launch yourself · blasts push you back (recoil)</div>
   <div><b>F</b> cut / relight thrusters · <b>Space</b> while falling: relight</div>
   <div><b>Crash or land too hard</b> and you ragdoll · <b>G</b> go limp</div>
+  <div><b>Tab</b> suit garage: modules, paint and tuning · crashes damage the suit (stand still to repair)</div>
   <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>M</b> sound · <b>F1</b> debug · <b>Esc</b> pause</div>`;
 
 /** Plain DOM overlay: start/pause screen, crosshair, speed/state readout, messages. */

@@ -22,6 +22,13 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { makeAOPass, makeFilmPass } from './fx/PostFX';
 import { AdaptiveQuality } from './fx/Quality';
+import { addBridgeCollision, buildBridge } from './world/Bridge';
+import { WASH } from './world/Props';
+import { applyLoadout, loadLoadout, saveLoadout } from './player/Loadout';
+import { SuitDamage } from './player/SuitDamage';
+import { FlightCues } from './ui/FlightCues';
+import { Garage } from './ui/Garage';
+import { DownwashRings, ImpactDecals } from './fx/Ground';
 
 const app = document.getElementById('app')!;
 
@@ -90,7 +97,10 @@ if (CONFIG.graphics.bloom) {
 // --- world
 const layout = generateCity();
 const world = buildCityCollision(layout);
+// the harbor bridge out to the island (real scale)
+addBridgeCollision(world, layout.landHalf);
 const city = buildCityMeshes(layout, scene);
+const bridge = buildBridge(scene, layout.landHalf);
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
 // people on the sidewalks
@@ -101,6 +111,11 @@ people.onKnock = (speed, at) => audio.impact(Math.min(speed, 30) * (1 / (1 + at.
 const input = new Input(renderer.domElement);
 const player = new Player(world, layout.spawn);
 const visual = new PlayerVisual(scene);
+// suit loadout (modules, paint, tuning): saved between visits
+let loadout = loadLoadout();
+applyLoadout(loadout);
+visual.applyLoadout(loadout);
+const suitDamage = new SuitDamage(scene, world, visual);
 // sky dome, and a reflection probe that follows the camera: glass, sea and armor
 // reflect the real city around you (the plain sky map is the fallback)
 const skyDome = new SkyDome(new THREE.Color(SKY), SUN_DIR);
@@ -125,9 +140,46 @@ const hud = new Hud(app, () => {
   input.requestLock();
 });
 input.onLockChange = (locked) => {
+  if (locked && garage.open) garage.hide(); // back in the game
   paused = !locked;
-  hud.setPaused(paused);
+  hud.setPaused(paused && !garage.open);
 };
+
+// --- suit garage (Tab): the game pauses and the camera circles the suit
+const garage = new Garage(
+  app,
+  loadout,
+  (l) => {
+    loadout = l;
+    applyLoadout(l);
+    visual.applyLoadout(l);
+    saveLoadout(l);
+  },
+  () => closeGarage(true),
+  () => audio.click(),
+);
+function openGarage() {
+  garage.show();
+  paused = true;
+  hud.setPaused(false);
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+function closeGarage(fly: boolean) {
+  garage.hide();
+  hud.setPaused(true); // until the pointer is locked again
+  if (fly) {
+    audio.start();
+    input.requestLock();
+  }
+}
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Tab') {
+    e.preventDefault();
+    if (garage.open) closeGarage(true);
+    else openGarage();
+  } else if (e.code === 'Escape' && garage.open) closeGarage(false);
+});
+const cues = new FlightCues(app);
 
 // --- effects
 // thruster gas: glowing hot exhaust, and the spent vapor it leaves hanging in the air
@@ -142,6 +194,8 @@ const shockwaves = new Shockwave(scene);
 const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
+const washRings = new DownwashRings(scene);
+const craters = new ImpactDecals(scene);
 
 // --- sun: cascaded shadows over the whole city, lens flare, glare
 const sun = new Sun(scene, camera, world, true);
@@ -155,6 +209,10 @@ const _center = new THREE.Vector3();
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _hit = makeRayHit();
 const _heroSphere = new THREE.Sphere(new THREE.Vector3(), 0.55);
+const _abPts: THREE.Vector3[] = [];
+let washTimer = 0;
+let wakeTimer = 0;
+let ringTimer = 0;
 
 // --- game events
 player.onMessage = (t) => hud.flash(t);
@@ -163,6 +221,31 @@ player.onImpact = (speed) => {
   audio.impact(speed);
   // a hard landing sends people running (and flattens anyone right there)
   if (speed > 14) people.scare(player.pos, 10 + speed * 0.6, speed > 30 ? 3 : 0);
+};
+// --- suit damage: hits land on the parts that led into them, in layers
+player.onHit = (vel, speed) => {
+  suitDamage.hit(vel, speed, player);
+  // a hard crash leaves a crater (cracked, scorched) in whatever it hit
+  if (speed > 30 && vel.lengthSq() > 1) {
+    _center.set(player.pos.x, player.pos.y + BODY_CENTER, player.pos.z);
+    _d.copy(vel).normalize();
+    if (world.raycast(_center.addScaledVector(_d, -1.5), _d, 6, _hit)) {
+      craters.place(_hit.point, _hit.normal, Math.min(9, 1.5 + speed / 18));
+      debris.burst(_hit.point, _hit.normal, Math.min(24, Math.round(speed / 5)), 6 + speed * 0.12);
+      dust.emit(_hit.point, _v.copy(_hit.normal).multiplyScalar(4), Math.min(30, Math.round(speed / 3)), 9, 1.0, 2.6);
+    }
+  }
+};
+player.onRespawn = () => suitDamage.repairAll();
+suitDamage.onSpark = (at, n) => {
+  sparks.emit(at, _v.set(0, 2.5, 0), n, 10, 0.15, 0.55);
+  audio.spark();
+};
+suitDamage.onSmoke = (at, vel) => dust.emit(at, vel, 1, 1.2, 0.7, 1.5);
+suitDamage.onBreak = (at) => {
+  audio.armorBreak();
+  sparks.emit(at, _v.set(0, 3, 0), 24, 14, 0.2, 0.7);
+  hud.flash('Armor plate torn off');
 };
 player.onSonicBoom = () => {
   cam.shake(70);
@@ -284,8 +367,21 @@ function frame(now: number) {
   const [mx, my] = input.consumeMouse();
   // the camera leans a little with the hero's bank in fast turns
   cam.roll = player.state === 'flight' ? -player.bank * 0.28 * THREE.MathUtils.smoothstep(speed, 30, 70) : 0;
-  cam.update(dt, mx, my, renderPos, speed);
+  // in the garage the camera slowly circles the suit
+  cam.update(dt, mx + (garage.open ? 70 * dt : 0), my, renderPos, speed);
   visual.update(fdt, player, renderPos, cam.forward);
+  if (!paused) suitDamage.update(fdt, player);
+  cues.update(dt, camera, player, world, suitDamage, !paused && !garage.open && player.state !== 'ragdoll');
+
+  // air brakes open at speed: vapor streams off their edges
+  if (!paused && player.airbrake > 0.3 && speed > 35) {
+    const n = visual.airbrakePoints(_abPts);
+    const k = Math.min(1, (speed - 35) / 50) * player.airbrake;
+    for (let i = 0; i < n; i++) {
+      if (Math.random() > k * 0.9) continue;
+      spentGas.emit(_abPts[i], _v.copy(player.vel).multiplyScalar(0.8), 1, 1.0, 0.25, 0.6, 0.08, 0.7, player.vel, fdt);
+    }
+  }
 
   // thruster exhaust from each active nozzle (hands and boots)
   const flame = visual.flame;
@@ -309,10 +405,44 @@ function frame(now: number) {
     }
   }
 
-  // thruster wash: dust blown off the ground below you
-  if (player.powered && !paused) {
+  // thruster downwash: the jets push on whatever is below you
+  WASH.value.w = 0;
+  if (player.powered && !paused && player.state !== 'ragdoll') {
     _p.set(renderPos.x, renderPos.y + 0.2, renderPos.z);
-    if (world.raycast(_p, DOWN, 12, _hit)) {
+    const below = world.raycast(_p, DOWN, 28, _hit);
+    if (below) {
+      // strongest hovering low (the jets point down), weaker in fast flight
+      const facing = player.state === 'flight' ? 0.35 + 0.65 * player.brakeBlend : 1;
+      const ws = Math.max(0, 1 - _hit.dist / 24) * Math.min(1, player.thrust / 1.2) * facing;
+      washTimer -= dt;
+      wakeTimer -= dt;
+      ringTimer -= dt;
+      if (_hit.water) {
+        city.ocean.setWash(_hit.point.x, _hit.point.z, ws, 5 + _hit.dist * 0.6);
+        // wake: rings spread at a third of your speed, which draws the classic ~19.5 deg V
+        const hs = Math.hypot(player.vel.x, player.vel.z);
+        if (_hit.dist < 14 && hs > 10 && wakeTimer <= 0) {
+          wakeTimer = 0.1;
+          city.ocean.addWake(_hit.point.x, _hit.point.z, hs * 0.33, (1 - _hit.dist / 14) * Math.min(1, hs / 25));
+        } else if (_hit.dist < 10 && hs <= 10 && ws > 0.2 && wakeTimer <= 0) {
+          wakeTimer = 0.45; // hovering: ripple rings spreading out from under you
+          city.ocean.addWake(_hit.point.x, _hit.point.z, 4.5, ws * 0.6);
+        }
+      } else if (ws > 0.05) {
+        // trees bend away, people get pushed back (and knocked over right underneath)
+        WASH.value.set(_hit.point.x, _hit.point.y, _hit.point.z, ws);
+        if (washTimer <= 0 && ws > 0.3) {
+          washTimer = 0.3;
+          people.scare(_hit.point, 5 + 12 * ws, ws > 0.75 && _hit.dist < 5 ? 2.2 : 0);
+        }
+      }
+      if (ws > 0.25 && ringTimer <= 0) {
+        ringTimer = 0.35 - ws * 0.15;
+        washRings.spawn(_hit.point, ws, _hit.water);
+      }
+    }
+    // dust (or spray) blown off the ground right below
+    if (below && _hit.dist < 12) {
       const k = (1 - _hit.dist / 12) * Math.min(2, player.thrust);
       const count = Math.floor(k * 3 + Math.random());
       for (let i = 0; i < count; i++) {
@@ -370,6 +500,9 @@ function frame(now: number) {
   beams.update(fdt);
   flashes.update(fdt);
   debris.update(fdt);
+  washRings.update(fdt);
+  craters.update(fdt);
+  bridge.update(performance.now() / 1000);
 
   audio.update(dt, {
     speed: paused ? 0 : speed,
@@ -379,6 +512,8 @@ function frame(now: number) {
     stalling: player.stalling,
     charging: player.charging && !paused,
     charge: player.charge,
+    airbrake: paused ? 0 : player.airbrake,
+    warning: paused ? 0 : cues.warning,
   });
 
   _heroSphere.center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);

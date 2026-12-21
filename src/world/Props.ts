@@ -223,6 +223,7 @@ export function generateStreetProps(
     const nearPier = (a: number, d: number) => piers.some((p) => p.side === side && Math.abs(p.a - a) < d);
     for (let a = -L + 20; a < L - 20; a += 15) {
       if (nearPier(a, 12)) continue;
+      if (side === 1 && Math.abs(a) < 26) continue; // the bridge approach (Bridge.ts) runs out here
       const p = P(layout.halfSize + 30 + (rand() - 0.5) * 6, a + (rand() - 0.5) * 4);
       add(rand() < 0.7 ? 'oak' : 'tree', p.x, 0, p.z, rand() * 6.28, 0.9 + rand() * 0.4, 0, leaf());
       if (rand() < 0.4) {
@@ -631,11 +632,15 @@ function landmarkGeometry(p: Prop): THREE.BufferGeometry[] {
 // ------------------------------------------------------------------------------------------
 // drawing
 
+/** Thruster downwash pushing on trees: ground point (x, y, z) and strength (w, 0..1). */
+export const WASH = { value: new THREE.Vector4(0, 0, 0, 0) };
+
 function propMaterial(time: { value: number }, wind = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
   if (wind) mat.defines = { WIND: '' };
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = time;
+    sh.uniforms.uWash = WASH;
     sh.vertexShader = sh.vertexShader
       .replace(
         '#include <common>',
@@ -643,7 +648,8 @@ function propMaterial(time: { value: number }, wind = false) {
         attribute float aKind;
         varying float vKind;
         varying vec3 vInst;
-        uniform float uTime;`,
+        uniform float uTime;
+        uniform vec4 uWash;`,
       )
       .replace(
         '#include <color_vertex>',
@@ -670,6 +676,22 @@ function propMaterial(time: { value: number }, wind = false) {
           transformed.x += sin(ph) * 0.006 * hgt * hgt;
           transformed.z += cos(ph * 0.83) * 0.005 * hgt * hgt;
           if (aKind > 4.5 && aKind < 5.5) transformed += normal * sin(uTime * 3.1 + position.x * 4.0 + position.y * 3.0 + ip.x) * 0.035;
+          // thruster downwash: trees bend away from the jets and thrash in the gusts
+          if (uWash.w > 0.0) {
+            vec2 wd = ip - uWash.xz;
+            float wl = length(wd);
+            float wf = (1.0 - smoothstep(2.0, 22.0, wl)) * uWash.w;
+            if (wf > 0.0) {
+              vec2 wdir = wd / max(wl, 0.5);
+              float gust = 0.75 + 0.25 * sin(uTime * 11.0 + ip.x * 0.7) + 0.15 * sin(uTime * 23.0 + ip.y);
+              float bend = wf * gust * 0.035 * hgt * hgt;
+              // world-space push, taken into the tree's own (rotated, scaled) frame
+              mat3 im = mat3(instanceMatrix);
+              vec3 local = transpose(im) * vec3(wdir.x, -0.25, wdir.y) * bend / max(dot(im[0], im[0]), 1e-3);
+              transformed += local;
+              if (aKind > 4.5 && aKind < 5.5) transformed += normal * sin(uTime * 19.0 + position.y * 5.0 + ip.x) * 0.08 * wf;
+            }
+          }
         #endif`,
       );
     sh.fragmentShader = sh.fragmentShader

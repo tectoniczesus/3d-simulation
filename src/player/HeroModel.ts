@@ -88,9 +88,17 @@ function addFinish(mat: THREE.MeshPhysicalMaterial) {
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
     prev.call(mat, shader, renderer);
+    shader.uniforms.uDmg = DAMAGE;
+    shader.uniforms.uDmgTime = DAMAGE_TIME;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float wear;\nattribute float pvar;\nvarying float vWear;\nvarying float vPvar;\nvarying vec2 vFinUv;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWear = wear;\nvPvar = pvar;\nvFinUv = uv;');
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float wear;\nattribute float pvar;\nattribute float dzone;\nuniform float uDmg[8];\nvarying float vWear;\nvarying float vPvar;\nvarying vec2 vFinUv;\nvarying float vDmg;\nvarying vec3 vDmgP;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvWear = wear;\nvPvar = pvar;\nvFinUv = uv;\nvDmg = uDmg[int(dzone + 0.5)];\nvDmgP = position * 9.0 + pvar * 17.0;',
+      );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -98,6 +106,9 @@ function addFinish(mat: THREE.MeshPhysicalMaterial) {
         varying float vWear;
         varying float vPvar;
         varying vec2 vFinUv;
+        varying float vDmg;
+        varying vec3 vDmgP;
+        uniform float uDmgTime;
         float fHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float fNoise(vec2 p) {
           vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -110,10 +121,61 @@ function addFinish(mat: THREE.MeshPhysicalMaterial) {
         float brushed = fNoise(vFinUv * vec2(6.0, 260.0)) * 0.6 + fNoise(vFinUv * vec2(3.0, 90.0)) * 0.4;
         roughnessFactor = clamp(roughnessFactor + (vPvar - 0.5) * 0.1 + (brushed - 0.5) * 0.07, 0.05, 1.0);
         float seam = smoothstep(0.7, 1.0, vWear);
-        diffuseColor.rgb *= (0.96 + 0.08 * vPvar) * (1.0 - seam * 0.22);`,
+        diffuseColor.rgb *= (0.96 + 0.08 * vPvar) * (1.0 - seam * 0.22);
+        // --- battle damage, in layers as it builds up
+        float dm = vDmg;
+        vec2 dmgUv = vDmgP.xy + vDmgP.zz * 0.7;
+        // 1) scuffs: thin scratches through the paint to bright bare metal
+        float scr = 0.0;
+        if (dm > 0.02) {
+          vec2 sp = mat2(0.8, -0.6, 0.6, 0.8) * dmgUv;
+          float l1 = 1.0 - abs(fNoise(sp * vec2(1.5, 26.0)) * 2.0 - 1.0);
+          float l2 = 1.0 - abs(fNoise(sp.yx * vec2(2.2, 31.0) + 7.0) * 2.0 - 1.0);
+          float mask = smoothstep(1.0 - dm * 1.4, 1.0, fNoise(dmgUv * 0.9 + 3.0) * 0.6 + 0.4 * fNoise(dmgUv * 2.3));
+          scr = max(smoothstep(0.93, 0.99, l1), smoothstep(0.95, 0.995, l2)) * mask;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.61, 0.6), scr * 0.85);
+          roughnessFactor = mix(roughnessFactor, 0.45, scr);
+        }
+        // 2) scorching: sooty burns where the paint has cooked
+        float soot = 0.0;
+        if (dm > 0.25) {
+          float sn = fNoise(dmgUv * 0.55 + 11.0) * 0.65 + fNoise(dmgUv * 1.7) * 0.35;
+          soot = smoothstep(1.0 - (dm - 0.25) * 1.3, 1.08 - (dm - 0.25) * 1.3, sn);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.03, 0.028), soot * 0.88);
+          roughnessFactor = mix(roughnessFactor, 0.85, soot);
+        }
+        // 3) dents (normals, below) and 4) cracks glowing with heat from the systems inside
+        float dentAmt = smoothstep(0.5, 0.85, dm);
+        float crack = 0.0;
+        if (dm > 0.72) {
+          float cn = abs(fNoise(dmgUv * 1.6 + 5.0) - 0.5) + abs(fNoise(dmgUv * 3.4) - 0.5) * 0.5;
+          crack = (1.0 - smoothstep(0.0, 0.035 * (dm - 0.7) * 4.0, cn)) * smoothstep(0.72, 0.9, dm);
+          diffuseColor.rgb *= 1.0 - crack * 0.9;
+        }`,
       );
   };
-  mat.customProgramCacheKey = () => 'hero-finish';
+  const prev2 = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prev2.call(mat, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (dentAmt > 0.0) {
+          float e = 0.35;
+          vec2 q = dmgUv * 0.8 + 21.0;
+          vec2 gr = vec2(fNoise(q + vec2(e, 0.0)) - fNoise(q - vec2(e, 0.0)), fNoise(q + vec2(0.0, e)) - fNoise(q - vec2(0.0, e))) / (2.0 * e);
+          normal = normalize(normal + vec3(gr, 0.0) * dentAmt * 0.9);
+        }`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float flick = 0.65 + 0.35 * sin(uDmgTime * 13.0 + vPvar * 40.0) * sin(uDmgTime * 5.3);
+        totalEmissiveRadiance += vec3(1.0, 0.32, 0.06) * crack * 2.2 * flick;`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'hero-finish-dmg';
 }
 
 // ------------------------------------------------------------------ shape helpers
@@ -1051,4 +1113,148 @@ export function makeSkyEnvironment(renderer: THREE.WebGLRenderer, sunDir: THREE.
   const tex = pmrem.fromScene(env, 0.01).texture;
   pmrem.dispose();
   return tex;
+}
+
+// ------------------------------------------------------------------ loadout modules
+// Swappable hardware bolted onto the suit (see Loadout.ts). Each is built in its joint's space.
+
+/** Twin booster pack on the back: two thruster pods in a red shell. `nozzles` get flames. */
+export function buildBoosterPack(M: HeroMaterials): { group: THREE.Group; nozzles: THREE.Object3D[] } {
+  const g = new THREE.Group();
+  g.position.set(0, 0.25, -0.15);
+  // saddle plate that hugs the back
+  g.add(part(rbox(0.2, 0.26, 0.05, 0.02, 0.85), M.armor, 0, 0, -0.012));
+  g.add(part(rbox(0.05, 0.22, 0.03, 0.01), M.plate, 0, 0, -0.04));
+  const nozzles: THREE.Object3D[] = [];
+  for (const s of [-1, 1]) {
+    const pod = new THREE.Group();
+    pod.position.set(s * 0.095, 0, -0.06);
+    pod.rotation.z = s * 0.1;
+    pod.rotation.x = 0.12;
+    // pod body: a tapered capsule with a gold intake ring and fins
+    pod.add(part(new THREE.CylinderGeometry(0.046, 0.054, 0.3, 18), M.armor));
+    pod.add(part(new THREE.SphereGeometry(0.046, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2), M.armor, 0, 0.15, 0));
+    pod.add(part(new THREE.TorusGeometry(0.05, 0.007, 8, 22).rotateX(Math.PI / 2), M.plate, 0, 0.09, 0));
+    pod.add(part(new THREE.TorusGeometry(0.055, 0.006, 8, 22).rotateX(Math.PI / 2), M.plate, 0, -0.1, 0));
+    pod.add(part(rbox(0.008, 0.16, 0.05, 0.003), M.accent, s * 0.055, -0.02, -0.01));
+    // nozzle bell: dark hot metal flaring out at the bottom
+    pod.add(part(new THREE.CylinderGeometry(0.05, 0.036, 0.06, 18, 1, true), M.heat, 0, -0.18, 0));
+    pod.add(part(new THREE.CylinderGeometry(0.03, 0.03, 0.01, 14), M.glow, 0, -0.16, 0));
+    const n = new THREE.Object3D();
+    n.position.y = -0.21;
+    pod.add(n);
+    nozzles.push(n);
+    g.add(pod);
+  }
+  return { group: g, nozzles };
+}
+
+/**
+ * Swept wing blade, hinged at the back. Built pointing out along +X (side 1) or -X; the
+ * hinge is the group's origin, so rotating it about Y folds it back along the spine.
+ */
+export function buildWingBlade(M: HeroMaterials, side: number): THREE.Group {
+  const g = new THREE.Group();
+  const sh = new THREE.Shape();
+  // planform in (span, chord): root 0.2 m chord, sweeping back to a 0.06 m tip at 0.62 m
+  sh.moveTo(0, 0.06);
+  sh.lineTo(0.62, -0.1);
+  sh.lineTo(0.64, -0.16);
+  sh.lineTo(0.5, -0.15);
+  sh.lineTo(0.06, -0.15);
+  sh.lineTo(0, -0.12);
+  sh.closePath();
+  const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.008, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 1 });
+  geo.rotateX(-Math.PI / 2); // lie flat: shape y -> -z (chord runs backward)
+  geo.translate(0, -0.004, 0);
+  if (side < 0) {
+    geo.scale(-1, 1, 1);
+    const idx = geo.index;
+    if (idx) for (let i = 0; i < idx.count; i += 3) { const t = idx.getX(i); idx.setX(i, idx.getX(i + 2)); idx.setX(i + 2, t); }
+  }
+  g.add(part(geo, M.armor));
+  // gold leading-edge strip and a light strip along the trailing edge
+  const le = new THREE.BoxGeometry(0.64, 0.012, 0.012);
+  le.rotateY(side * 0.255);
+  g.add(part(le, M.plate, side * 0.31, 0, -0.02 + 0.06 - 0.08));
+  const strip = new THREE.BoxGeometry(0.4, 0.006, 0.008);
+  g.add(part(strip, M.pulse, side * 0.3, 0.006, 0.14 - 0.29));
+  // hinge knuckle
+  g.add(part(new THREE.CylinderGeometry(0.02, 0.02, 0.05, 12), M.under, 0, 0, -0.04));
+  return g;
+}
+
+/** Heavy armor: a second, larger pauldron shell over the shoulder. */
+export function buildHeavyPauldron(M: HeroMaterials, side: number): THREE.Group {
+  const g = new THREE.Group();
+  const secs = sided(UPPER_ARM, side);
+  g.add(part(plate(slice(secs, -0.06, 0.075), { off: 0.04 }), M.armor));
+  g.add(part(plate(slice(secs, -0.11, -0.045), { off: 0.048 }), M.armor));
+  g.add(part(plate(slice(secs, -0.112, -0.1), { off: 0.056, t: 0.004 }), M.plate));
+  // rivets along the rim
+  for (let i = 0; i < 7; i++) {
+    const a = -1.3 + (i / 6) * 2.6 + (side > 0 ? Math.PI / 2 : -Math.PI / 2);
+    g.add(part(new THREE.SphereGeometry(0.006, 6, 4), M.accent, Math.sin(a) * 0.1 + side * 0.01, -0.09, Math.cos(a) * 0.1));
+  }
+  return g;
+}
+
+/** Heavy armor: thick bracer over the forearm. */
+export function buildHeavyBracer(M: HeroMaterials, side: number): THREE.Group {
+  const g = new THREE.Group();
+  const [o0, o1] = side > 0 ? [0.1, 2.7] : [-2.7, -0.1];
+  g.add(part(plate(slice(FOREARM, -0.2, -0.04), { a0: o0, a1: o1, off: 0.034 }), M.armor));
+  g.add(part(plate(slice(FOREARM, -0.17, -0.07), { a0: o0 + side * 0.5, a1: o1 - side * 0.5, off: 0.042 }), M.plate));
+  return g;
+}
+
+/** Heavy armor: a thick plate over the front of the thigh. */
+export function buildHeavyThighPlate(M: HeroMaterials, side: number): THREE.Group {
+  const g = new THREE.Group();
+  const [a0, a1] = frontOuter(side, 0.9);
+  g.add(part(plate(slice(THIGH, -0.3, -0.05), { a0, a1, off: 0.034 }), M.armor));
+  g.add(part(plate(slice(THIGH, -0.26, -0.09), { a0: a0 + 0.3, a1: a1 - 0.3, off: 0.042 }), M.plate));
+  return g;
+}
+
+/** Capacitor gauntlet: glowing coil rings and charge cells around the forearm. */
+export function buildCapacitor(M: HeroMaterials, side: number): THREE.Group {
+  const g = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const y = -0.075 - i * 0.045;
+    const t = new THREE.TorusGeometry(0.056 - i * 0.004, 0.007, 8, 26);
+    t.rotateX(Math.PI / 2);
+    g.add(part(t, M.pulse, 0, y, 0));
+    const c = new THREE.TorusGeometry(0.06 - i * 0.004, 0.004, 6, 26);
+    c.rotateX(Math.PI / 2);
+    g.add(part(c, M.under, 0, y + 0.012, 0));
+  }
+  // two charge cells along the outside
+  for (const dz of [-0.022, 0.022]) {
+    g.add(part(new THREE.CylinderGeometry(0.011, 0.011, 0.13, 10), M.accent, side * 0.062, -0.12, dz));
+    g.add(part(new THREE.CylinderGeometry(0.007, 0.007, 0.1, 8), M.glow, side * 0.071, -0.12, dz));
+  }
+  return g;
+}
+
+// ------------------------------------------------------------------ battle damage
+/**
+ * Damage per body zone, 0..1 (see SuitDamage): 0 torso, 1 head, 2 left arm, 3 right arm,
+ * 4 left leg, 5 right leg, 6 back pack / modules. The armor shader reads it through the
+ * per-vertex "dzone" attribute and layers the damage: scuffs, then scorching, then
+ * dents, then glowing cracks.
+ */
+export const DAMAGE = { value: [0, 0, 0, 0, 0, 0, 0, 0] };
+export const DAMAGE_TIME = { value: 0 };
+
+/** Tags every mesh under root with a damage zone (clones geometry that's shared across zones). */
+export function tagZone(root: THREE.Object3D, zone: number) {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    let g = m.geometry;
+    if (g.userData.dzone !== undefined && g.userData.dzone !== zone) g = m.geometry = g.clone();
+    g.userData.dzone = zone;
+    g.setAttribute('dzone', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(zone), 1));
+  });
 }

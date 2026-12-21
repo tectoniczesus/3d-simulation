@@ -12,6 +12,10 @@ export interface AudioState {
   stalling: boolean;
   charging: boolean;
   charge: number;
+  /** air brakes open, 0..1 */
+  airbrake?: number;
+  /** collision warning: 0 none, 1 caution, 2 pull up / brake now */
+  warning?: number;
 }
 
 export class GameAudio {
@@ -29,6 +33,8 @@ export class GameAudio {
   private chargeOsc!: OscillatorNode;
   private chargeOsc2!: OscillatorNode;
   private lastImpact = 0;
+  private warnTimer = 0;
+  private lastSpark = 0;
   private time = 0;
   muted = false;
   private volume = 0.7;
@@ -115,10 +121,23 @@ export class GameAudio {
     const sp = s.speed;
     const w = Math.min(1, Math.max(0, (sp - 4) / 120));
     const gusty = 1 + Math.sin(this.time * 1.3) * 0.12 + Math.sin(this.time * 3.1) * 0.08;
-    set(this.windGain.gain, (w * w * 0.9 + (s.stalling ? 0.25 : 0)) * gusty);
-    set(this.windFilter.frequency, 350 + sp * 16 + (s.stalling ? 400 : 0));
-    set(this.roarGain.gain, w * 0.8);
-    set(this.roarFilter.frequency, 90 + sp * 2.5);
+    // open air brakes catch the air: a deep buffeting roar that grows with speed
+    const ab = (s.airbrake ?? 0) * Math.min(1, sp / 70);
+    const buffet = 1 + Math.sin(this.time * 17) * 0.18 * ab + Math.sin(this.time * 29) * 0.12 * ab;
+    set(this.windGain.gain, (w * w * 0.9 + (s.stalling ? 0.25 : 0) + ab * 0.5) * gusty * buffet);
+    set(this.windFilter.frequency, 350 + sp * 16 + (s.stalling ? 400 : 0) - ab * 500);
+    set(this.roarGain.gain, w * 0.8 + ab * 0.7);
+    set(this.roarFilter.frequency, 90 + sp * 2.5 - ab * 40);
+
+    // collision warning tone: slow beeps for caution, fast for pull-up
+    const warn = s.warning ?? 0;
+    if (warn > 0) {
+      this.warnTimer -= dt;
+      if (this.warnTimer <= 0) {
+        this.warnTimer = warn >= 2 ? 0.16 : 0.5;
+        this.tone('square', warn >= 2 ? 1250 : 880, warn >= 2 ? 1250 : 880, 0.07, 0.05);
+      }
+    } else this.warnTimer = 0;
 
     const t = s.powered ? s.thrust : 0;
     set(this.rumbleGain.gain, s.powered ? 0.25 + t * 0.22 : 0, 0.04);
@@ -251,6 +270,26 @@ export class GameAudio {
   }
 
   /** Thud of hitting something (rate-limited so a tumbling ragdoll doesn't machine-gun). */
+  /** An armor plate tearing off: a metallic clang and a scrape. */
+  armorBreak() {
+    this.tone('triangle', 620, 300, 0.4, 0.22);
+    this.tone('triangle', 931, 455, 0.3, 0.12);
+    this.burst('bandpass', 3500, 900, 0.3, 0.3);
+  }
+
+  /** Electrical crackle from damaged systems. */
+  spark() {
+    const ctx = this.ctx;
+    if (!ctx || ctx.currentTime - this.lastSpark < 0.12) return;
+    this.lastSpark = ctx.currentTime;
+    this.burst('highpass', 5000, 2500, 0.06 + Math.random() * 0.05, 0.1);
+  }
+
+  /** Soft click for menus. */
+  click() {
+    this.tone('sine', 1400, 900, 0.05, 0.06);
+  }
+
   impact(speed: number) {
     const ctx = this.ctx;
     if (!ctx || speed < 6 || ctx.currentTime - this.lastImpact < 0.09) return;
