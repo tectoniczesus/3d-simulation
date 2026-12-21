@@ -10,8 +10,8 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
  */
 export function makeAOPass(scene: THREE.Scene, camera: THREE.PerspectiveCamera, w: number, h: number, intensity: number) {
   const ao = new GTAOPass(scene, camera, w / 2, h / 2);
-  ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 2, scale: 1.1, samples: 12, distanceFallOff: 1 });
-  ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+  ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 2, scale: 1.1, samples: 8, distanceFallOff: 1 });
+  ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 8 });
   ao.blendIntensity = intensity;
   // keep effects out of the occlusion: points, lines, shader effects, transparent bits
   const pass = ao as unknown as { _overrideVisibility: () => void; _visibilityCache: THREE.Object3D[] };

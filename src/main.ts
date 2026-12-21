@@ -21,16 +21,20 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { makeAOPass, makeFilmPass } from './fx/PostFX';
+import { AdaptiveQuality } from './fx/Quality';
 
 const app = document.getElementById('app')!;
 
 // --- renderer / scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// render resolution: the screen's pixel ratio (capped), scaled by the adaptive quality
+const BASE_RATIO = Math.min(window.devicePixelRatio, 1.5);
+renderer.setPixelRatio(BASE_RATIO);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.info.autoReset = false; // count every pass of a frame together (reset each frame)
 app.appendChild(renderer.domElement);
 // if a shader ever fails to compile, say so on screen (objects using it would just
 // vanish otherwise), with the GPU's error text, so it can be reported and fixed
@@ -63,12 +67,16 @@ scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4238, 1.1));
 let composer: EffectComposer | null = null;
 let bloom: UnrealBloomPass | null = null;
 let film: ShaderPass | null = null;
+let aoPass: import('three/examples/jsm/postprocessing/Pass.js').Pass | null = null;
 if (CONFIG.graphics.bloom) {
   const G = CONFIG.graphics;
   const target = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 });
   composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  if (G.ao) composer.addPass(makeAOPass(scene, camera, window.innerWidth, window.innerHeight, G.aoIntensity));
+  if (G.ao) {
+    aoPass = makeAOPass(scene, camera, window.innerWidth, window.innerHeight, G.aoIntensity);
+    composer.addPass(aoPass);
+  }
   bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), G.bloomStrength, G.bloomRadius, G.bloomThreshold);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
@@ -203,13 +211,29 @@ player.onRepulsor = (shot) => {
   people.scare(shot.end, 25 + shot.power * 25, 2 + shot.power * 4);
 };
 
-window.addEventListener('resize', () => {
+function applySize() {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  composer?.setSize(window.innerWidth, window.innerHeight);
+  if (composer) {
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
   glass.setViewport(window.innerHeight * renderer.getPixelRatio(), camera.fov);
-});
+}
+window.addEventListener('resize', applySize);
+
+// adaptive quality: lowers render resolution (and turns AO off) when frames run slow,
+// and raises it again when there's headroom
+let probeEvery = 2;
+const LEVEL_NAMES = ['ultra', 'high', 'high (no AO)', 'medium', 'low', 'lowest'];
+const quality = new AdaptiveQuality((q, i) => {
+  renderer.setPixelRatio(BASE_RATIO * q.scale);
+  if (aoPass) aoPass.enabled = q.ao;
+  probeEvery = q.probeEvery;
+  applySize();
+  if (hud.showDebug) hud.flash(`Quality ${LEVEL_NAMES[i]}`);
+}, 1);
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
   if (e.code === 'KeyM') hud.flash(audio.toggleMute() ? 'Sound off' : 'Sound on');
@@ -222,8 +246,12 @@ let last = performance.now();
 const renderPos = new THREE.Vector3();
 let wasBoosting = false;
 
+let frameNo = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
+  frameNo++;
+  renderer.info.reset();
+  quality.update((now - last) / 1000);
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
 
@@ -356,9 +384,13 @@ function frame(now: number) {
   _heroSphere.center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
   sun.update(dt, renderPos, player.state === 'ragdoll' ? undefined : _heroSphere);
 
+  if (hud.showDebug) {
+    const r = renderer.info.render;
+    hud.debugExtra = `quality ${LEVEL_NAMES[quality.level]} (render ${renderer.getPixelRatio().toFixed(2)}x)\ndraw calls ${r.calls} · ${(r.triangles / 1e6).toFixed(2)} M tris`;
+  }
   hud.update(dt, player);
   skyDome.update(camera.position, performance.now() / 1000);
-  probe?.update(renderer, scene, camera.position);
+  if (probe && frameNo % probeEvery === 0) probe.update(renderer, scene, camera.position);
   if (film) {
     film.uniforms.uTime.value = performance.now() / 1000;
     film.uniforms.uAspect.value = camera.aspect;

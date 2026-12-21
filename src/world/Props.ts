@@ -330,7 +330,7 @@ function carGeometry(v: number, low: boolean) {
     return merge(parts);
   }
   // body with rounded edges
-  parts.push(part(new RoundedBoxGeometry(W, S.b1 - S.b0, L, 2, 0.13).translate(0, (S.b0 + S.b1) / 2, 0), 0xffffff, PAINT));
+  parts.push(part(new RoundedBoxGeometry(W, S.b1 - S.b0, L, 1, 0.13).translate(0, (S.b0 + S.b1) / 2, 0), 0xffffff, PAINT));
   // cabin: glass, tapering toward the roof (windscreen and rear window raked)
   const cab = new THREE.BoxGeometry(W * 0.88, S.c1 - S.b1, S.cl, 1, 1, 1);
   const pos = cab.getAttribute('position') as THREE.BufferAttribute;
@@ -355,8 +355,8 @@ function carGeometry(v: number, low: boolean) {
     for (const sz of [-1, 1]) {
       const x = sx * (W / 2 - 0.13);
       const z = sz * (L / 2 - S.r - 0.42);
-      parts.push(part(new THREE.CylinderGeometry(S.r, S.r, 0.24, 14).rotateZ(Math.PI / 2).translate(x, S.r, z), 0x0e0e0f, MATTE));
-      parts.push(part(new THREE.CylinderGeometry(S.r * 0.58, S.r * 0.58, 0.26, 10).rotateZ(Math.PI / 2).translate(x, S.r, z), 0x9a9ea3, METAL));
+      parts.push(part(new THREE.CylinderGeometry(S.r, S.r, 0.24, 10).rotateZ(Math.PI / 2).translate(x, S.r, z), 0x0e0e0f, MATTE));
+      parts.push(part(new THREE.CylinderGeometry(S.r * 0.58, S.r * 0.58, 0.26, 8).rotateZ(Math.PI / 2).translate(x, S.r, z), 0x9a9ea3, METAL));
       // dark wheel arch
       parts.push(part(box(0.05, S.r * 0.7, S.r * 2.3, sx * (W / 2 + 0.005), S.b0 + S.r * 0.3, z), 0x111214, MATTE));
     }
@@ -720,6 +720,7 @@ function propMaterial(time: { value: number }, wind = false) {
 interface Chunk {
   x: number;
   z: number;
+  half: number;
   hi: THREE.InstancedMesh;
   lo: THREE.InstancedMesh | null;
 }
@@ -737,7 +738,7 @@ class ChunkedSet {
     private hiRange: number,
     private loRange: number,
     shadows: boolean,
-    size = 256,
+    size = 160,
   ) {
     const groups = new Map<string, { m: THREE.Matrix4; c: THREE.Color }[]>();
     const pos = new THREE.Vector3();
@@ -762,13 +763,16 @@ class ChunkedSet {
         scene.add(mesh);
         return mesh;
       };
-      this.chunks.push({ x: (gx + 0.5) * size, z: (gz + 0.5) * size, hi: make(hi), lo: lo ? make(lo) : null });
+      this.chunks.push({ x: (gx + 0.5) * size, z: (gz + 0.5) * size, half: size / 2, hi: make(hi), lo: lo ? make(lo) : null });
     }
   }
 
   update(cam: THREE.Vector3) {
     for (const c of this.chunks) {
-      const d = Math.hypot(c.x - cam.x, c.z - cam.z) - 181; // to the nearest part of the chunk, roughly
+      // distance to the nearest point of the chunk's square
+      const dx = Math.max(0, Math.abs(c.x - cam.x) - c.half);
+      const dz = Math.max(0, Math.abs(c.z - cam.z) - c.half);
+      const d = Math.hypot(dx, dz);
       c.hi.visible = d < this.hiRange;
       if (c.lo) {
         c.lo.visible = !c.hi.visible && d < this.loRange;
@@ -803,18 +807,18 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     const list = by.get(key);
     if (list?.length) sets.push(new ChunkedSet(scene, hi, lo, m, items(list), hiR, loR, shadows));
   };
-  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), 280, 1500, true, windMat);
-  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, carGeometry(v, false), carGeometry(v, true), 240, 800, true);
-  set('signal', signalGeometry(), null, 450, 0, true);
-  set('bench', benchGeometry(), null, 200, 0, false);
-  set('hydrant', hydrantGeometry(), null, 160, 0, false);
-  set('bin', binGeometry(), null, 160, 0, false);
+  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), 200, 1300, true, windMat);
+  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, carGeometry(v, false), carGeometry(v, true), 160, 650, true);
+  set('signal', signalGeometry(), null, 320, 0, true);
+  set('bench', benchGeometry(), null, 130, 0, false);
+  set('hydrant', hydrantGeometry(), null, 110, 0, false);
+  set('bin', binGeometry(), null, 110, 0, false);
   // street lamps
   const lampItems = lampSpots(layout).map((s) => ({
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, 750, 0, true));
+  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, 500, 0, true));
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];

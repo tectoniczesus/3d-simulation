@@ -133,9 +133,9 @@ export const CONFIG = {
     cascadedShadows: true, // sun shadows across the whole visible city (turn off if it runs slow)
     shadowCascades: 3,
     shadowMapSize: 2048,
-    shadowDistance: 1000, // how far out buildings still cast shadows
+    shadowDistance: 650, // how far out buildings still cast shadows
     lensFlare: true,
-    heatHaze: true, // shimmering air behind the thrusters (costs an extra scene pass)
+    heatHaze: false, // shimmering air behind the thrusters (costs a whole extra render of the city: off)
     bloom: true, // very bright things (thruster cores, suit lights, the sun) glow
     bloomStrength: 0.7,
     bloomRadius: 0.45,
@@ -144,7 +144,7 @@ export const CONFIG = {
     aoIntensity: 0.85,
     filmLook: true, // vignette, lens fringing, colour grading, film grain
     reflections: true, // glass, sea and armor reflect the city (a camera-following probe)
-    reflectionSize: 320,
+    reflectionSize: 256,
     showHydraulics: false, // visible pistons at the knees, ankles, elbows, neck and air brakes
   },
   city: {

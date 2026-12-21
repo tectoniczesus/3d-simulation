@@ -36,6 +36,8 @@ export class Hud {
   private fpsTime = 0;
   private fps = 0;
   showDebug = false;
+  /** extra debug lines (render stats, quality level) */
+  debugExtra = '';
 
   constructor(parent: HTMLElement, onStart: () => void) {
     parent.insertAdjacentHTML(
@@ -111,7 +113,8 @@ export class Hud {
         `pos ${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}\n` +
         `vel ${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.z.toFixed(1)}\n` +
         `state ${player.state}` +
-        `\nthrust ${player.thrust.toFixed(2)} · bank ${Math.round(player.bank * 57.3)}°`;
+        `\nthrust ${player.thrust.toFixed(2)} · bank ${Math.round(player.bank * 57.3)}°` +
+        (this.debugExtra ? `\n${this.debugExtra}` : '');
     }
   }
 }

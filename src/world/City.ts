@@ -540,7 +540,7 @@ function addFacades(mat: THREE.MeshStandardMaterial, glass: GlassUniforms) {
           }
 
           // --- the room behind
-          if (win > 0.0 && farF < 0.99) {
+          if (win > 0.0 && farF < 0.6) {
             vec3 V = normalize(vFW - cameraPosition);
             vec3 d = vec3(dot(V, T), V.y, -dot(V, fN));
             float roomW = street ? shopW : curtain ? bay * 3.0 : bay;
@@ -551,7 +551,7 @@ function addFacades(mat: THREE.MeshStandardMaterial, glass: GlassUniforms) {
             float lit = step(0.5, rid) * (1.0 - broken);
             fInterior = fRoom(p0, d, size, rid, lit);
           }
-          fInterior = mix(fInterior, vec3(0.045), farF);
+          fInterior = mix(fInterior, vec3(0.045), smoothstep(0.0, 0.6, farF));
           fInterior = mix(fInterior, vec3(0.16, 0.15, 0.135), blinds * (1.0 - broken));
           float cosV = abs(dot(normalize(cameraPosition - vFW), fN));
           float fres = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
@@ -709,7 +709,6 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   const ocean = new Ocean(scene, L);
   // everything here shows up in reflections
   for (const o of [ground, street, wall, tiles, mesh, ocean.mesh]) reflectable(o);
-  if (props.landmarks) reflectable(props.landmarks);
   scene.traverse((o) => {
     if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material === railMat) reflectable(o);
   });

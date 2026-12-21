@@ -77,8 +77,8 @@ const COM = 0.95;
 const HALF = 0.68;
 const RAD = 0.2;
 
-const MAX_DRAWN = 1400;
-const DRAW_RANGE = 260;
+const MAX_DRAWN = 900;
+const DRAW_RANGE = 190;
 
 const SHIRTS = [0xb8322c, 0x2c4f8a, 0xe8e4da, 0x2f2f33, 0x4f7a3a, 0xd9a632, 0x7a4a8c, 0x5a6d7a, 0xc56a2a, 0x1f6f6f, 0xa9a9ad, 0x8a2340];
 const PANTS = [0x2b3a55, 0x1d1f24, 0x8a7a5a, 0x4a4d52, 0x33415e, 0x6b5a45];
@@ -101,17 +101,17 @@ function bodyGeometry() {
     [-1, 1, 3],
     [1, 2, 4],
   ]) {
-    add(new THREE.CapsuleGeometry(0.068, 0.72, 4, 8).translate(side * 0.095, 0.5, 0), legPart, 1);
+    add(new THREE.CapsuleGeometry(0.068, 0.72, 2, 6).translate(side * 0.095, 0.5, 0), legPart, 1);
     add(new THREE.BoxGeometry(0.11, 0.08, 0.26).translate(side * 0.095, 0.04, 0.035), legPart, 4);
-    add(new THREE.CapsuleGeometry(0.056, 0.22, 4, 8).translate(side * 0.235, 1.29, 0), armPart, 0);
-    add(new THREE.CapsuleGeometry(0.044, 0.22, 4, 8).translate(side * 0.24, 1.03, 0.01), armPart, 2);
-    add(new THREE.SphereGeometry(0.05, 8, 6).scale(0.8, 1.2, 1).translate(side * 0.24, 0.86, 0.015), armPart, 2);
+    add(new THREE.CapsuleGeometry(0.056, 0.22, 2, 6).translate(side * 0.235, 1.29, 0), armPart, 0);
+    add(new THREE.CapsuleGeometry(0.044, 0.22, 2, 6).translate(side * 0.24, 1.03, 0.01), armPart, 2);
+    add(new THREE.SphereGeometry(0.05, 6, 4).scale(0.8, 1.2, 1).translate(side * 0.24, 0.86, 0.015), armPart, 2);
   }
   add(new THREE.BoxGeometry(0.33, 0.18, 0.2).translate(0, 0.93, 0), 0, 1); // hips
-  add(new THREE.CapsuleGeometry(0.15, 0.28, 4, 12).scale(1.28, 1, 0.74).translate(0, 1.2, 0), 0, 0); // torso
-  add(new THREE.CylinderGeometry(0.045, 0.05, 0.1, 8).translate(0, 1.52, 0), 0, 2); // neck
-  add(new THREE.SphereGeometry(0.105, 14, 10).scale(0.92, 1.1, 1).translate(0, 1.645, 0.005), 0, 2); // head
-  add(new THREE.SphereGeometry(0.113, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.55).scale(0.94, 1.05, 1.02).translate(0, 1.66, -0.01), 0, 3);
+  add(new THREE.CapsuleGeometry(0.15, 0.28, 3, 10).scale(1.28, 1, 0.74).translate(0, 1.2, 0), 0, 0); // torso
+  add(new THREE.CylinderGeometry(0.045, 0.05, 0.1, 6).translate(0, 1.52, 0), 0, 2); // neck
+  add(new THREE.SphereGeometry(0.105, 10, 7).scale(0.92, 1.1, 1).translate(0, 1.645, 0.005), 0, 2); // head
+  add(new THREE.SphereGeometry(0.113, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.55).scale(0.94, 1.05, 1.02).translate(0, 1.66, -0.01), 0, 3);
   add(new THREE.BoxGeometry(0.06, 0.04, 0.03).translate(0, 1.63, 0.1), 0, 2); // nose
   return mergeGeometries(parts)!;
 }
@@ -175,6 +175,7 @@ export class Pedestrians {
   private sc = new THREE.Vector3();
   private axis = new THREE.Vector3();
   private offset = new THREE.Matrix4().makeTranslation(0, -COM, 0);
+  private tick = 0;
 
   /** someone got knocked over by the hero (speed of the hit) */
   onKnock: (speed: number, at: THREE.Vector3) => void = () => {};
@@ -489,7 +490,20 @@ export class Pedestrians {
     const hz = heroVel.z;
     let drawn = 0;
     const range2 = DRAW_RANGE * DRAW_RANGE;
-    for (const p of this.people) {
+    const outer = dt;
+    this.tick = (this.tick + 1) % 4;
+    for (let pi = 0; pi < this.people.length; pi++) {
+      const p = this.people[pi];
+      // people far from the camera (and the hero) aren't drawn: step them every 4th frame
+      let dt = outer;
+      const fx = p.x - camPos.x;
+      const fz = p.z - camPos.z;
+      const hx2 = p.x - hero.x;
+      const hz2 = p.z - hero.z;
+      if (p.state !== S.Down && fx * fx + fz * fz > 300 * 300 && hx2 * hx2 + hz2 * hz2 > 300 * 300) {
+        if ((pi & 3) !== this.tick) continue;
+        dt = outer * 4;
+      }
       // --- the hero
       const dx = p.x - hero.x;
       const dz = p.z - hero.z;
