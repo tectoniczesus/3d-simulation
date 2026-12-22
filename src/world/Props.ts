@@ -1,4 +1,4 @@
-import { PAINTERLY } from '../style/Style';
+import { PAINTERLY, SMOOTH } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
@@ -455,9 +455,9 @@ function treeGeometry(kind: 'tree' | 'oak' | 'pine', low: boolean) {
 }
 
 // painterly: poles and arms are drawn thicker, so they never get thinner than a pixel nearby
-const THICK = PAINTERLY ? 1.9 : 1;
+const THICK = PAINTERLY ? (SMOOTH ? 1.4 : 1.9) : 1;
 /** painterly: things vanish into the low-res haze much sooner */
-const REACH = PAINTERLY ? 0.6 : 1;
+const REACH = PAINTERLY && !SMOOTH ? 0.6 : 1;
 
 function signalGeometry() {
   const parts: THREE.BufferGeometry[] = [];
@@ -846,7 +846,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, PAINTERLY ? 170 : 500, 0, true));
+  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, PAINTERLY && !SMOOTH ? 170 : 500, 0, true));
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];

@@ -12,13 +12,12 @@
  * None of this runs in the realistic style, whose code is unchanged.
  */
 import * as THREE from 'three';
-import { CONFIG } from '../config';
 import { SHATTER_N, type CityLayout, type buildCityMeshes } from '../world/City';
 import { WAKE_N } from '../world/Ocean';
 import { districtAt, rnd, styleBuilding } from './districts';
 import { col, G_CORE, G_FACADE, G_SKY, G_STREET, G_WATER } from './glsl';
 import { PAL, RESIDENTIAL } from './palette';
-import { SUNSET_DIR } from './Style';
+import { PIXEL_ROWS, PIXELS, SMOOTH, SUNSET_DIR } from './Style';
 
 type Shader = Parameters<THREE.Material['onBeforeCompile']>[0];
 const SUN = `normalize(vec3(${SUNSET_DIR.map((v) => v.toFixed(4)).join(', ')}))`;
@@ -170,7 +169,7 @@ if (uWakeBox.z > 0.0 && length(op - uWakeBox.xy) < uWakeBox.z) {
     foam += exp(-x * x) * s * 0.7 + (1.0 - smoothstep(0.0, 1.5 + age * 0.9, l)) * s * exp(-age * 0.45) * 1.3;
   }
 }
-diffuseColor.rgb = pWater(op, max(abs(op.x), abs(op.y)) - uLand, normalize(vOW - cameraPosition), ${SUN}, clamp(foam, 0.0, 1.0), uTime, fwidth(op), pBayer(gl_FragCoord.xy));
+diffuseColor.rgb = pWater(op, max(abs(op.x), abs(op.y)) - uLand, normalize(vOW - cameraPosition), ${SUN}, clamp(foam, 0.0, 1.0), uTime, fwidth(op) * ${(1 + (PIXEL_ROWS[PIXELS] / 270 - 1) * 0.5).toFixed(2)}, pBayer(gl_FragCoord.xy));
 `;
 
 const ROAD_DECL = /* glsl */ `
@@ -338,7 +337,7 @@ export class PainterlySky {
 }
 
 /** Internal picture size and whole-number upscale for a screen of w x h device pixels. */
-export function pixelGrid(w: number, h: number, rows = CONFIG.graphics.painterlyHeight) {
+export function pixelGrid(w: number, h: number, rows = PIXEL_ROWS[PIXELS]) {
   const scale = Math.max(1, Math.round(h / rows));
   return { scale, width: Math.ceil(w / scale), height: Math.ceil(h / scale) };
 }
@@ -351,6 +350,7 @@ export class PixelPipeline {
     minFilter: THREE.NearestFilter,
     magFilter: THREE.NearestFilter,
     generateMipmaps: false,
+    samples: SMOOTH ? 4 : 0, // smooth edges only at full resolution; big pixels stay crisp
   });
   private copy = new THREE.ShaderMaterial({
     uniforms: { tPicture: { value: this.target.texture }, uScale: { value: 4 } },

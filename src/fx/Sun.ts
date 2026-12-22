@@ -4,7 +4,7 @@ import { CONFIG } from '../config';
 import { makeRayHit, type World } from '../world/Collision';
 import { LensFlare, canvasTexture, radial } from './LensFlare';
 import { REFLECT_LAYER } from './Reflections';
-import { PAINTERLY, SUNSET_DIR } from '../style/Style';
+import { PAINTERLY, SMOOTH, SUNSET_DIR } from '../style/Style';
 
 /** Direction toward the sun. */
 /** Direction toward the sun: ~32 degrees up, low enough for long shadows and to catch it in view while flying. */
@@ -44,7 +44,7 @@ export class Sun {
         cascades: G.shadowCascades,
         maxFar: G.shadowDistance,
         mode: 'practical',
-        shadowMapSize: PAINTERLY ? 1024 : G.shadowMapSize,
+        shadowMapSize: PAINTERLY && !SMOOTH ? 1024 : G.shadowMapSize,
         lightDirection: SUN_DIR.clone().negate(),
         lightIntensity: SUN_INTENSITY,
         lightNear: 1,
@@ -55,7 +55,7 @@ export class Sun {
       this.csm.fade = true; // blend between cascades instead of a visible seam
       this.csm.lights.forEach((l, i) => {
         l.color.set(SUN_COLOR);
-        l.shadow.normalBias = (PAINTERLY ? 0.12 : 0.03) * (i + 1) * (i + 1); // farther cascades have bigger texels
+        l.shadow.normalBias = (PAINTERLY ? (SMOOTH ? 0.07 : 0.12) : 0.03) * (i + 1) * (i + 1); // farther cascades have bigger texels
       });
     } else {
       // fallback: one shadow map that follows you

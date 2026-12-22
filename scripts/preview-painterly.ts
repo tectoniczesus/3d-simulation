@@ -4,7 +4,7 @@
  * streets, sea, sky, light bands, shadows, haze and dither, but not the hero, trees, cars,
  * people or effects.
  *
- *   npx tsx scripts/preview-painterly.ts <output folder> [view name]
+ *   npx tsx scripts/preview-painterly.ts <output folder> [view names] [rows, default 270]
  */
 import * as THREE from 'three';
 import { deflateSync } from 'node:zlib';
@@ -178,8 +178,9 @@ function png({ px, W, H }: { px: Buffer; W: number; H: number }, k = 2) {
 }
 
 const out = process.argv[2] ?? '.';
+const rows = Number(process.argv[4] ?? 270);
 for (const name of process.argv[3] ? process.argv[3].split(',') : Object.keys(VIEWS)) {
   const t0 = performance.now();
-  writeFileSync(join(out, `preview-${name}.png`), png(render(name)));
+  writeFileSync(join(out, `preview-${name}.png`), png(render(name, Math.round((rows * 16) / 9), rows), rows > 400 ? 1 : 2));
   console.log(`${name}: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 }

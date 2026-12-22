@@ -147,15 +147,19 @@ function flyTop(keys: string[], secs: number) {
     legsFirst && headFirst && hidden > 0 && breaks > 0 && sparks > 0 && shaderGetsIt && power < 0.85 && after < 0.2 && back === 0,
     `landing hits legs: ${legsFirst}, head-first hits helmet/arms: ${headFirst}, plates torn off: ${hidden} (${breaks} pieces), thruster power ${(power * 100).toFixed(0)}%, after 15 s standing: worst zone ${(after * 100).toFixed(0)}%, plates missing ${back}`,
   );
-  // heavy armor shrugs off the same crash better
-  dmg.repairAll();
-  applyLoadout(lo({ armor: 'heavy' }));
-  dmg.hit(new THREE.Vector3(0, -50, 0), 50, p);
-  const heavyLeg = dmg.zones[4];
-  dmg.repairAll();
-  applyLoadout(lo({}));
-  dmg.hit(new THREE.Vector3(0, -50, 0), 50, p);
-  const stdLeg = dmg.zones[4];
+  // heavy armor shrugs off the same crash better (each hit has a random roll: compare averages)
+  const meanLeg = (l: Parameters<typeof lo>[0]) => {
+    applyLoadout(lo(l));
+    let sum = 0;
+    for (let i = 0; i < 40; i++) {
+      dmg.repairAll();
+      dmg.hit(new THREE.Vector3(0, -50, 0), 50, p);
+      sum += dmg.zones[4];
+    }
+    return sum / 40;
+  };
+  const heavyLeg = meanLeg({ armor: 'heavy' });
+  const stdLeg = meanLeg({});
   check('heavy armor takes less damage', heavyLeg < stdLeg * 0.75, `same 50 m/s landing: standard leg ${(stdLeg * 100).toFixed(0)}%, heavy ${(heavyLeg * 100).toFixed(0)}%`);
 
   // modules show on the suit

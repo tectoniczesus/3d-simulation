@@ -151,12 +151,14 @@ const solid = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].every((n
 check('flat faces are never dithered', solid);
 check('haze: nothing close up, nearly all of the far city', G.pHaze(base, 60, 0.03).every((v, i) => v === base[i]) && Math.abs(G.pHaze([0, 0, 0], 1900, 0.5)[2] - new THREE.Color(0xb9a6d6).b * 0.9) < 0.06);
 
-const grids = [[1920, 1080], [2560, 1440], [1366, 768], [3840, 2160], [1536, 864], [1280, 600]].map(([w, h]) => ({ w, h, ...pixelGrid(w, h) }));
+const grids = [[1920, 1080], [2560, 1440], [1366, 768], [3840, 2160], [1536, 864], [1280, 600]].map(([w, h]) => ({ w, h, ...pixelGrid(w, h, 270) }));
 check(
-  'pixel grid: 180-360 rows, whole-number pixels, screen covered',
+  'chunky pixel grid: 180-360 rows, whole-number pixels, screen covered',
   grids.every((g) => g.height >= 180 && g.height <= 360 && Number.isInteger(g.scale) && g.width * g.scale >= g.w && g.height * g.scale >= g.h),
   grids.map((g) => `${g.w}x${g.h}: ${g.width}x${g.height} x${g.scale}`).join(', '),
 );
+const full = [[1920, 1080], [2560, 1440], [1366, 768]].every(([w, h]) => pixelGrid(w, h).scale === 1);
+check('smooth (the default) renders every screen pixel', full);
 const dists = city.buildings.geometry.getAttribute('aDist').array as Float32Array;
 check('all five districts are in the city', new Set(dists).size === 5, [0, 1, 2, 3, 4].map((d) => dists.filter((v) => v === d).length).join(' / '));
 check('particles stay soft-free: normal blending', (dust.points.material as THREE.Material).blending === THREE.NormalBlending);

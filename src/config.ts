@@ -132,8 +132,8 @@ export const CONFIG = {
   graphics: {
     /** default look: 'painterly' (DESIGN.md) or 'realistic' (the original); F2 switches in game */
     style: 'painterly' as 'painterly' | 'realistic',
-    /** painterly look: rows of pixels the game renders at before the sharp upscale (180-360) */
-    painterlyHeight: 270,
+    /** painterly look: 'smooth' (full resolution), 'fine' (~540 rows) or 'chunky' (~270 rows, as in DESIGN.md); F3 cycles */
+    pixels: 'smooth' as 'smooth' | 'fine' | 'chunky',
     cascadedShadows: true, // sun shadows across the whole visible city (turn off if it runs slow)
     shadowCascades: 3,
     shadowMapSize: 2048,

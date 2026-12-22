@@ -1,4 +1,4 @@
-import { PAINTERLY } from '../style/Style';
+import { PAINTERLY, SMOOTH } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../config';
@@ -78,8 +78,8 @@ const COM = 0.95;
 const HALF = 0.68;
 const RAD = 0.2;
 
-const MAX_DRAWN = PAINTERLY ? 60 : 900;
-const DRAW_RANGE = PAINTERLY ? 100 : 190;
+const MAX_DRAWN = PAINTERLY ? (SMOOTH ? 300 : 60) : 900;
+const DRAW_RANGE = PAINTERLY ? (SMOOTH ? 150 : 100) : 190;
 
 const SHIRTS = [0xb8322c, 0x2c4f8a, 0xe8e4da, 0x2f2f33, 0x4f7a3a, 0xd9a632, 0x7a4a8c, 0x5a6d7a, 0xc56a2a, 0x1f6f6f, 0xa9a9ad, 0x8a2340];
 const PANTS = [0x2b3a55, 0x1d1f24, 0x8a7a5a, 0x4a4d52, 0x33415e, 0x6b5a45];

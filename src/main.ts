@@ -29,7 +29,7 @@ import { SuitDamage } from './player/SuitDamage';
 import { DamagePanel } from './ui/DamagePanel';
 import { Garage } from './ui/Garage';
 import { DownwashRings, ImpactDecals } from './fx/Ground';
-import { PAINTERLY, toggleStyle } from './style/Style';
+import { cyclePixels, PAINTERLY, SMOOTH, toggleStyle } from './style/Style';
 import { installPainterlyShaders, PainterlySky, PixelPipeline, restyleCity, restyleHero, restyleLayout } from './style/Painterly';
 
 const app = document.getElementById('app')!;
@@ -326,9 +326,9 @@ window.addEventListener('resize', applySize);
 // and raises it again when there's headroom
 let probeEvery = 2;
 const LEVEL_NAMES = ['ultra', 'high', 'high (no AO)', 'medium', 'low', 'lowest'];
-// (painterly renders so few pixels that it isn't needed)
+// (painterly with big pixels renders so few that it isn't needed)
 if (pixels) applySize();
-const quality = pixels ? null : new AdaptiveQuality((q, i) => {
+const quality = pixels && !SMOOTH ? null : new AdaptiveQuality((q, i) => {
   renderer.setPixelRatio(BASE_RATIO * q.scale);
   if (aoPass) aoPass.enabled = q.ao;
   probeEvery = q.probeEvery;
@@ -340,6 +340,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'F2') {
     e.preventDefault();
     toggleStyle();
+  }
+  if (e.code === 'F3' && PAINTERLY) {
+    e.preventDefault();
+    cyclePixels();
   }
   if (e.code === 'KeyM') hud.flash(audio.toggleMute() ? 'Sound off' : 'Sound on');
 });
