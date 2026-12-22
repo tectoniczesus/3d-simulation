@@ -27,6 +27,8 @@ export class FollowCamera implements View {
   private time = 0;
   /** aim mode: camera pulls in over the shoulder and zooms a little */
   aiming = false;
+  /** look out through the helmet instead of following behind */
+  firstPerson = false;
   /** roll the view this much (radians) to lean with the hero in banked turns */
   roll = 0;
   private rollNow = 0;
@@ -88,6 +90,9 @@ export class FollowCamera implements View {
     if (this.world.raycast(this.target, _dir, len + 0.3, _hit)) d = Math.max(0.3, _hit.dist - 0.3);
     this.position.copy(this.target).addScaledVector(_dir, d);
     if (this.position.y < 0.3) this.position.y = 0.3;
+
+    // at the eyes (raised a touch and forward, clear of the shoulders when flying flat)
+    if (this.firstPerson) this.position.set(playerPos.x, playerPos.y + 1.7, playerPos.z).addScaledVector(this.forward, 0.25);
 
     this.camera.position.copy(this.position);
     _want.copy(this.position).add(this.forward);

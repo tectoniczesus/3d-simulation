@@ -27,6 +27,7 @@ import { WASH } from './world/Props';
 import { applyLoadout, loadLoadout, saveLoadout } from './player/Loadout';
 import { SuitDamage } from './player/SuitDamage';
 import { DamagePanel } from './ui/DamagePanel';
+import { Visor } from './ui/Visor';
 import { Garage } from './ui/Garage';
 import { DownwashRings, ImpactDecals } from './fx/Ground';
 import { cyclePixels, PAINTERLY, SMOOTH, toggleStyle } from './style/Style';
@@ -189,6 +190,8 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'Escape' && garage.open) closeGarage(false);
 });
 const damagePanel = new DamagePanel(app);
+const visor = new Visor(app, world, layout);
+let helmetView = false;
 
 // --- effects
 // thruster gas: glowing hot exhaust, and the spent vapor it leaves hanging in the air
@@ -295,6 +298,7 @@ player.onRepulsor = (shot) => {
   hand.anchor.getWorldPosition(_p);
   beams.fire(_p, shot.end, shot.power);
   audio.repulsor(shot.power);
+  visor.shot(shot.hand);
   cam.shake(6 + shot.power * 14);
   if (!shot.normal) return;
   flashes.trigger(shot.end, shot.power);
@@ -345,6 +349,8 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     cyclePixels();
   }
+  if (e.code === 'KeyH' && !e.repeat) hud.flash(visor.toggle() ? 'Suit display on' : 'Suit display off');
+  if (e.code === 'KeyV' && !e.repeat) helmetView = !helmetView;
   if (e.code === 'KeyM') hud.flash(audio.toggleMute() ? 'Sound off' : 'Sound on');
 });
 
@@ -393,10 +399,14 @@ function frame(now: number) {
   // the camera leans a little with the hero's bank in fast turns
   cam.roll = player.state === 'flight' ? -player.bank * 0.28 * THREE.MathUtils.smoothstep(speed, 30, 70) : 0;
   // in the garage the camera slowly circles the suit
+  // through the helmet: not while the suit is limp or on show in the garage
+  cam.firstPerson = helmetView && player.state !== 'ragdoll' && !garage.open;
   cam.update(dt, mx + (garage.open ? 70 * dt : 0), my, renderPos, speed);
   visual.update(fdt, player, renderPos, cam.forward);
+  if (player.state !== 'ragdoll') visual.root.visible = !cam.firstPerson;
   if (!paused) suitDamage.update(fdt, player);
-  damagePanel.update(dt, suitDamage, !paused && !garage.open);
+  damagePanel.update(dt, suitDamage, !paused && !garage.open && !visor.on);
+  visor.update(dt, { player, damage: suitDamage, camera, yaw: cam.yaw }, !paused && !garage.open);
 
   // air brakes open at speed: vapor streams off their edges
   if (!paused && player.airbrake > 0.3 && speed > 35) {
@@ -541,7 +551,7 @@ function frame(now: number) {
   });
 
   _heroSphere.center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
-  sun.update(dt, renderPos, player.state === 'ragdoll' ? undefined : _heroSphere);
+  sun.update(dt, renderPos, player.state === 'ragdoll' || cam.firstPerson ? undefined : _heroSphere);
 
   if (hud.showDebug) {
     const r = renderer.info.render;

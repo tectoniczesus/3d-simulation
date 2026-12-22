@@ -202,6 +202,28 @@ canvas {
   pointer-events: none;
 }
 
+/* helmet display (Visor.ts): replaces the plain readouts while it is on */
+.visor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  /* the glass is tinted toward its rim */
+  background: radial-gradient(ellipse at center, rgba(70, 12, 40, 0) 58%, rgba(70, 12, 40, 0.42) 100%);
+}
+.visor-on .stats,
+.visor-on .crosshair,
+.visor-on .charge {
+  display: none;
+}
+.visor-on .debug {
+  left: 50%;
+  right: auto;
+  top: 130px;
+  transform: translateX(-50%);
+}
+
 /* suit garage */
 .garage {
   display: none;
