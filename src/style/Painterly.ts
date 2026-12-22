@@ -198,7 +198,7 @@ varying vec3 vRW;
 ${G_STREET}
 ${G_POOLS}`;
 const ROAD_COLOR = `diffuseColor.rgb = pRoad(vRW.xz, uPitch, uHalf, uStreet, fwidth(vRW.xz));
-${SMOOTH ? `glow = diffuseColor.rgb * ${col(PAL.window)} * pLamps(vRW.xz, uPitch, uHalf, uStreet) * 1.7;` : ''}`;
+${SMOOTH ? `glow = min(diffuseColor.rgb, vec3(0.26)) * ${col(PAL.window)} * pLamps(vRW.xz, uPitch, uHalf, uStreet) * 1.7;` : ''}`;
 
 const WALK_DECL = /* glsl */ `
 varying vec3 vSW;
@@ -218,6 +218,7 @@ if (vPark < 0.5) glow += diffuseColor.rgb * ${col(PAL.neonOrange)} * smoothstep(
 
 const PROP_DECL = /* glsl */ `
 varying float vKind;
+varying vec3 vLeafP;
 varying vec3 vInst;
 uniform float uTime;
 `;
@@ -226,7 +227,12 @@ int pk = int(vKind + 0.5);
 if (pk == 5) {
   // leaves: two flat tones of the tree's colour, light clumps over dark
   float leafT = vColor.g / max(vInst.g, 0.02);
-  diffuseColor.rgb = vInst * ${SMOOTH ? 'mix(vec3(0.5, 0.46, 0.6), vec3(1.25, 1.18, 1.0), smoothstep(0.05, 0.3, leafT))' : '(leafT > 0.17 ? 1.12 : 0.74)'};
+  // up close, dabs of lighter and darker leaves; they melt together with distance
+  vec2 lq = vec2(vLeafP.x + vLeafP.z * 0.62, vLeafP.y + vLeafP.z * 0.47 - vLeafP.x * 0.3);
+  float lfw = max(fwidth(lq.x), fwidth(lq.y));
+  float ln = pNoise(lq * 4.3) * 0.6 + pNoise(lq * 9.7 + 3.0) * 0.4;
+  float leafDab = 1.0 + (smoothstep(0.52, 0.6, ln) * 0.26 - smoothstep(0.46, 0.38, ln) * 0.24) * (1.0 - smoothstep(0.05, 0.16, lfw));
+  diffuseColor.rgb = vInst * ${SMOOTH ? 'mix(vec3(0.5, 0.46, 0.6), vec3(1.25, 1.18, 1.0), smoothstep(0.05, 0.3, leafT)) * leafDab' : '(leafT > 0.17 ? 1.12 : 0.74)'};
 } else if (pk == 1) {
   diffuseColor.rgb = ${col(0x2e3a55)};
   shine = 1.0;
@@ -243,6 +249,10 @@ if (pk == 5) {
 } else if (pk == 9) {
   glow = ${col(0xff5a40)} * step(0.7, fract(uTime * 0.6 + vInst.g * 0.3));
   diffuseColor.rgb = ${col(PAL.red)};
+} else if (pk == 10) {
+  // lit signs: a little unevenness between them, and now and then one flickers
+  glow = diffuseColor.rgb * 0.72;
+  diffuseColor.rgb *= 0.25;
 } else {
   diffuseColor.rgb = max(diffuseColor.rgb, ${col(PAL.ink)}); // nothing is black
   shine = pk == 0 ? 0.5 : pk == 4 ? 0.55 : 0.0;
@@ -314,7 +324,7 @@ export function restyleCity(scene: THREE.Object3D, layout: CityLayout, city: Ret
     } else if (key === 'city-road') repaint(mat, 'road', ROAD_DECL, ROAD_COLOR);
     else if (key === 'city-sidewalk') repaint(mat, 'sidewalk', WALK_DECL, WALK_COLOR.replace('HALF_CITY', layout.halfSize.toFixed(1)));
     else if (key === 'ocean') repaint(mat, 'ocean', OCEAN_DECL, OCEAN_COLOR);
-    else if (key === 'props' || key === 'props-wind') repaint(mat, key, PROP_DECL, PROP_COLOR);
+    else if (key === 'props' || key === 'props-wind') repaint(mat, key, PROP_DECL, PROP_COLOR, (v) => swap(swap(v, 'varying float vKind;', 'varying float vKind;\nvarying vec3 vLeafP;'), 'vKind = aKind;', 'vKind = aKind;\nvLeafP = position;'));
     else if (key === 'pedestrian' || o.name === 'debris') mat.defines = { ...mat.defines, TOON_BANDS: 2 };
     else if (o.name === 'bridge') mat.defines = { ...mat.defines, TOON_BANDS: 4 };
   });

@@ -31,6 +31,8 @@ import { Visor } from './ui/Visor';
 import { Garage } from './ui/Garage';
 import { DownwashRings, ImpactDecals } from './fx/Ground';
 import { cyclePixels, PAINTERLY, SMOOTH, toggleStyle } from './style/Style';
+import { addDressingCollision, buildDressing, dressCity } from './style/Dressing';
+import { Fireballs } from './fx/Fireball';
 import { installPainterlyShaders, PainterlySky, PixelPipeline, restyleCity, restyleHero, restyleLayout } from './style/Painterly';
 
 const app = document.getElementById('app')!;
@@ -104,10 +106,14 @@ if (CONFIG.graphics.bloom && !PAINTERLY) {
 // --- world
 const layout = generateCity();
 if (PAINTERLY) restyleLayout(layout);
+// painterly: roof gardens and machinery, billboards, signs, grass (see Dressing.ts)
+const extras = PAINTERLY ? dressCity(layout) : null;
 const world = buildCityCollision(layout);
+if (extras) addDressingCollision(world, extras);
 // the harbor bridge out to the island (real scale)
 addBridgeCollision(world, layout.landHalf);
 const city = buildCityMeshes(layout, scene);
+const dressing = extras && buildDressing(scene, layout, extras, city.props.mats);
 const bridge = buildBridge(scene, layout.landHalf);
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
@@ -205,6 +211,7 @@ const vapor = new VaporCone(scene);
 const shockwaves = new Shockwave(scene);
 const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
+const fireballs = PAINTERLY && SMOOTH ? new Fireballs(scene) : null;
 const debris = new Debris(scene, world);
 const washRings = new DownwashRings(scene);
 const craters = new ImpactDecals(scene);
@@ -297,11 +304,20 @@ player.onRepulsor = (shot) => {
   const hand = visual.nozzles.find((n) => n.hand === shot.hand)!;
   hand.anchor.getWorldPosition(_p);
   beams.fire(_p, shot.end, shot.power);
+  if (fireballs) {
+    _d.subVectors(shot.end, _p).normalize();
+    fireballs.muzzle(_p, _d, shot.power);
+    shockwaves.trigger(_p, _d, 0.8 + shot.power * 1.6, 0.22);
+  }
   audio.repulsor(shot.power);
   visor.shot(shot.hand);
   cam.shake(6 + shot.power * 14);
   if (!shot.normal) return;
   flashes.trigger(shot.end, shot.power);
+  if (fireballs) {
+    fireballs.blast(_v.copy(shot.end).addScaledVector(shot.normal, 0.4), shot.normal, shot.power);
+    craters.place(shot.end, shot.normal, 1.6 + shot.power * 3.4);
+  }
   shockwaves.trigger(_v.copy(shot.end).addScaledVector(shot.normal, 0.1), shot.normal, 4 + shot.power * 10, 0.4);
   // sparks fly off the surface, chunks get knocked loose, dust puffs out
   for (let i = 0; i < 2; i++) {
@@ -524,6 +540,7 @@ function frame(now: number) {
 
   glass.update(fdt);
   city.props.update(performance.now() / 1000, camera.position);
+  dressing?.update(camera.position);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
   exhaust.update(fdt, camera, viewRows());
   spray.update(fdt);
@@ -534,6 +551,7 @@ function frame(now: number) {
   shockwaves.update(fdt);
   beams.update(fdt);
   flashes.update(fdt);
+  fireballs?.update(fdt);
   debris.update(fdt);
   washRings.update(fdt);
   craters.update(fdt);
@@ -580,6 +598,8 @@ if (import.meta.env.DEV) {
     input,
     world,
     layout,
+    scene,
+    dressing,
     unpause() {
       paused = false;
       hud.setPaused(false);

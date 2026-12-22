@@ -55,16 +55,18 @@ export interface Prop {
 }
 
 // vertex kinds
-const PAINT = 0;
-const GLASS = 1;
-const MATTE = 2;
-const LAMP = 3;
-const METAL = 4;
-const LEAF = 5;
+export const PAINT = 0;
+export const GLASS = 1;
+export const MATTE = 2;
+export const LAMP = 3;
+export const METAL = 4;
+export const LEAF = 5;
 const SIG_RED = 6;
 const SIG_AMBER = 7;
 const SIG_GREEN = 8;
-const BEACON = 9;
+export const BEACON = 9;
+/** lit signs, in their own colours (painterly look only) */
+export const NEON = 10;
 
 /** car models: length, width, height (for collision) */
 export const CAR_DIMS = [
@@ -290,7 +292,7 @@ export function propBoxes(p: Prop): AABB[] {
 // geometry
 
 /** Tag a geometry with a colour and a kind; returns it indexed, without uvs. */
-function part(g: THREE.BufferGeometry, color: number, kind: number) {
+export function part(g: THREE.BufferGeometry, color: number, kind: number) {
   if (g.getAttribute('uv')) g.deleteAttribute('uv');
   if (!g.index) {
     g.deleteAttribute('normal');
@@ -306,14 +308,14 @@ function part(g: THREE.BufferGeometry, color: number, kind: number) {
   return g;
 }
 
-function merge(parts: THREE.BufferGeometry[]) {
+export function merge(parts: THREE.BufferGeometry[]) {
   const g = mergeGeometries(parts)!;
   g.computeBoundingSphere();
   return g;
 }
 
-const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
-const cyl = (r0: number, r1: number, h: number, seg: number, x: number, y: number, z: number) =>
+export const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+export const cyl = (r0: number, r1: number, h: number, seg: number, x: number, y: number, z: number) =>
   new THREE.CylinderGeometry(r0, r1, h, seg).translate(x, y, z);
 
 function carGeometry(v: number, low: boolean) {
@@ -392,7 +394,7 @@ function foliageBlob(r: number, x: number, y: number, z: number, dark: number, l
     const vx = p.getX(i);
     const vy = p.getY(i);
     const vz = p.getZ(i);
-    const k = 1 + 0.22 * lump(vx + x, vy + y, vz + z);
+    const k = 1 + 0.22 * lump(vx + x, vy + y, vz + z) + (detail > 1 ? 0.05 * lump(vx * 3.1 + x, vy * 3.3 + y, vz * 3.7 + z) : 0);
     p.setXYZ(i, vx * k + x, vy * k * 0.9 + y, vz * k + z);
   }
   g.computeVertexNormals();
@@ -407,6 +409,49 @@ function foliageBlob(r: number, x: number, y: number, z: number, dark: number, l
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('aKind', new THREE.BufferAttribute(new Float32Array(p.count).fill(LEAF), 1));
+  return g;
+}
+
+/** painterly: sprays of leaves standing out from a canopy, so its outline isn't a smooth lump */
+function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: number) {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const col: number[] = [];
+  const n = new THREE.Vector3();
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Color();
+  const count = Math.round(75 * r);
+  for (let i = 0; i < count; i++) {
+    // spread evenly over the ball
+    const h = 1 - (2 * (i + 0.5)) / count;
+    const t = i * 2.39996 + x * 5;
+    const f = Math.sqrt(1 - h * h);
+    n.set(Math.cos(t) * f, h, Math.sin(t) * f);
+    const k = 1 + 0.22 * lump(n.x * r + x, n.y * r + y, n.z * r + z);
+    const wob = lump(i * 1.7, x * 9 + i, z * 7);
+    a.set(-n.z, wob * 0.8, n.x).normalize();
+    b.crossVectors(n, a).addScaledVector(n, 0.55 + 0.5 * wob).normalize();
+    const s = 0.15 + 0.05 * wob;
+    const [px, py, pz] = [n.x * r * k * 0.97 + x, n.y * r * k * 0.88 + y, n.z * r * k * 0.97 + z];
+    const v = THREE.MathUtils.clamp((py - y0) / (y1 - y0), 0, 1);
+    c.set(0x2a461b).lerp(new THREE.Color(0x7aa04a), v * v).multiplyScalar(1.15 + wob * 0.35);
+    // one broad leaf-shaped dab, seen from either side
+    for (const [u0, v0, u1, v1, u2, v2] of [[0, -0.5, 0.75, 0.5, 0, 1.6], [0, -0.5, 0, 1.6, -0.75, 0.5]]) {
+      const p = [[u0, v0], [u1, v1], [u2, v2]].map(([u, w]) => [px + (a.x * u + b.x * w) * s, py + (a.y * u + b.y * w) * s, pz + (a.z * u + b.z * w) * s]);
+      for (const q of [p[0], p[1], p[2], p[0], p[2], p[1]]) {
+        pos.push(...q);
+        nor.push(n.x, n.y, n.z);
+        col.push(c.r, c.g, c.b);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aKind', new THREE.Float32BufferAttribute(new Array(pos.length / 3).fill(LEAF), 1));
+  g.setIndex([...Array(pos.length / 3).keys()]);
   return g;
 }
 
@@ -449,7 +494,8 @@ function treeGeometry(kind: 'tree' | 'oak' | 'pine', low: boolean) {
     [0.1, 2.4, 0.1, 0.95],
   ];
   for (const [x, y, z, r] of blobs) {
-    parts.push(foliageBlob(r * k, x * k, th + y * k, z * k, 0x2a461b, 0x7aa04a, th - 0.2, th + 3.6 * k));
+    parts.push(foliageBlob(r * k, x * k, th + y * k, z * k, 0x2a461b, 0x7aa04a, th - 0.2, th + 3.6 * k, PAINTERLY && SMOOTH ? 2 : 1));
+    if (PAINTERLY && SMOOTH) parts.push(leafSprays(r * k, x * k, th + y * k, z * k, th - 0.2, th + 3.6 * k));
   }
   return merge(parts);
 }
@@ -754,7 +800,7 @@ interface Chunk {
 }
 
 /** Instances of one prop geometry, split into chunks for culling, with an optional far version. */
-class ChunkedSet {
+export class ChunkedSet {
   private chunks: Chunk[] = [];
 
   constructor(
@@ -810,6 +856,12 @@ class ChunkedSet {
   }
 }
 
+/** the shared materials: for things that stand still, and for leaves in the wind */
+export interface PropMaterials {
+  still: THREE.Material;
+  wind: THREE.Material;
+}
+
 /** Builds the meshes for all props; call update every frame. */
 export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
   const time = { value: 0 };
@@ -835,7 +887,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     const list = by.get(key);
     if (list?.length) sets.push(new ChunkedSet(scene, hi, lo, m, items(list), hiR * REACH, loR * REACH, shadows));
   };
-  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), 200, 1300, true, windMat);
+  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), PAINTERLY && SMOOTH && t !== 'pine' ? 90 : 200, 1300, true, windMat);
   for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, carGeometry(v, false), carGeometry(v, true), 160, 650, true);
   set('signal', signalGeometry(), null, 320, 0, true);
   set('bench', benchGeometry(), null, 130, 0, false);
@@ -885,6 +937,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
 
   return {
     landmarks,
+    mats: { still: mat, wind: windMat } as PropMaterials,
     update(t: number, cam: THREE.Vector3) {
       time.value = t;
       for (const s of sets) s.update(cam);

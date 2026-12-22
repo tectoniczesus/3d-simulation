@@ -235,6 +235,28 @@ vec3 pRoof(vec3 w, vec3 c, vec3 s, float style, float dist, float seed, vec3 bas
   // a couple of big brushed patches, or sawtooth sheds in the industrial district
   if (dist > 2.5 && dist < 3.5) r *= fract(w.x / 7.0) < 0.5 ? 1.18 : 0.86;
   else if (mp < 1.2) r *= pNoise(vec2(w.x * 0.09, w.z * 0.35) + seed * 40.0) > 0.58 ? 1.14 : 1.0;
+  if (${pick('true', 'false')}) {
+    // felt laid in long strips, each a shade off its neighbour, with a lapped seam
+    float strip = s.x > s.z ? w.z - c.z : w.x - c.x;
+    float run = s.x > s.z ? w.x - c.x : w.z - c.z;
+    float sid = floor(strip / 2.1);
+    if (mp < 0.5) {
+      float near = 1.0 - smoothstep(0.1, 0.5, mp);
+      r *= 1.0 + (pHash(vec2(sid, seed * 31.0)) - 0.5) * 0.16 * near;
+      float seam = abs(fract(strip / 2.1) - 0.5) * 2.1;
+      if (seam > 1.0) r *= 1.0 - 0.22 * (1.0 - smoothstep(0.03, 0.12, mp));
+      if (abs(fract(run / 9.0 + pHash(vec2(sid, 3.0))) - 0.5) * 9.0 < 0.05) r *= 1.0 - 0.22 * (1.0 - smoothstep(0.03, 0.12, mp));
+      // patches where it was mended, and shallow puddles holding the sky
+      vec2 pi = floor(w.xz / 3.7);
+      vec2 pf = abs(fract(w.xz / 3.7) - 0.5);
+      if (pHash(pi + seed * 13.0) > 0.9 && pf.x < 0.3 && pf.y < 0.22) r *= mix(1.0, 0.8, near);
+      float wet = pNoise(w.xz * 0.21 + seed * 70.0) + 0.12 * pNoise(w.xz * 1.3);
+      r = mix(r, r * 0.6 + ${col(PAL.skyMid)} * 0.16, smoothstep(0.86, 0.9, wet) * near);
+    }
+    // dusk and grime gather along the raised edge
+    r *= mix(vec3(0.66, 0.62, 0.76), vec3(1.0), smoothstep(0.2, 2.6, edge));
+    return r;
+  }
   return edge < 0.9 ? mix(r, pTrim(dist), 0.55) : r;
 }
 /*
@@ -445,7 +467,17 @@ vec3 pGrass(vec2 p, float mp) {
   c *= n > 0.58 ? vec3(1.18, 1.12, 0.9) : n < 0.36 ? vec3(0.78, 0.84, 0.9) : vec3(1.0);
   if (mp < 0.6) c *= pBrush(vec2(p.x + p.y, p.y - p.x), 3.2, 0.7);
   // fallen leaves gather in patches
-  if (mp < 0.3 && pNoise(p * 0.16 + 40.0) > 0.66 && pHash(floor(p * 2.2)) > 0.72) return pHash(floor(p * 2.2) + 3.0) > 0.5 ? ${col(PAL.autumn[0])} : ${col(PAL.autumn[2])};
+  if (mp < 0.16) {
+    vec2 li = floor(p * 2.6);
+    float lr = pHash(li);
+    if (lr > 1.35 - pNoise(p * 0.16 + 40.0)) {
+      // one small pointed leaf, turned any way, somewhere in its cell
+      vec2 lp = (fract(p * 2.6) - 0.5 - (vec2(pHash(li + 5.0), pHash(li + 9.0)) - 0.5) * 0.4) / 2.6;
+      float la = lr * 97.0;
+      lp = vec2(lp.x * cos(la) + lp.y * sin(la), lp.y * cos(la) - lp.x * sin(la));
+      if (abs(lp.y) < 0.055 * (1.0 - pow(abs(lp.x) / 0.11, 1.6)) && abs(lp.x) < 0.11) c = mix(c, fract(lr * 31.0) > 0.5 ? ${col(PAL.autumn[0])} : ${col(PAL.autumn[2])}, 1.0 - smoothstep(0.06, 0.16, mp));
+    }
+  }
   return c;
 }
 vec3 pRoad(vec2 p, float pitch, float halfCity, float street, vec2 fw) {

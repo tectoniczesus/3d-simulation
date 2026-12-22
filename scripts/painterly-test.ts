@@ -12,6 +12,8 @@ import { Debris, ImpactFlashes, Particles } from '../src/fx/Effects';
 import { installPainterlyShaders, PainterlySky, pixelGrid, PixelPipeline, restyleCity, restyleHero, restyleLayout } from '../src/style/Painterly';
 import { G_CORE, G_FACADE } from '../src/style/glsl';
 import { PAINTERLY } from '../src/style/Style';
+import { buildDressing, dressCity } from '../src/style/Dressing';
+import { FIREBALL_FRAG } from '../src/fx/Fireball';
 import { compileGLSL } from './glsl-cpu';
 
 let failed = 0;
@@ -48,6 +50,8 @@ new ImpactFlashes(scene);
 const hot = new GasParticles(scene, 10, 'hot', 4, 0);
 const plume = new ThrustPlume(0.075, false);
 const sky = new PainterlySky();
+const extras = dressCity(layout);
+buildDressing(scene, layout, extras, city.props.mats);
 restyleCity(scene, layout, city);
 restyleHero(visual.root);
 new Sun(scene, new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world, false).setupMaterials(scene);
@@ -119,7 +123,16 @@ for (const [name, defs] of [['haze', { USE_FOG: '' }], ['haze, city', { USE_FOG:
 // (these include G_CORE themselves)
 for (const [name, o] of [['sky', sky.mesh], ['exhaust puffs', hot.points], ['thruster jet', plume.group.children[0]]] as [string, THREE.Mesh][])
   tryCompile(name, preprocess((o.material as THREE.ShaderMaterial).fragmentShader, {}));
+// roofs: everything stands on a roof and inside its edges, and the start is left clear
+const roofs = layout.buildings.filter((b) => b.style < 3).map((b) => b.box);
+const afloat = extras.items.filter((i) => !/^(blade|escape|cooler)/.test(i.kind) && !roofs.some((b) => Math.abs(b.maxY - i.y) < 0.01 && i.x > b.minX && i.x < b.maxX && i.z > b.minZ && i.z < b.maxZ));
+check('roof things stand on roofs', extras.items.length > 1000 && afloat.length === 0, `${extras.items.length} placed, ${extras.boxes.length} solid, ${afloat.length} afloat`);
+const inWay = extras.boxes.filter((b) => b.minY < layout.spawn.y + 3 && b.maxY > layout.spawn.y - 1 && Math.abs((b.minX + b.maxX) / 2 - layout.spawn.x) < 5 && Math.abs((b.minZ + b.maxZ) / 2 - layout.spawn.z) < 5);
+check('the start is clear', inWay.length === 0);
+check('the same roofs every run', JSON.stringify(dressCity(generateCity()).boxes) === JSON.stringify(extras.boxes));
+
 const pipe = new PixelPipeline() as unknown as { copy: THREE.ShaderMaterial };
+tryCompile('fireball', FIREBALL_FRAG);
 tryCompile('upscale', preprocess(pipe.copy.fragmentShader, {}));
 
 // the replaced lighting functions take exactly what three's own take

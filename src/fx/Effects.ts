@@ -314,11 +314,11 @@ export class VaporCone {
 // ------------------------------------------------------------------------------------------
 /** A ring that fades out on both edges (alpha per vertex). */
 function softRing() {
-  const g = new THREE.RingGeometry(0.62, 1, 96, 6);
+  const g = new THREE.RingGeometry(0.74, 1, 96, 6);
   const p = g.attributes.position;
   const c = new Float32Array(p.count * 4).fill(1);
   for (let i = 0; i < p.count; i++) {
-    const k = (Math.hypot(p.getX(i), p.getY(i)) - 0.62) / 0.38; // 0 inside .. 1 outside
+    const k = (Math.hypot(p.getX(i), p.getY(i)) - 0.74) / 0.26; // 0 inside .. 1 outside
     c[i * 4 + 3] = k < 0.8 ? (k / 0.8) ** 2 : (1 - k) / 0.2;
   }
   g.setAttribute('color', new THREE.BufferAttribute(c, 4));
@@ -373,7 +373,7 @@ export class Shockwave {
 /** Repulsor beams: a bright core inside a cyan glow, fading out in a fraction of a second. */
 export class Beams {
   private items: { group: THREE.Group; outer: THREE.Mesh; inner: THREE.Mesh; t: number; w: number }[] = [];
-  private readonly dur = 0.18;
+  private readonly dur = SOFT ? 0.26 : 0.18;
 
   constructor(scene: THREE.Scene) {
     const geo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
@@ -424,7 +424,7 @@ export class ImpactFlashes {
   private light: THREE.PointLight;
   private lightT = 99;
   private lightPower = 0;
-  private readonly dur = PAINTERLY ? 0.5 : 0.3;
+  private readonly dur = SOFT ? 0.2 : PAINTERLY ? 0.5 : 0.3; // (soft: the fireball takes over)
 
   constructor(scene: THREE.Scene) {
     const geo = new THREE.SphereGeometry(1, 16, 12);
@@ -436,7 +436,7 @@ export class ImpactFlashes {
       scene.add(mesh);
       this.items.push({ mesh, t: 99, size: 1 });
     }
-    this.light = new THREE.PointLight(0x7fe9ff, 0, 30, 2);
+    this.light = new THREE.PointLight(PAINTERLY ? 0xffa860 : 0x7fe9ff, 0, 30, 2);
     scene.add(this.light);
   }
 
