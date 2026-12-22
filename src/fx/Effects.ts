@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { World } from '../world/Collision';
-import { PAINTERLY } from '../style/Style';
+import { PAINTERLY, SMOOTH } from '../style/Style';
+
+/** painterly at full resolution: effects are see-through and hot ones glow */
+const SOFT = PAINTERLY && SMOOTH;
 
 // painterly: bursts step through flat colours, cream -> orange -> rust (linear rgb)
 const BURST = [0xffe7b0, 0xff8a3d, 0xb5452e].map((h) => new THREE.Color(h));
@@ -143,7 +146,9 @@ export class Particles {
         // flat colours; the alpha becomes a dither pattern (see Painterly.ts)
         const k = this.mode === 'dust' ? DUST : this.mode === 'mist' ? FOAM : burst(t);
         k.toArray(this.col, c);
-        this.col[c + 3] = this.mode === 'dust' || this.mode === 'mist' ? 0.9 * Math.min(1, (1 - t) * 6) * t : Math.min(1, t * 4);
+        const puff = this.mode === 'dust' || this.mode === 'mist';
+        if (SOFT && !puff) for (let e = 0; e < 3; e++) this.col[c + e] *= 1 + t * 1.5; // sparks bloom
+        this.col[c + 3] = puff ? (SOFT ? 0.34 : 0.9) * Math.min(1, (1 - t) * 6) * t : Math.min(1, t * 4);
       } else if (this.mode === 'thrust') {
         this.col[c] = t * t * 0.9;
         this.col[c + 1] = t * 0.85;
@@ -262,12 +267,13 @@ export class Contrail {
       this.posArr[j + 4] = p.y - _n.y;
       this.posArr[j + 5] = p.z - _n.z;
       const fade = Math.max(0, 1 - age / this.life);
-      const a = visible ? this.strength[i] * fade * fade * Math.min(1, k / 4) * 0.55 : 0;
+      let a = visible ? this.strength[i] * fade * fade * Math.min(1, k / 4) * 0.55 : 0;
+      if (SOFT) a *= THREE.MathUtils.smoothstep(_v2.length(), 2, 16); // don't white out the camera
       const c = k * 8;
       for (let e = 0; e < 2; e++) {
-        this.colArr[c + e * 4] = 1;
-        this.colArr[c + e * 4 + 1] = 1;
-        this.colArr[c + e * 4 + 2] = 1;
+        this.colArr[c + e * 4] = SOFT ? 0.86 : 1;
+        this.colArr[c + e * 4 + 1] = SOFT ? 0.74 : 1;
+        this.colArr[c + e * 4 + 2] = SOFT ? 0.78 : 1;
         this.colArr[c + e * 4 + 3] = a;
       }
     }
@@ -306,6 +312,19 @@ export class VaporCone {
 }
 
 // ------------------------------------------------------------------------------------------
+/** A ring that fades out on both edges (alpha per vertex). */
+function softRing() {
+  const g = new THREE.RingGeometry(0.62, 1, 96, 6);
+  const p = g.attributes.position;
+  const c = new Float32Array(p.count * 4).fill(1);
+  for (let i = 0; i < p.count; i++) {
+    const k = (Math.hypot(p.getX(i), p.getY(i)) - 0.62) / 0.38; // 0 inside .. 1 outside
+    c[i * 4 + 3] = k < 0.8 ? (k / 0.8) ** 2 : (1 - k) / 0.2;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(c, 4));
+  return g;
+}
+
 /** Expanding ring (+ flash disc). Used for the sonic boom and for blast impacts. */
 export class Shockwave {
   private items: { group: THREE.Group; ring: THREE.Mesh; disc: THREE.Mesh; t: number; size: number; dur: number }[] = [];
@@ -313,7 +332,8 @@ export class Shockwave {
   constructor(scene: THREE.Scene, pool = 4) {
     for (let i = 0; i < pool; i++) {
       const group = new THREE.Group();
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 64), glowMaterial(0xffffff, 0.8));
+      const ring = new THREE.Mesh(SOFT ? softRing() : new THREE.RingGeometry(0.8, 1, 64), glowMaterial(0xffffff, 0.8));
+      if (SOFT) (ring.material as THREE.MeshBasicMaterial).vertexColors = true;
       const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 48), glowMaterial(0xffffff, 0.35));
       group.add(ring, disc);
       group.visible = false;
@@ -342,9 +362,9 @@ export class Shockwave {
       it.t += dt;
       const k = Math.min(1, it.t / it.dur);
       it.ring.scale.setScalar(it.size * (0.05 + Math.sqrt(k)));
-      (it.ring.material as THREE.MeshBasicMaterial).opacity = 0.8 * (1 - k);
+      (it.ring.material as THREE.MeshBasicMaterial).opacity = (SOFT ? 0.35 : 0.8) * (1 - k);
       it.disc.scale.setScalar(it.size * (0.04 + 0.18 * k));
-      (it.disc.material as THREE.MeshBasicMaterial).opacity = 0.45 * Math.max(0, 1 - k * 2.5);
+      (it.disc.material as THREE.MeshBasicMaterial).opacity = (SOFT ? 0.12 : 0.45) * Math.max(0, 1 - k * 2.5);
     }
   }
 }
@@ -362,6 +382,7 @@ export class Beams {
       const group = new THREE.Group();
       const outer = new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0x7fb8e0 : 0x34c8ff, 0.7));
       const inner = new THREE.Mesh(geo, glowMaterial(0xf0fdff, 1));
+      if (SOFT) (inner.material as THREE.MeshBasicMaterial).color.multiplyScalar(2);
       group.add(outer, inner);
       group.visible = false;
       scene.add(group);
@@ -399,7 +420,7 @@ export class Beams {
 // ------------------------------------------------------------------------------------------
 /** Bright flash ball + a real light at blast impacts. */
 export class ImpactFlashes {
-  private items: { mesh: THREE.Mesh; t: number; size: number }[] = [];
+  private items: { mesh: THREE.Mesh | THREE.Sprite; t: number; size: number }[] = [];
   private light: THREE.PointLight;
   private lightT = 99;
   private lightPower = 0;
@@ -408,7 +429,9 @@ export class ImpactFlashes {
   constructor(scene: THREE.Scene) {
     const geo = new THREE.SphereGeometry(1, 16, 12);
     for (let i = 0; i < 4; i++) {
-      const mesh = new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0xffe7b0 : 0xbff6ff, 1, !PAINTERLY));
+      const mesh = SOFT
+        ? new THREE.Sprite(new THREE.SpriteMaterial({ map: softDot(), transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending }))
+        : new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0xffe7b0 : 0xbff6ff, 1, !PAINTERLY));
       mesh.visible = false;
       scene.add(mesh);
       this.items.push({ mesh, t: 99, size: 1 });
@@ -436,9 +459,9 @@ export class ImpactFlashes {
       }
       it.t += dt;
       const k = it.t / this.dur;
-      it.mesh.scale.setScalar(it.size * (0.3 + 0.9 * Math.sqrt(k)));
-      (it.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - k;
-      if (PAINTERLY) (it.mesh.material as THREE.MeshBasicMaterial).color.copy(burst(1 - k));
+      it.mesh.scale.setScalar(it.size * (0.3 + 0.9 * Math.sqrt(k)) * (SOFT ? 2.6 : 1));
+      (it.mesh.material as THREE.MeshBasicMaterial).opacity = SOFT ? (1 - k) ** 2 : 1 - k;
+      if (PAINTERLY) (it.mesh.material as THREE.MeshBasicMaterial).color.copy(burst(1 - k)).multiplyScalar(SOFT ? 2 : 1);
     }
     this.lightT += dt;
     this.light.intensity = this.lightT < 0.35 ? this.lightPower * (1 - this.lightT / 0.35) : 0;

@@ -12,10 +12,13 @@
  * None of this runs in the realistic style, whose code is unchanged.
  */
 import * as THREE from 'three';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
+import { CONFIG } from '../config';
 import { SHATTER_N, type CityLayout, type buildCityMeshes } from '../world/City';
 import { WAKE_N } from '../world/Ocean';
 import { districtAt, rnd, styleBuilding } from './districts';
-import { col, G_CORE, G_FACADE, G_SKY, G_STREET, G_WATER } from './glsl';
+import { col, G_CORE, G_FACADE, G_GRADE, G_POOLS, G_SKY, G_STREET, G_WATER } from './glsl';
 import { PAL, RESIDENTIAL } from './palette';
 import { PIXEL_ROWS, PIXELS, SMOOTH, SUNSET_DIR } from './Style';
 
@@ -60,22 +63,30 @@ void RE_IndirectSpecular_Toon(const in vec3 radiance, const in vec3 irradiance, 
   float tBayer = pBayer(gl_FragCoord.xy);
   vec3 tN = inverseTransformDirection(normal, viewMatrix);
   outgoingLight = pToon(diffuseColor.rgb, reflectedLight.directDiffuse.g, tN, float(TOON_BANDS), tBayer);
+  ${SMOOTH ? `vec3 tV = inverseTransformDirection(normalize(vViewPosition), viewMatrix);
+  if (metalnessFactor > 0.2) outgoingLight = pMetal(outgoingLight, diffuseColor.rgb, tN, tV, reflectedLight.directDiffuse.g, metalnessFactor, roughnessFactor);` : ''}
   #ifdef TOON_RIM
     // a thin warm edge of light on the hero
     float tRim = 1.0 - saturate(dot(normal, normalize(vViewPosition)));
-    if (tRim > 0.62 && dot(tN, ${SUN}) > -0.35) outgoingLight = mix(outgoingLight, ${col(PAL.sun)}, 0.6);
+    ${SMOOTH ? `outgoingLight += ${col(PAL.sun)} * smoothstep(0.55, 0.95, tRim) * smoothstep(-0.5, 0.3, dot(tN, ${SUN})) * 0.55;` : `if (tRim > 0.62 && dot(tN, ${SUN}) > -0.35) outgoingLight = mix(outgoingLight, ${col(PAL.sun)}, 0.6);`}
   #endif
-  outgoingLight += min(totalEmissiveRadiance, vec3(1.0));
+  // (full resolution: lights go brighter than any surface can, which is what blooms)
+  ${SMOOTH ? 'outgoingLight = min(outgoingLight, vec3(0.92)) + min(totalEmissiveRadiance, vec3(1.0)) * 1.5;' : 'outgoingLight += min(totalEmissiveRadiance, vec3(1.0));'}
 }
 #endif
-#ifndef OPAQUE
+${SMOOTH ? '' : `#ifndef OPAQUE
   if (diffuseColor.a <= pBayer(gl_FragCoord.xy)) discard;
   diffuseColor.a = 1.0;
-#endif
+#endif`}
 ` + C.opaque_fragment;
   C.fog_fragment = /* glsl */ `
 #ifdef USE_FOG
+#ifdef STANDARD
+  vec3 aDir = inverseTransformDirection(-vViewPosition / length(vViewPosition), viewMatrix);
+  gl_FragColor.rgb = pAir(gl_FragColor.rgb, vFogDepth, aDir, cameraPosition.y + aDir.y * length(vViewPosition), pBayer(gl_FragCoord.xy));
+#else
   gl_FragColor.rgb = pHaze(gl_FragColor.rgb, vFogDepth, pBayer(gl_FragCoord.xy));
+#endif
 #endif
 `;
   // hard shadows (one texel, no filtering), the edge broken up by a pixel or two of dither
@@ -99,7 +110,8 @@ function repaint(mat: THREE.Material, key: string, declare: string, color: strin
     original.call(mat, probe, renderer);
     shader.vertexShader = vertex ? vertex(probe.vertexShader) : probe.vertexShader;
     let f = swap(shader.fragmentShader, '#include <common>', `#include <common>\n${declare}`);
-    f = swap(f, '#include <color_fragment>', `#include <color_fragment>\nvec3 glow = vec3(0.0);\n${color}`);
+    f = swap(f, '#include <color_fragment>', `#include <color_fragment>\nvec3 glow = vec3(0.0);\nfloat shine = 0.0;\n${color}`);
+    f = swap(f, '#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = shine;\nroughnessFactor = 0.25;');
     shader.fragmentShader = swap(f, '#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += glow;');
   };
   mat.customProgramCacheKey = () => `painterly-${key}`;
@@ -121,22 +133,28 @@ varying vec3 vSize;
 varying float vDist;
 ${G_FACADE}`;
 const FACADE_COLOR = /* glsl */ `
-vec3 fN = normalize(vFN);
+vec3 fN = floor(normalize(vFN) + 0.5); // (buildings are square to the axes)
+// interpolation leaves these a hair different in every pixel, and the hashes below turn a
+// hair into noise (speckled windows): round them back to one value per building
+float fSeed = floor(vSeed * 4096.0 + 0.5) / 4096.0;
+vec3 fC = floor(vCenter * 64.0 + 0.5) / 64.0;
+vec3 fS = floor(vSize * 64.0 + 0.5) / 64.0;
 float fBroken = 0.0;
 if (vBroken > 0.5 && abs(fN.y) < 0.5) {
   // has a shock wave reached this pane? (judged at the pane's centre, facing the blast)
-  vec4 pane = pPane(vFW, fN, vCenter, vSize, vStyle, vDist);
-  vec3 wc = vec3(vFW.x, vCenter.y + pane.w, vFW.z);
-  if (abs(fN.x) > 0.5) wc.z = vCenter.z + pane.z; else wc.x = vCenter.x + pane.z;
+  vec4 pane = pPane(vFW, fN, fC, fS, vStyle, vDist);
+  vec3 wc = vec3(vFW.x, fC.y + pane.w, vFW.z);
+  if (abs(fN.x) > 0.5) wc.z = fC.z + pane.z; else wc.x = fC.x + pane.z;
   for (int i = 0; i < ${SHATTER_N}; i++) {
     vec4 e = uShatter[i];
     if (e.w <= 0.0) break;
     vec3 dv = e.xyz - wc;
     float dl = length(dv);
-    if (dot(dv, fN) > 0.0 && (uGlassTime - uShatterT[i / 4][i - (i / 4) * 4]) * uShockSpeed > dl && dl < e.w * (0.65 + 0.35 * pHash(pane.xy + vec2(float(i) * 1.3, vSeed)))) fBroken = 1.0;
+    if (dot(dv, fN) > 0.0 && (uGlassTime - uShatterT[i / 4][i - (i / 4) * 4]) * uShockSpeed > dl && dl < e.w * (0.65 + 0.35 * pHash(pane.xy + vec2(float(i) * 1.3, fSeed)))) fBroken = 1.0;
   }
 }
-diffuseColor.rgb = pFacade(vFW, fN, vCenter, vSize, vec4(vStyle, vDist, vSeed, fBroken), diffuseColor.rgb, fwidth(vFW), pBayer(gl_FragCoord.xy), glow);
+diffuseColor.rgb = pFacade(vFW, fN, fC, fS, vec4(vStyle, vDist, fSeed, fBroken), diffuseColor.rgb, fwidth(vFW), normalize(vFW - cameraPosition), pBayer(gl_FragCoord.xy), glow);
+${SMOOTH ? 'glow *= 0.78;' : ''}
 `;
 
 const OCEAN_DECL = /* glsl */ `
@@ -177,8 +195,10 @@ uniform float uPitch;
 uniform float uHalf;
 uniform float uStreet;
 varying vec3 vRW;
-${G_STREET}`;
-const ROAD_COLOR = 'diffuseColor.rgb = pRoad(vRW.xz, uPitch, uHalf, uStreet, fwidth(vRW.xz));';
+${G_STREET}
+${G_POOLS}`;
+const ROAD_COLOR = `diffuseColor.rgb = pRoad(vRW.xz, uPitch, uHalf, uStreet, fwidth(vRW.xz));
+${SMOOTH ? `glow = diffuseColor.rgb * ${col(PAL.window)} * pLamps(vRW.xz, uPitch, uHalf, uStreet) * 1.7;` : ''}`;
 
 const WALK_DECL = /* glsl */ `
 varying vec3 vSW;
@@ -186,21 +206,30 @@ varying vec3 vSN;
 varying vec3 vSC;
 varying vec3 vSS;
 varying float vPark;
-${G_STREET}`;
-const WALK_COLOR = 'diffuseColor.rgb = pPave(vSW.xz, vSW.xz - vSC.xz, vSS.xz * 0.5, vPark, abs(vSN.y) > 0.5, fwidth(vSW.xz));';
+${G_STREET}
+${G_POOLS}`;
+const WALK_COLOR = `diffuseColor.rgb = pPave(vSW.xz, vSW.xz - vSC.xz, vSS.xz * 0.5, vPark, abs(vSN.y) > 0.5, fwidth(vSW.xz));
+${SMOOTH ? `vec2 inn = vSS.xz * 0.5 - abs(vSW.xz - vSC.xz);
+float wIn = min(inn.x, inn.y);
+if (vPark < 0.5) diffuseColor.rgb *= mix(1.0, 0.74, smoothstep(1.4, 3.1, wIn)); // dusk gathers at the walls
+glow = diffuseColor.rgb * ${col(PAL.window)} * pLamps(vSW.xz, vSS.x + ${CONFIG.city.streetWidth.toFixed(1)}, HALF_CITY, ${CONFIG.city.streetWidth.toFixed(1)}) * 0.95;
+// shop windows spill light on the pavement
+if (vPark < 0.5) glow += diffuseColor.rgb * ${col(PAL.neonOrange)} * smoothstep(0.6, 3.0, wIn) * smoothstep(0.42, 0.62, pNoise(vSW.xz * 0.19)) * 0.75;` : ''}`;
 
 const PROP_DECL = /* glsl */ `
 varying float vKind;
 varying vec3 vInst;
 uniform float uTime;
 `;
-const PROP_COLOR = /* glsl */ `
+export const PROP_COLOR = /* glsl */ `
 int pk = int(vKind + 0.5);
 if (pk == 5) {
   // leaves: two flat tones of the tree's colour, light clumps over dark
-  diffuseColor.rgb = vInst * (vColor.g / max(vInst.g, 0.02) > 0.17 ? 1.12 : 0.74);
+  float leafT = vColor.g / max(vInst.g, 0.02);
+  diffuseColor.rgb = vInst * ${SMOOTH ? 'mix(vec3(0.5, 0.46, 0.6), vec3(1.25, 1.18, 1.0), smoothstep(0.05, 0.3, leafT))' : '(leafT > 0.17 ? 1.12 : 0.74)'};
 } else if (pk == 1) {
   diffuseColor.rgb = ${col(0x2e3a55)};
+  shine = 1.0;
 } else if (pk == 3) {
   glow = diffuseColor.r > diffuseColor.g * 3.0 ? ${col(PAL.red)} : ${col(PAL.lamp)};
   diffuseColor.rgb = vec3(0.0);
@@ -216,6 +245,7 @@ if (pk == 5) {
   diffuseColor.rgb = ${col(PAL.red)};
 } else {
   diffuseColor.rgb = max(diffuseColor.rgb, ${col(PAL.ink)}); // nothing is black
+  shine = pk == 0 ? 0.5 : pk == 4 ? 0.55 : 0.0;
 }
 `;
 
@@ -282,7 +312,7 @@ export function restyleCity(scene: THREE.Object3D, layout: CityLayout, city: Ret
         swap(swap(v, 'attribute float aBroken;', 'attribute float aBroken;\nattribute float aDist;\nvarying float vDist;'), 'vBroken = aBroken;', 'vBroken = aBroken;\nvDist = aDist;'),
       );
     } else if (key === 'city-road') repaint(mat, 'road', ROAD_DECL, ROAD_COLOR);
-    else if (key === 'city-sidewalk') repaint(mat, 'sidewalk', WALK_DECL, WALK_COLOR);
+    else if (key === 'city-sidewalk') repaint(mat, 'sidewalk', WALK_DECL, WALK_COLOR.replace('HALF_CITY', layout.halfSize.toFixed(1)));
     else if (key === 'ocean') repaint(mat, 'ocean', OCEAN_DECL, OCEAN_COLOR);
     else if (key === 'props' || key === 'props-wind') repaint(mat, key, PROP_DECL, PROP_COLOR);
     else if (key === 'pedestrian' || o.name === 'debris') mat.defines = { ...mat.defines, TOON_BANDS: 2 };
@@ -342,6 +372,9 @@ export function pixelGrid(w: number, h: number, rows = PIXEL_ROWS[PIXELS]) {
   return { scale, width: Math.ceil(w / scale), height: Math.ceil(h / scale) };
 }
 
+/** threshold: surfaces never pass 0.92, so only lights, the sun and hot highlights glow */
+const BLOOM = { strength: 0.42, radius: 0.55, threshold: 0.95 };
+
 /** Renders the scene small, then copies it to the screen with every pixel an even square. */
 export class PixelPipeline {
   height = 270;
@@ -352,26 +385,48 @@ export class PixelPipeline {
     generateMipmaps: false,
     samples: SMOOTH ? 4 : 0, // smooth edges only at full resolution; big pixels stay crisp
   });
+  /** glow around lights, at full resolution only (big pixels stay flat) */
+  private bloom = SMOOTH ? new UnrealBloomPass(new THREE.Vector2(480, 270), BLOOM.strength, BLOOM.radius, BLOOM.threshold) : null;
   private copy = new THREE.ShaderMaterial({
-    uniforms: { tPicture: { value: this.target.texture }, uScale: { value: 4 } },
+    uniforms: { tPicture: { value: this.target.texture }, uScale: { value: 4 }, uSize: { value: new THREE.Vector2(480, 270) } },
     vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: /* glsl */ `
       uniform sampler2D tPicture;
       uniform float uScale;
+      uniform vec2 uSize;
+      ${SMOOTH ? G_GRADE : ''}
       void main() {
-        gl_FragColor = vec4(clamp(texelFetch(tPicture, ivec2(gl_FragCoord.xy / uScale), 0).rgb, 0.0, 1.0), 1.0);
-        #include <colorspace_fragment>
+        vec3 c = texelFetch(tPicture, ivec2(gl_FragCoord.xy / uScale), 0).rgb;
+        ${SMOOTH ? 'c = pGrade(c, gl_FragCoord.xy / uSize);' : ''}
+        gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+        ${SMOOTH ? 'gl_FragColor = sRGBTransferOETF(gl_FragColor);' : '#include <colorspace_fragment>'}
+        ${SMOOTH ? '/* under one step of the screen: keeps the smooth sky from banding */ gl_FragColor.rgb += (fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584)))) - 0.5) / 255.0;' : ''}
       }`,
     depthTest: false,
     depthWrite: false,
   });
+  /**
+   * Edge smoothing on the finished picture, at full resolution only. The multisampling
+   * above only sees the outlines of meshes; roof trims, road lines and window frames are
+   * painted inside the shaders and need this.
+   */
+  private finished = SMOOTH ? new THREE.WebGLRenderTarget(480, 270, { depthBuffer: false }) : null;
+  private fxaa = SMOOTH
+    ? new THREE.ShaderMaterial({
+        uniforms: { tDiffuse: { value: this.finished!.texture }, resolution: { value: new THREE.Vector2(1 / 480, 1 / 270) } },
+        vertexShader: FXAAShader.vertexShader,
+        fragmentShader: FXAAShader.fragmentShader,
+        depthTest: false,
+        depthWrite: false,
+      })
+    : null;
+  private quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.copy);
   private screen = new THREE.Scene();
   private screenCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
   constructor() {
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.copy);
-    quad.frustumCulled = false;
-    this.screen.add(quad);
+    this.quad.frustumCulled = false;
+    this.screen.add(this.quad);
   }
 
   /** Call after the renderer's own size changes. */
@@ -381,6 +436,10 @@ export class PixelPipeline {
     this.height = g.height;
     this.target.setSize(g.width, g.height);
     this.copy.uniforms.uScale.value = g.scale;
+    this.copy.uniforms.uSize.value.copy(buf);
+    this.bloom?.setSize(g.width, g.height);
+    this.finished?.setSize(g.width, g.height);
+    this.fxaa?.uniforms.resolution.value.set(1 / g.width, 1 / g.height);
     camera.aspect = g.width / g.height;
     camera.updateProjectionMatrix();
     // three sizes point sprites for the canvas, not for the picture we render into
@@ -395,6 +454,13 @@ export class PixelPipeline {
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
     renderer.setRenderTarget(this.target);
     renderer.render(scene, camera);
+    this.bloom?.render(renderer, this.target, this.target, 0, false);
+    // (the copy converts to screen colours itself, so it can go to a target first)
+    this.quad.material = this.copy;
+    renderer.setRenderTarget(this.finished);
+    renderer.render(this.screen, this.screenCam);
+    if (!this.fxaa) return;
+    this.quad.material = this.fxaa;
     renderer.setRenderTarget(null);
     renderer.render(this.screen, this.screenCam);
   }

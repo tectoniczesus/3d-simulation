@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { col, G_CORE, G_PLUME } from '../style/glsl';
-import { PAINTERLY } from '../style/Style';
+import { PAINTERLY, SMOOTH } from '../style/Style';
 
 /**
  * Thruster gas, drawn to look like a real jet rather than solid cones:
@@ -149,7 +149,7 @@ const plumePainterly = /* glsl */ `
     float t1 = min(min(hi.x, hi.y), hi.z);
     if (t1 <= t0) discard;
     vec4 c = pPlume(vCam, rd, t0, t1, nozzleR * 1.3, intensity, boost, time, seed, pBayer(gl_FragCoord.xy));
-    if (c.a < 0.5) discard;
+    if (c.a < ${SMOOTH ? '0.01' : '0.5'}) discard;
     gl_FragColor = c;
   }
 `;
@@ -349,6 +349,37 @@ const gasFragment = /* glsl */ `
   }
 `;
 
+/** Painterly puffs at full resolution: soft billows, peach on top and lilac below. */
+const gasSmooth = /* glsl */ `
+  uniform float hot;
+  varying float vAlpha;
+  varying float vHeat;
+  varying float vRot;
+  varying float vSeed;
+  ${G_CORE}
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    vec2 q = p + vec2(vSeed, vRot);
+    float lump = pNoise(q * 1.6) * 0.5 + pNoise(q * 3.7 + 5.0) * 0.3 + pNoise(q * 8.1 + 9.0) * 0.2 - 0.5;
+    float r = length(p) + lump * 0.75;
+    float edge = 1.0 - smoothstep(0.82, 1.0, length(p)); // never show the square it's drawn on
+    float d = (1.0 - smoothstep(0.2, 0.95, r)) * edge;
+    if (d <= 0.004) discard;
+    if (hot > 0.5) {
+      vec3 c = mix(${col(0xe0602e)}, ${col(0xff9a48)}, smoothstep(0.1, 0.45, vHeat));
+      c = mix(c, ${col(0xffe7b0)}, smoothstep(0.45, 0.8, vHeat));
+      gl_FragColor = vec4(c * (1.0 + vHeat * 0.8), d * min(1.0, vAlpha) * 0.42);
+    } else {
+      float up = smoothstep(-0.7, 0.7, -p.y - lump * 1.6);
+      vec3 c = mix(${col(0x8f86b4)}, ${col(0xeed9d6)}, up);
+      c = mix(c, ${col(0xff9a55)}, vHeat * 0.5); // young gas is lit by the jet next to it
+      gl_FragColor = vec4(c, d * min(1.0, vAlpha * 1.5) * 0.6);
+    }
+  }
+`;
+/** puffs thin out right in front of the camera instead of filling the screen */
+const gasVertexSmooth = gasVertex.replace('vAlpha = aAlpha;', 'vAlpha = aAlpha * smoothstep(1.0, 6.0, -mv.z);');
+
 /** Painterly puffs: solid lumps with a dithered edge, light on top and lilac below. */
 const gasPainterly = /* glsl */ `
   uniform float hot;
@@ -418,8 +449,8 @@ export class GasParticles {
     geo.setAttribute('aHeat', new THREE.BufferAttribute(this.heat, 1));
     geo.setAttribute('aRot', new THREE.BufferAttribute(this.rot, 1));
     this.mat = new THREE.ShaderMaterial({
-      vertexShader: gasVertex,
-      fragmentShader: PAINTERLY ? gasPainterly : gasFragment,
+      vertexShader: SMOOTH && PAINTERLY ? gasVertexSmooth : gasVertex,
+      fragmentShader: PAINTERLY ? (SMOOTH ? gasSmooth : gasPainterly) : gasFragment,
       uniforms: {
         scale: { value: 600 },
         hot: { value: kind === 'hot' ? 1 : 0 },

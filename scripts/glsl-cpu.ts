@@ -45,6 +45,10 @@ export const RT = {
   neg: m1((a) => -a),
   dot: (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0),
   length: (a: V) => (typeof a === 'number' ? Math.abs(a) : Math.hypot(...a)),
+  reflect: (i: number[], n: number[]) => {
+    const d = 2 * i.reduce((s, v, k) => s + v * n[k], 0);
+    return i.map((v, k) => v - d * n[k]);
+  },
   normalize: (a: number[]) => {
     const l = Math.hypot(...a);
     return a.map((x) => x / l);
@@ -153,6 +157,7 @@ export function compileGLSL(src: string, given: Record<string, string> = {}): Re
     // pipeline functions: checked for their types only
     if (name === 'fwidth' && args.length === 1 && (ts === 'float' || /^vec\d$/.test(ts))) return { t: ts, js: `$.fwidth(${js})` };
     if (name === 'texelFetch' && ts === 'sampler2D, ivec2, int') return { t: 'vec4', js: `$.texelFetch(${js})` };
+    if (name === 'sRGBTransferOETF' && ts === 'vec4') return { t: 'vec4', js: `$.oetf(${js})` };
     if (name === 'inverseTransformDirection' && ts === 'vec3, mat4') return { t: 'vec3', js: `$.itd(${js})` };
     if (name === 'saturate' && ts === 'float') return { t: 'float', js: `$.fn.clamp(${js}, 0, 1)` };
     const user = fns.get(name);
@@ -173,6 +178,7 @@ export function compileGLSL(src: string, given: Record<string, string> = {}): Re
     if (UNARY.has(name) && n === 1) return { t: args[0].t, js: `$.fn.${name}(${js})` };
     if (name === 'length' && n === 1) return { t: 'float', js: `$.length(${js})` };
     if (name === 'normalize' && n === 1 && args[0].t !== 'float') return { t: args[0].t, js: `$.normalize(${js})` };
+    if (name === 'reflect' && n === 2 && same && args[0].t !== 'float') return { t: args[0].t, js: `$.reflect(${js})` };
     if (name === 'dot' && n === 2 && same && args[0].t !== 'float') return { t: 'float', js: `$.dot(${js})` };
     if (name === 'pow' && n === 2 && same) return { t: args[0].t, js: `$.fn.pow(${js})` };
     if (['mod', 'min', 'max'].includes(name) && n === 2 && (same || args[1].t === 'float')) return { t: args[0].t, js: `$.fn.${name}(${js})` };

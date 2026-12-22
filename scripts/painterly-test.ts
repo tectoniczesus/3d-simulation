@@ -106,15 +106,16 @@ for (const key of ['facades', 'road', 'sidewalk', 'grass', 'ocean', 'props', 'pr
   const csm = 'USE_CSM' in (m.defines ?? {});
   check(`inputs of ${key}`, !unbound.length && !unset.length && csm, `unbound [${unbound}] unset [${unset}] shadows ${csm}`);
 }
-const lit = { diffuseColor: 'vec4', outgoingLight: 'vec3', normal: 'const vec3', vViewPosition: 'const vec3', totalEmissiveRadiance: 'const vec3' };
-const opaque = THREE.ShaderChunk.opaque_fragment.replace('reflectedLight.directDiffuse.g', 'sunLit.g');
+const lit = { diffuseColor: 'vec4', outgoingLight: 'vec3', normal: 'const vec3', vViewPosition: 'const vec3', totalEmissiveRadiance: 'const vec3', metalnessFactor: 'const float', roughnessFactor: 'const float' };
+const opaque = THREE.ShaderChunk.opaque_fragment.replaceAll('reflectedLight.directDiffuse.g', 'sunLit.g');
 for (const [name, defs] of [
   ['light bands', { STANDARD: '', OPAQUE: '', TOON_BANDS: '3' }],
   ['light bands, hero', { STANDARD: '', OPAQUE: '', TOON_BANDS: '3', TOON_RIM: '' }],
   ['dithered transparency', {}],
 ] as [string, Record<string, string>][])
   tryCompile(name, `${G_CORE}\nvoid main() {\n${preprocess(opaque, defs)}\n}`, { ...lit, sunLit: 'const vec3' });
-tryCompile('haze', `${G_CORE}\nvoid main() {\n${preprocess(THREE.ShaderChunk.fog_fragment, { USE_FOG: '' })}\n}`, { vFogDepth: 'const float' });
+for (const [name, defs] of [['haze', { USE_FOG: '' }], ['haze, city', { USE_FOG: '', STANDARD: '' }]] as [string, Record<string, string>][])
+  tryCompile(name, `${G_CORE}\nvoid main() {\n${preprocess(THREE.ShaderChunk.fog_fragment, defs)}\n}`, { vFogDepth: 'const float', vViewPosition: 'const vec3' });
 // (these include G_CORE themselves)
 for (const [name, o] of [['sky', sky.mesh], ['exhaust puffs', hot.points], ['thruster jet', plume.group.children[0]]] as [string, THREE.Mesh][])
   tryCompile(name, preprocess((o.material as THREE.ShaderMaterial).fragmentShader, {}));
@@ -140,7 +141,7 @@ check('dither: 16 distinct levels, repeating every 4 pixels', cells.size === 16 
 const base = new THREE.Color(0xb7aec8).toArray();
 const [LIT, MID, SHADE] = [0.744, 0.447, 0].map((s) => G.pToon(base, s, [0, 0, 1], 3, 0.5));
 const lum = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-check('light bands: lit is lighter and warmer, mid is the colour itself', lum(LIT) > lum(MID) && LIT[0] / LIT[2] > MID[0] / MID[2] && MID.every((v, i) => v === base[i]));
+check('light bands: lit is lighter and warmer, mid is the colour itself', lum(LIT) > lum(MID) && LIT[0] / LIT[2] > MID[0] / MID[2] && MID.every((v, i) => Math.abs(v - base[i]) < 1e-9));
 check('light bands: shadow is darker, bluer and not black', lum(SHADE) < lum(MID) * 0.7 && SHADE[0] / SHADE[2] < MID[0] / MID[2] && lum(G.pToon([0, 0, 0], 0, [0, -1, 0], 3, 0.5)) > 0.004);
 // the flat faces of the city (its four sides and the ground) must come out solid
 const sun = new THREE.Vector3(-0.6, 0.36, 0.4).normalize();

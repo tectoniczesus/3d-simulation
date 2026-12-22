@@ -44,7 +44,7 @@ const BASE_RATIO = PAINTERLY ? window.devicePixelRatio : Math.min(window.deviceP
 renderer.setPixelRatio(BASE_RATIO);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = PAINTERLY ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = PAINTERLY && !SMOOTH ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
 renderer.toneMapping = PAINTERLY ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
 renderer.info.autoReset = false; // count every pass of a frame together (reset each frame)
 app.appendChild(renderer.domElement);
@@ -334,7 +334,7 @@ const quality = pixels && !SMOOTH ? null : new AdaptiveQuality((q, i) => {
   probeEvery = q.probeEvery;
   applySize();
   if (hud.showDebug) hud.flash(`Quality ${LEVEL_NAMES[i]}`);
-}, 1);
+}, PAINTERLY ? 0 : 1);
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
   if (e.code === 'F2') {
@@ -359,7 +359,6 @@ let frameNo = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
   frameNo++;
-  renderer.info.reset();
   quality?.update((now - last) / 1000);
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -548,6 +547,7 @@ function frame(now: number) {
     const r = renderer.info.render;
     hud.debugExtra = `${quality ? `quality ${LEVEL_NAMES[quality.level]} (render ${renderer.getPixelRatio().toFixed(2)}x)` : `painterly, ${viewRows()} rows`}\ndraw calls ${r.calls} · ${(r.triangles / 1e6).toFixed(2)} M tris`;
   }
+  renderer.info.reset(); // (after the line above has read the last frame's counts)
   hud.update(dt, player);
   skyDome.update(camera.position, performance.now() / 1000);
   if (probe && frameNo % probeEvery === 0) probe.update(renderer, scene, camera.position);
