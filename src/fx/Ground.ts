@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PAINTERLY } from '../style/Style';
 
 /** Soft radial texture drawn once on a canvas. */
 function canvasTexture(size: number, draw: (c: CanvasRenderingContext2D, s: number) => void) {
@@ -59,7 +60,7 @@ export class DownwashRings {
     r.r0 = 1.2;
     r.r1 = 5 + strength * 9;
     r.a = (water ? 0.55 : 0.4) * Math.min(1, strength);
-    (r.m.material as THREE.MeshBasicMaterial).color.setHex(water ? 0xf2f6f8 : 0xb8ad9a);
+    (r.m.material as THREE.MeshBasicMaterial).color.setHex(water ? 0xf2f6f8 : PAINTERLY ? 0xcfc8dc : 0xb8ad9a);
     r.m.visible = true;
   }
 

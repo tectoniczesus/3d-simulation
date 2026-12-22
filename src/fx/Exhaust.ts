@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { col, G_CORE, G_PLUME } from '../style/glsl';
+import { PAINTERLY } from '../style/Style';
 
 /**
  * Thruster gas, drawn to look like a real jet rather than solid cones:
@@ -124,6 +126,34 @@ const plumeFragment = /* glsl */ `
   }
 `;
 
+/** Painterly jet: the same box, but flat layers of colour with a dithered edge. */
+const plumePainterly = /* glsl */ `
+  uniform float time;
+  uniform float intensity;
+  uniform float boost;
+  uniform float seed;
+  uniform float nozzleR;
+  uniform float halfW;
+  varying vec3 vPos;
+  varying vec3 vCam;
+  ${G_CORE}
+  ${G_PLUME}
+  void main() {
+    vec3 rd = normalize(vPos - vCam);
+    vec3 inv = 1.0 / rd;
+    vec3 a = (vec3(-halfW, -1.0, -halfW) - vCam) * inv;
+    vec3 b = (vec3(halfW, 0.0, halfW) - vCam) * inv;
+    vec3 lo = min(a, b);
+    vec3 hi = max(a, b);
+    float t0 = max(max(max(lo.x, lo.y), lo.z), 0.0);
+    float t1 = min(min(hi.x, hi.y), hi.z);
+    if (t1 <= t0) discard;
+    vec4 c = pPlume(vCam, rd, t0, t1, nozzleR * 1.3, intensity, boost, time, seed, pBayer(gl_FragCoord.xy));
+    if (c.a < 0.5) discard;
+    gl_FragColor = c;
+  }
+`;
+
 /** Scrolling noise normal map for the heat shimmer cone (browser only). */
 let hazeMap: THREE.Texture | null | undefined;
 function hazeNormal(): THREE.Texture | null {
@@ -193,7 +223,7 @@ export class ThrustPlume {
     const halfW = radius * 3.6;
     const mat = new THREE.ShaderMaterial({
       vertexShader: plumeVertex,
-      fragmentShader: plumeFragment,
+      fragmentShader: PAINTERLY ? plumePainterly : plumeFragment,
       uniforms: {
         time: { value: 0 },
         intensity: { value: 1 },
@@ -208,7 +238,7 @@ export class ThrustPlume {
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: PAINTERLY ? THREE.NormalBlending : THREE.AdditiveBlending,
       // the back faces of the box, so it still draws with the camera inside it
       side: THREE.BackSide,
     });
@@ -319,6 +349,31 @@ const gasFragment = /* glsl */ `
   }
 `;
 
+/** Painterly puffs: solid lumps with a dithered edge, light on top and lilac below. */
+const gasPainterly = /* glsl */ `
+  uniform float hot;
+  varying float vAlpha;
+  varying float vHeat;
+  varying float vRot;
+  varying float vSeed;
+  ${G_CORE}
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float b = pBayer(gl_FragCoord.xy);
+    float lump = pNoise(p * 1.8 + vec2(vSeed, vRot)) - 0.5;
+    float r = length(p) + lump * 0.5;
+    // solid in the middle, breaking up toward the edge and as the puff ages
+    float d = 1.0 - smoothstep(0.45, 0.95, r);
+    if (hot > 0.5) {
+      if (d * min(1.0, vAlpha * 1.6) <= b) discard;
+      gl_FragColor = vec4(vHeat > 0.55 ? ${col(0xffe7b0)} : vHeat > 0.2 ? ${col(0xff8a3d)} : ${col(0xb5452e)}, 1.0);
+    } else {
+      if (d * min(1.0, vAlpha * 2.4) <= b) discard;
+      gl_FragColor = vec4(p.y + lump < 0.1 ? ${col(0xefe6f2)} : ${col(0xb7aec8)}, 1.0);
+    }
+  }
+`;
+
 export type GasKind = 'hot' | 'vapor';
 
 /** A pool of gas puffs recycled in a ring. */
@@ -364,7 +419,7 @@ export class GasParticles {
     geo.setAttribute('aRot', new THREE.BufferAttribute(this.rot, 1));
     this.mat = new THREE.ShaderMaterial({
       vertexShader: gasVertex,
-      fragmentShader: gasFragment,
+      fragmentShader: PAINTERLY ? gasPainterly : gasFragment,
       uniforms: {
         scale: { value: 600 },
         hot: { value: kind === 'hot' ? 1 : 0 },
@@ -372,7 +427,7 @@ export class GasParticles {
       },
       transparent: true,
       depthWrite: false,
-      blending: kind === 'hot' ? THREE.AdditiveBlending : THREE.NormalBlending,
+      blending: kind === 'hot' && !PAINTERLY ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
     this.points = new THREE.Points(geo, this.mat);
     this.points.frustumCulled = false;

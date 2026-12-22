@@ -1,4 +1,5 @@
 import type { Player } from '../player/Player';
+import { PAINTERLY } from '../style/Style';
 
 const STATE_LABEL: Record<string, string> = {
   grounded: 'On foot',
@@ -22,7 +23,7 @@ const CONTROLS = `
   <div><b>F</b> cut / relight thrusters · <b>Space</b> while falling: relight</div>
   <div><b>Crash or land too hard</b> and you ragdoll · <b>G</b> go limp</div>
   <div><b>Tab</b> suit garage: modules, paint and tuning · crashes damage the suit (stand still to repair)</div>
-  <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>M</b> sound · <b>F1</b> debug · <b>Esc</b> pause</div>`;
+  <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>M</b> sound · <b>F2</b> graphics style · <b>F1</b> debug · <b>Esc</b> pause</div>`;
 
 /** Plain DOM overlay: start/pause screen, crosshair, speed/state readout, messages. */
 export class Hud {
@@ -41,6 +42,7 @@ export class Hud {
   debugExtra = '';
 
   constructor(parent: HTMLElement, onStart: () => void) {
+    document.body.classList.toggle('painterly', PAINTERLY); // see style.css
     parent.insertAdjacentHTML(
       'beforeend',
       `<div class="crosshair"></div>

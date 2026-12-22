@@ -4,12 +4,14 @@ import { CONFIG } from '../config';
 import { makeRayHit, type World } from '../world/Collision';
 import { LensFlare, canvasTexture, radial } from './LensFlare';
 import { REFLECT_LAYER } from './Reflections';
+import { PAINTERLY, SUNSET_DIR } from '../style/Style';
 
 /** Direction toward the sun. */
 /** Direction toward the sun: ~32 degrees up, low enough for long shadows and to catch it in view while flying. */
-export const SUN_DIR = new THREE.Vector3(-0.6, 0.45, 0.4).normalize();
-const SUN_COLOR = 0xfff1dc;
-const SUN_INTENSITY = 2.2;
+export const SUN_DIR = (PAINTERLY ? new THREE.Vector3(...SUNSET_DIR) : new THREE.Vector3(-0.6, 0.45, 0.4)).normalize();
+// painterly: plain white at 1, because the shaders only read how much sun arrives and pick the colours
+const SUN_COLOR = PAINTERLY ? 0xffffff : 0xfff1dc;
+const SUN_INTENSITY = PAINTERLY ? 1 : 2.2;
 const SUN_DISTANCE = 3000; // inside the camera's far plane so depth tests (occlusion) work
 
 /**
@@ -42,7 +44,7 @@ export class Sun {
         cascades: G.shadowCascades,
         maxFar: G.shadowDistance,
         mode: 'practical',
-        shadowMapSize: G.shadowMapSize,
+        shadowMapSize: PAINTERLY ? 1024 : G.shadowMapSize,
         lightDirection: SUN_DIR.clone().negate(),
         lightIntensity: SUN_INTENSITY,
         lightNear: 1,
@@ -53,7 +55,7 @@ export class Sun {
       this.csm.fade = true; // blend between cascades instead of a visible seam
       this.csm.lights.forEach((l, i) => {
         l.color.set(SUN_COLOR);
-        l.shadow.normalBias = 0.03 * (i + 1) * (i + 1); // farther cascades have bigger texels
+        l.shadow.normalBias = (PAINTERLY ? 0.12 : 0.03) * (i + 1) * (i + 1); // farther cascades have bigger texels
       });
     } else {
       // fallback: one shadow map that follows you

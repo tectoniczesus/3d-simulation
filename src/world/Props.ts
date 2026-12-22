@@ -1,3 +1,4 @@
+import { PAINTERLY } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
@@ -453,13 +454,18 @@ function treeGeometry(kind: 'tree' | 'oak' | 'pine', low: boolean) {
   return merge(parts);
 }
 
+// painterly: poles and arms are drawn thicker, so they never get thinner than a pixel nearby
+const THICK = PAINTERLY ? 1.9 : 1;
+/** painterly: things vanish into the low-res haze much sooner */
+const REACH = PAINTERLY ? 0.6 : 1;
+
 function signalGeometry() {
   const parts: THREE.BufferGeometry[] = [];
   const metal = 0x34373b;
   parts.push(part(cyl(0.2, 0.26, 0.4, 10, 0, 0.2, 0), metal, METAL));
-  parts.push(part(cyl(0.09, 0.12, 5.6, 8, 0, 2.8, 0), metal, METAL));
-  parts.push(part(new THREE.CylinderGeometry(0.06, 0.08, 6.0, 6).rotateZ(Math.PI / 2).translate(3.0, 5.45, 0), metal, METAL));
-  parts.push(part(new THREE.CylinderGeometry(0.02, 0.02, 2.4, 4).rotateZ(-0.6).translate(0.95, 4.8, 0), metal, METAL));
+  parts.push(part(cyl(0.09 * THICK, 0.12 * THICK, 5.6, 8, 0, 2.8, 0), metal, METAL));
+  parts.push(part(new THREE.CylinderGeometry(0.06 * THICK, 0.08 * THICK, 6.0, 6).rotateZ(Math.PI / 2).translate(3.0, 5.45, 0), metal, METAL));
+  if (!PAINTERLY) parts.push(part(new THREE.CylinderGeometry(0.02, 0.02, 2.4, 4).rotateZ(-0.6).translate(0.95, 4.8, 0), metal, METAL));
   // a head hanging from the arm over the lanes, and one on the pole
   const head = (x: number, y: number, z: number) => {
     parts.push(part(box(0.62, 1.32, 0.04, x, y, z - 0.17), 0x101112, MATTE)); // backplate
@@ -488,8 +494,8 @@ function lampGeometry() {
   const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, top - 0.5, 0), new THREE.Vector3(0, top + 0.25, 0), new THREE.Vector3(1.6, top + 0.1, 0));
   return merge([
     part(cyl(0.16, 0.2, 0.5, 10, 0, 0.25 + curb, 0), metal, METAL),
-    part(cyl(0.06, 0.09, H, 8, 0, H / 2 + curb, 0), metal, METAL),
-    part(new THREE.TubeGeometry(curve, 10, 0.045, 6, false), metal, METAL),
+    part(cyl(0.06 * THICK, 0.09 * THICK, H, 8, 0, H / 2 + curb, 0), metal, METAL),
+    part(new THREE.TubeGeometry(curve, 10, 0.045 * THICK, 6, false), metal, METAL),
     part(cyl(0.16, 0.32, 0.22, 12, 1.75, top, 0), metal, METAL),
     part(cyl(0.27, 0.27, 0.03, 12, 1.75, top - 0.12, 0), 0xffe2b8, LAMP),
   ]);
@@ -556,7 +562,7 @@ function landmarkGeometry(p: Prop): THREE.BufferGeometry[] {
     case 'spire': {
       const h = p.h;
       parts.push(part(box(4, 2, 4, 0, 1, 0), 0x55585e, METAL));
-      parts.push(part(cyl(0.12, 0.6, h - 2, 8, 0, 2 + (h - 2) / 2, 0), 0xa7adb3, METAL));
+      parts.push(part(cyl(0.12 * THICK * THICK, 0.6 * THICK, h - 2, 8, 0, 2 + (h - 2) / 2, 0), 0xa7adb3, METAL));
       for (const t of [0.3, 0.55, 0.75]) parts.push(part(cyl(0.9 - t * 0.6, 0.9 - t * 0.6, 0.25, 10, 0, 2 + (h - 2) * t, 0), 0x7a8086, METAL));
       parts.push(part(new THREE.SphereGeometry(0.32, 10, 8).translate(0, h + 0.1, 0), 0xff2014, BEACON));
       parts.push(part(new THREE.SphereGeometry(0.22, 8, 6).translate(0, 2 + (h - 2) * 0.55 + 0.3, 0), 0xff2014, BEACON));
@@ -827,7 +833,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     }));
   const set = (key: string, hi: THREE.BufferGeometry, lo: THREE.BufferGeometry | null, hiR: number, loR: number, shadows: boolean, m = mat) => {
     const list = by.get(key);
-    if (list?.length) sets.push(new ChunkedSet(scene, hi, lo, m, items(list), hiR, loR, shadows));
+    if (list?.length) sets.push(new ChunkedSet(scene, hi, lo, m, items(list), hiR * REACH, loR * REACH, shadows));
   };
   for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), 200, 1300, true, windMat);
   for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, carGeometry(v, false), carGeometry(v, true), 160, 650, true);
@@ -840,7 +846,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, 500, 0, true));
+  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, PAINTERLY ? 170 : 500, 0, true));
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];
@@ -856,7 +862,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
   // the lighthouse beam: two long faint cones sweeping round
   const beams: THREE.Object3D[] = [];
   for (const p of layout.props) {
-    if (p.kind !== 'lighthouse') continue;
+    if (p.kind !== 'lighthouse' || PAINTERLY) continue;
     const pivot = new THREE.Object3D();
     pivot.position.set(p.x, 21.4, p.z);
     const cone = new THREE.ConeGeometry(9, 160, 24, 1, true).translate(0, -80, 0).rotateZ(Math.PI / 2);

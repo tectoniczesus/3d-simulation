@@ -639,7 +639,8 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     return m;
   };
   const ground = layer(L * 2, 0xa9a59b, 0.85, 0); // promenade
-  layer((L - 12) * 2, 0x4d7536, 0.95, 1); // waterfront park
+  ground.name = 'promenade';
+  layer((L - 12) * 2, 0x4d7536, 0.95, 1).name = 'waterfront-park';
   // the street grid: asphalt with lane markings, crosswalks and stop lines
   const street = layer(layout.halfSize * 2 + CONFIG.city.streetWidth, 0x3b3d42, 0.95, 2);
   street.material = makeRoadMaterial(layout);
@@ -650,6 +651,7 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   // seawall: the land is a slab standing in the sea, with a railing along the edge
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x8e8a80, roughness: 0.9 });
   const wall = new THREE.Mesh(new THREE.BoxGeometry(L * 2, 6, L * 2), wallMat);
+  wall.name = 'seawall';
   wall.position.y = -3.005;
   wall.receiveShadow = true;
   scene.add(wall);
@@ -661,6 +663,7 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     [-L + 0.3, 0, 0.08, L * 2],
   ]) {
     const rail = new THREE.Mesh(new THREE.BoxGeometry(sx, 0.08, sz), railMat);
+    rail.name = 'railing';
     rail.position.set(x, 1.05, z);
     scene.add(rail);
   }

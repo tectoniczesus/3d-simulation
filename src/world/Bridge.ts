@@ -1,3 +1,4 @@
+import { PAINTERLY } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { World, AABB } from './Collision';
@@ -152,6 +153,10 @@ const STEEL_DARK = 0x3c4856;
 const CONCRETE = 0x8f8c86;
 const ROAD = 0x2e3034;
 
+// painterly: nothing thinner than a pixel or two, so ropes are thick and railings go
+const ROPE = PAINTERLY ? 0.5 : 0.16;
+const CABLE = PAINTERLY ? 1.6 : 1;
+
 export function buildBridge(scene: THREE.Scene, landHalf: number) {
   const L = bridgeLayout(landHalf);
   const B = BRIDGE;
@@ -195,6 +200,7 @@ export function buildBridge(scene: THREE.Scene, landHalf: number) {
         steel.push(bar(v(x, ya - B.truss, z), v(x, yb - B.truss, z + seg), 0.6, STEEL_DARK)); // bottom chord
         steel.push(bar(v(x, ya - 0.6, z), v(x, ya - B.truss, z), 0.45, STEEL)); // post
         steel.push(bar(v(x, (z / seg) % 2 ? ya - 0.6 : ya - B.truss, z), v(x, (z / seg) % 2 ? yb - B.truss : yb - 0.6, z + seg), 0.35, STEEL)); // diagonal
+        if (PAINTERLY) continue;
         steel.push(bar(v(x, ya + 1.1, z), v(x, yb + 1.1, z + seg), 0.12, STEEL_DARK)); // railing
         steel.push(bar(v(x, ya, z), v(x, ya + 1.1, z), 0.1, STEEL_DARK));
       }
@@ -255,12 +261,12 @@ export function buildBridge(scene: THREE.Scene, landHalf: number) {
     const pts: THREE.Vector3[] = [];
     for (let z = L.z0 + 4; z <= L.z1 - 4; z += 10) pts.push(v(x, cableHeight(z, L), z));
     const curve = new THREE.CatmullRomCurve3(pts);
-    steel.push(tinted(new THREE.TubeGeometry(curve, pts.length * 2, B.cableR, 8, false), STEEL_DARK));
+    steel.push(tinted(new THREE.TubeGeometry(curve, pts.length * 2, B.cableR * CABLE, 8, false), STEEL_DARK));
     for (let z = L.z0 + 30; z < L.z1 - 30; z += B.hanger) {
       if (Math.abs(z - L.t1) < 8 || Math.abs(z - L.t2) < 8) continue;
       const top = cableHeight(z, L);
       const bot = deckHeight(z, L) - 1.2;
-      if (top - bot > 1.5) steel.push(bar(v(x, top, z), v(x, bot, z), 0.16, STEEL_DARK));
+      if (top - bot > 1.5) steel.push(bar(v(x, top, z), v(x, bot, z), ROPE, STEEL_DARK));
       // outrigger floor beam: carries the deck out to the cable plane
       if (s > 0) steel.push(bar(v(B.x - B.cableX - 0.6, bot - 0.3, z), v(B.x + B.cableX + 0.6, bot - 0.3, z), 0.7, STEEL));
     }
@@ -313,6 +319,7 @@ export function buildBridge(scene: THREE.Scene, landHalf: number) {
     }
     const geo = mergeGeometries(list, false)!;
     const m = new THREE.Mesh(geo, mat);
+    m.name = 'bridge';
     m.castShadow = shadow;
     m.receiveShadow = shadow;
     m.frustumCulled = true;

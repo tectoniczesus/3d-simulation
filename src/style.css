@@ -329,3 +329,53 @@ canvas {
   font-weight: 600;
   padding: 8px 18px;
 }
+
+/* painterly style (DESIGN.md): full-resolution white text with a dark outline, no panels */
+.painterly .stats,
+.painterly .message,
+.painterly .debug {
+  color: #fff;
+  text-shadow: 1px 0 #1a1a2e, -1px 0 #1a1a2e, 0 1px #1a1a2e, 0 -1px #1a1a2e, 1px 1px #1a1a2e, -1px -1px #1a1a2e, 1px -1px #1a1a2e, -1px 1px #1a1a2e;
+}
+.painterly .message {
+  background: none;
+  font-weight: 600;
+}
+.painterly .stats .speed {
+  font-size: 28px;
+}
+.painterly .stats .mach {
+  font-size: 15px;
+  color: #ffe7b0;
+}
+/* a thin cross with a gap in the middle */
+.painterly .crosshair {
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 0;
+  box-shadow: none;
+  background:
+    linear-gradient(#fff, #fff) 50% 0 / 2px 6px no-repeat,
+    linear-gradient(#fff, #fff) 50% 100% / 2px 6px no-repeat,
+    linear-gradient(#fff, #fff) 0 50% / 6px 2px no-repeat,
+    linear-gradient(#fff, #fff) 100% 50% / 6px 2px no-repeat;
+  filter: drop-shadow(0 0 1px #1a1a2e);
+}
+.painterly .charge div {
+  background: #ffd27a;
+  box-shadow: none;
+}
+.painterly .overlay {
+  background: rgba(42, 36, 64, 0.45);
+  backdrop-filter: none;
+}
+.painterly .panel {
+  background: rgba(42, 36, 64, 0.88);
+}
+.painterly .panel h1 {
+  color: #ffd27a;
+}
+.painterly .play {
+  background: #c8402e;
+}

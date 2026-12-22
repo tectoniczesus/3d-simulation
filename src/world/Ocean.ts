@@ -12,7 +12,7 @@ import { WATER_Y } from './Collision';
  *  - colour: lighter teal near the seawall, deep blue further out
  *  - foam: churning along the seawall, and the odd whitecap on wave crests
  */
-const WAKE_N = 28;
+export const WAKE_N = 28;
 
 export class Ocean {
   readonly mesh: THREE.Mesh;

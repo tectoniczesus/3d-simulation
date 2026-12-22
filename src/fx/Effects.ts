@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import type { World } from '../world/Collision';
+import { PAINTERLY } from '../style/Style';
+
+// painterly: bursts step through flat colours, cream -> orange -> rust (linear rgb)
+const BURST = [0xffe7b0, 0xff8a3d, 0xb5452e].map((h) => new THREE.Color(h));
+const burst = (t: number) => BURST[t > 0.6 ? 0 : t > 0.25 ? 1 : 2]; // t: 1 = new, 0 = dead
+const DUST = new THREE.Color(PAINTERLY ? 0xb7aec8 : 0xffffff);
+const FOAM = new THREE.Color(0xe8f1f7);
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -74,7 +81,7 @@ export class Particles {
       map: softDot(),
       vertexColors: true,
       transparent: true,
-      blending: mode === 'dust' || mode === 'mist' ? THREE.NormalBlending : THREE.AdditiveBlending,
+      blending: PAINTERLY || mode === 'dust' || mode === 'mist' ? THREE.NormalBlending : THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.points = new THREE.Points(geo, mat);
@@ -132,7 +139,12 @@ export class Particles {
       this.pos[j] += this.vel[j] * dt;
       this.pos[j + 1] += this.vel[j + 1] * dt;
       this.pos[j + 2] += this.vel[j + 2] * dt;
-      if (this.mode === 'thrust') {
+      if (PAINTERLY) {
+        // flat colours; the alpha becomes a dither pattern (see Painterly.ts)
+        const k = this.mode === 'dust' ? DUST : this.mode === 'mist' ? FOAM : burst(t);
+        k.toArray(this.col, c);
+        this.col[c + 3] = this.mode === 'dust' || this.mode === 'mist' ? 0.9 * Math.min(1, (1 - t) * 6) * t : Math.min(1, t * 4);
+      } else if (this.mode === 'thrust') {
         this.col[c] = t * t * 0.9;
         this.col[c + 1] = t * 0.85;
         this.col[c + 2] = Math.min(1, t * 1.3);
@@ -348,7 +360,7 @@ export class Beams {
     geo.translate(0, 0.5, 0); // from the base (hand) up to the end
     for (let i = 0; i < 6; i++) {
       const group = new THREE.Group();
-      const outer = new THREE.Mesh(geo, glowMaterial(0x34c8ff, 0.7));
+      const outer = new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0x7fb8e0 : 0x34c8ff, 0.7));
       const inner = new THREE.Mesh(geo, glowMaterial(0xf0fdff, 1));
       group.add(outer, inner);
       group.visible = false;
@@ -391,12 +403,12 @@ export class ImpactFlashes {
   private light: THREE.PointLight;
   private lightT = 99;
   private lightPower = 0;
-  private readonly dur = 0.3;
+  private readonly dur = PAINTERLY ? 0.5 : 0.3;
 
   constructor(scene: THREE.Scene) {
     const geo = new THREE.SphereGeometry(1, 16, 12);
     for (let i = 0; i < 4; i++) {
-      const mesh = new THREE.Mesh(geo, glowMaterial(0xbff6ff, 1));
+      const mesh = new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0xffe7b0 : 0xbff6ff, 1, !PAINTERLY));
       mesh.visible = false;
       scene.add(mesh);
       this.items.push({ mesh, t: 99, size: 1 });
@@ -426,6 +438,7 @@ export class ImpactFlashes {
       const k = it.t / this.dur;
       it.mesh.scale.setScalar(it.size * (0.3 + 0.9 * Math.sqrt(k)));
       (it.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - k;
+      if (PAINTERLY) (it.mesh.material as THREE.MeshBasicMaterial).color.copy(burst(1 - k));
     }
     this.lightT += dt;
     this.light.intensity = this.lightT < 0.35 ? this.lightPower * (1 - this.lightT / 0.35) : 0;
@@ -455,6 +468,7 @@ export class Debris {
       new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.9 }),
       this.max,
     );
+    this.mesh.name = 'debris';
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
     for (let i = 0; i < this.max; i++) {
