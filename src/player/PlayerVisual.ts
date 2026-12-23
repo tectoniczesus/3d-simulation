@@ -39,6 +39,40 @@ const _leanQ = new THREE.Quaternion();
 const _right = new THREE.Vector3();
 /** how far a hip can be from its ankle with the knee still a little soft */
 const LEG_REACH = RIG.thigh + RIG.shin - 0.022;
+
+/**
+ * Where a sprinting boot goes between push-off and landing: [time 0..1, metres ahead of
+ * the hip, metres off the ground]. It trails, the heel snaps up behind, the knee drives
+ * through high, the shin reaches out and the boot comes down already moving backwards.
+ */
+const SPRINT_STEP: [number, number, number][] = [
+  [0, -0.32, 0],
+  [0.04, -0.41, 0.12],
+  [0.13, -0.5, 0.31],
+  [0.3, -0.36, 0.56],
+  [0.48, 0.02, 0.5],
+  [0.66, 0.34, 0.42],
+  [0.84, 0.47, 0.27],
+  [0.95, 0.41, 0.12],
+  [1, 0.32, 0],
+];
+const _step = { x: 0, y: 0 };
+/** The point of SPRINT_STEP at time t, on a smooth curve through it. */
+function sprintStep(t: number, out: { x: number; y: number }) {
+  const P = SPRINT_STEP;
+  let i = 0;
+  while (i < P.length - 2 && t > P[i + 1][0]) i++;
+  const h = P[i + 1][0] - P[i][0];
+  const u = (t - P[i][0]) / h;
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const at = (k: 1 | 2) => {
+    const slope = (j: number) => (j === 0 ? (P[1][k] - P[0][k]) / P[1][0] : j === P.length - 1 ? (P[j][k] - P[j - 1][k]) / (P[j][0] - P[j - 1][0]) : (P[j + 1][k] - P[j - 1][k]) / (P[j + 1][0] - P[j - 1][0]));
+    return (2 * u3 - 3 * u2 + 1) * P[i][k] + (u3 - 2 * u2 + u) * h * slope(i) + (3 * u2 - 2 * u3) * P[i + 1][k] + (u3 - u2) * h * slope(i + 1);
+  };
+  out.x = at(1);
+  out.y = Math.max(0, at(2));
+}
 const _inv = new THREE.Quaternion();
 const _aimQ = new THREE.Quaternion();
 const _local = new THREE.Vector3();
@@ -851,11 +885,12 @@ export class PlayerVisual {
         this.neck.set(-0.04 - amp * 0.1, s * 0.1, sway * 0.3);
         // (the legs are placed by the feet: placeLegs)
         // arms held ~12 degrees out so the gauntlets clear the hip plates; heavy swing
-        const swing = 0.35 + 0.35 * run;
-        this.shoulderL.set(s * swing, 0, -0.22);
-        this.shoulderR.set(-s * swing, 0, 0.22);
-        this.elbowL.set(-0.3 - amp * 0.35 - run * 0.55);
-        this.elbowR.set(-0.3 - amp * 0.35 - run * 0.55);
+        // (sprinting: elbows bent near a right angle, fists driving from hip to chin)
+        const swing = 0.35 + 0.5 * run;
+        this.shoulderL.set(s * swing + 0.15 * run, 0, -0.22);
+        this.shoulderR.set(-s * swing + 0.15 * run, 0, 0.22);
+        this.elbowL.set(-0.3 - amp * 0.35 - run * (1.0 - s * 0.25));
+        this.elbowR.set(-0.3 - amp * 0.35 - run * (1.0 + s * 0.25));
         for (const h of this.hands) h.curl = L(0.45, 1.25, Math.min(1, hs / 10));
         break;
       }
@@ -1228,13 +1263,22 @@ export class PlayerVisual {
           const slope = -Math.min(1.2, length * span * 0.3) * (1 - 0.85 * this.sideways);
           const t2 = t * t;
           const t3 = t2 * t;
-          const along = (2 * t3 - 3 * t2 + 1) * f.along0 + (t3 - 2 * t2 + t) * slope + (-2 * t3 + 3 * t2) * reach + (t3 - t2) * slope -
-            M.heelKick * run * Math.sin(Math.PI * 2 * t) * (1 - 0.3 * t);
+          let along = (2 * t3 - 3 * t2 + 1) * f.along0 + (t3 - 2 * t2 + t) * slope + (-2 * t3 + 3 * t2) * reach + (t3 - t2) * slope;
+          if (run > 0) {
+            // sprinting: the boot follows a sprinter's loop instead (joined on smoothly at push-off)
+            sprintStep(t, _step);
+            const from = (f.along0 - SPRINT_STEP[0][1]) * (1 - smooth(Math.min(1, t * 3)));
+            along += (_step.x + from + (reach - SPRINT_STEP[SPRINT_STEP.length - 1][1]) * t2 - along) * run * (1 - this.sideways);
+          }
           const side = f.side0 * (1 - smooth(t));
           f.pos.x = homeX + dx * along + _right.x * side;
           f.pos.z = homeZ + dz * along + _right.z * side;
-          f.lift = THREE.MathUtils.lerp(M.liftWalk, M.liftSprint, run) * Math.min(1, hs / 2) * // up fast and down steeply, so the sole never skims the ground while still travelling
-            Math.sqrt(Math.sin(Math.PI * t)) * (1.15 - 0.35 * t);
+          // up fast and down steeply, so the sole never skims the ground while still travelling
+          f.lift = M.liftWalk * Math.min(1, hs / 2) * Math.sqrt(Math.sin(Math.PI * t)) * (1.15 - 0.35 * t);
+          if (run > 0) {
+            sprintStep(t, _step);
+            f.lift += (_step.y - f.lift) * run;
+          }
         }
       });
     } else {
@@ -1273,7 +1317,7 @@ export class PlayerVisual {
     this.walking = walking;
 
     // ground under each boot, and how low the hips must go for both legs to reach
-    let need = walking ? run * M.runCrouch + M.stepBounce * Math.min(1, hs / 7) * (0.5 + 0.5 * Math.cos((this.cycle - this.stride.down / 2) * Math.PI * 4)) : 0;
+    let need = walking ? run * M.runCrouch + THREE.MathUtils.lerp(M.stepBounce, M.sprintBounce, run) * Math.min(1, hs / 7) * (0.5 + 0.5 * Math.cos((this.cycle - this.stride.down / 2) * Math.PI * 4)) : 0;
     for (const f of this.feet) {
       const floor = player.floorAt(f.pos.x, f.pos.z, at.y + 0.45, 0.9) ?? at.y;
       f.floor += (floor - f.floor) * (f.planted ? 1 : 1 - Math.exp(-30 * dt));

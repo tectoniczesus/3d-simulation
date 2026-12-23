@@ -138,22 +138,21 @@ export const CONFIG = {
     sideApart: 0.05, // extra room between the boots when side-stepping...
     sideShorten: 0.05, // ...which also takes this much shorter steps
     hipTwist: 1.45, // shooting on the move, the hips turn this far (rad) toward where you're going
-    liftWalk: 0.13, // how high the swinging boot comes up walking...
-    liftSprint: 0.4, // ...and sprinting
-    heelKick: 0.16, // sprinting: the boot trails up behind, then reaches forward (m)
+    liftWalk: 0.13, // how high the swinging boot comes up walking (sprinting: see SPRINT_STEP)
     stepTime: 0.17, // a settling or turning step while standing takes this long
     stepTrigger: 0.11, // standing: step when a boot is this far from where it belongs
     leanPerAccel: 0.0034, // body lean (rad) per m/s^2 of speeding up, stopping or turning
-    leanMax: 0.22,
+    leanMax: 0.26,
     leanRate: 9, // how quickly the lean follows
-    sprintLean: 0.12, // steady forward lean at full sprint
+    sprintLean: 0.2, // steady forward lean at full sprint
     landDipPerSpeed: 0.022, // hips sink this much (m) per m/s of touchdown speed
     landDipMax: 0.32,
     kneeSpring: 14, // how quickly the knees give and recover (1/s)
     stepSmooth: 14, // how quickly the body catches up after a curb (1/s)
     legBlendTime: 0.12, // after a touchdown, the legs take this long to find the ground
-    runCrouch: 0.015, // hips this much lower at a full sprint (m)
-    stepBounce: 0.03, // hips rise and fall this much with each step (m)
+    runCrouch: 0, // hips this much lower at a full sprint (m)
+    stepBounce: 0.03, // hips rise and fall this much with each step (m)...
+    sprintBounce: 0.06, // ...and in the long bounds of a sprint
     heroDipMin: 0.2, // hero landing crouch depth: at least this...
     heroDipMax: 0.45, // ...at most this
     takeoffDip: 0.24, // crouch before the push off the ground (m)
