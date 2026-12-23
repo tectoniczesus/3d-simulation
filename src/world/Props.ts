@@ -523,31 +523,34 @@ function binGeometry() {
   ]);
 }
 
+/** A water tank on its legs, for the roofs. */
+export function tankGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const wood = 0x6a4a32;
+  const steel = 0x2e3033;
+  for (const [x, z] of [
+    [-1.3, -1.3],
+    [1.3, -1.3],
+    [-1.3, 1.3],
+    [1.3, 1.3],
+  ]) {
+    parts.push(part(box(0.18, 3, 0.18, x, 1.5, z), steel, METAL));
+  }
+  parts.push(part(box(2.8, 0.12, 0.12, 0, 1.5, -1.3), steel, METAL), part(box(2.8, 0.12, 0.12, 0, 1.5, 1.3), steel, METAL));
+  parts.push(part(box(0.12, 0.12, 2.8, -1.3, 1.5, 0), steel, METAL), part(box(0.12, 0.12, 2.8, 1.3, 1.5, 0), steel, METAL));
+  parts.push(part(box(3.2, 0.15, 3.2, 0, 3.05, 0), steel, METAL));
+  parts.push(part(cyl(2.0, 2.1, 3.2, 18, 0, 4.7, 0), wood, MATTE));
+  for (const y of [3.5, 4.4, 5.3, 6.1]) parts.push(part(cyl(2.12 - (y - 3.5) * 0.03, 2.12 - (y - 3.5) * 0.03, 0.07, 18, 0, y, 0), steel, METAL));
+  parts.push(part(new THREE.ConeGeometry(2.25, 1.0, 18).translate(0, 6.8, 0), 0x4a3424, MATTE));
+  parts.push(part(cyl(0.12, 0.12, 0.3, 6, 0, 7.4, 0), steel, METAL));
+  return merge(parts);
+}
+
 /** Geometry of a one-off prop (rooftop, plaza, waterfront), in world space. */
 function landmarkGeometry(p: Prop): THREE.BufferGeometry[] {
   const parts: THREE.BufferGeometry[] = [];
   const stone = 0xc9c1b0;
   switch (p.kind) {
-    case 'tank': {
-      const wood = 0x6a4a32;
-      const steel = 0x2e3033;
-      for (const [x, z] of [
-        [-1.3, -1.3],
-        [1.3, -1.3],
-        [-1.3, 1.3],
-        [1.3, 1.3],
-      ]) {
-        parts.push(part(box(0.18, 3, 0.18, x, 1.5, z), steel, METAL));
-      }
-      parts.push(part(box(2.8, 0.12, 0.12, 0, 1.5, -1.3), steel, METAL), part(box(2.8, 0.12, 0.12, 0, 1.5, 1.3), steel, METAL));
-      parts.push(part(box(0.12, 0.12, 2.8, -1.3, 1.5, 0), steel, METAL), part(box(0.12, 0.12, 2.8, 1.3, 1.5, 0), steel, METAL));
-      parts.push(part(box(3.2, 0.15, 3.2, 0, 3.05, 0), steel, METAL));
-      parts.push(part(cyl(2.0, 2.1, 3.2, 18, 0, 4.7, 0), wood, MATTE));
-      for (const y of [3.5, 4.4, 5.3, 6.1]) parts.push(part(cyl(2.12 - (y - 3.5) * 0.03, 2.12 - (y - 3.5) * 0.03, 0.07, 18, 0, y, 0), steel, METAL));
-      parts.push(part(new THREE.ConeGeometry(2.25, 1.0, 18).translate(0, 6.8, 0), 0x4a3424, MATTE));
-      parts.push(part(cyl(0.12, 0.12, 0.3, 6, 0, 7.4, 0), steel, METAL));
-      break;
-    }
     case 'spire': {
       const h = p.h;
       parts.push(part(box(4, 2, 4, 0, 1, 0), 0x55585e, METAL));
@@ -820,6 +823,8 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
   set('bench', benchGeometry(), null, 130, 0, false);
   set('hydrant', hydrantGeometry(), null, 110, 0, false);
   set('bin', binGeometry(), null, 110, 0, false);
+  const tank = tankGeometry();
+  set('tank', tank, tank, 220, 1500, true);
   // street lamps
   const lampItems = lampSpots(layout).map((s) => ({
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),

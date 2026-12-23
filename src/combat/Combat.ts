@@ -36,6 +36,7 @@ const _d = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _hit = makeRayHit();
+const NO_KEYS: Controls = { isDown: () => false, wasPressed: () => false };
 
 export interface Drone extends Fighter {
   pilot: Bot;
@@ -57,6 +58,14 @@ export class Combat {
   readonly guns: Guns;
   /** drones destroyed */
   kills = 0;
+  /** something is in your hands: no shooting */
+  handsFull = false;
+  /** what your hands could do right now, shown beside it (see Moves.ts) */
+  readonly hints: { at: THREE.Vector3; key: string; text: string }[] = [];
+  /** grab, slam, punch: 0..1, how ready each is */
+  readonly ready = [1, 1, 1];
+  /** the drone in your hands, if any: you don't aim at that one */
+  carried: Fighter | null = null;
   /** B turns the drones on and off */
   active = true;
   private readonly trail: Fireballs | null;
@@ -113,7 +122,7 @@ export class Combat {
     me.player.findBody = (from, dir, range) => {
       let best: { dist: number; who: Fighter } | null = null;
       for (const o of this.fighters) {
-        if (o === me || !o.alive) continue;
+        if (o === me || !o.alive || o === this.carried) continue;
         // your own shots are helped a little; theirs have to be on you
         const t = rayMeets(o, from, dir, best?.dist ?? range, o.hero ? 0.7 : 0.7 * o.size, 0);
         if (t >= 0) best = { dist: t, who: o };
@@ -132,7 +141,7 @@ export class Combat {
     let who: Drone | null = null;
     let best = Infinity;
     for (const d of this.drones) {
-      if (!d.alive) continue;
+      if (!d.alive || d === this.carried) continue;
       const far = chest(d, _c).sub(view.position).length();
       const off = _c.angleTo(view.forward) - (0.8 * d.size) / far;
       if (far > R.assistRange || off > R.assistCone || off >= best) continue;
@@ -173,7 +182,7 @@ export class Combat {
     d.player.vel.set(0, 0, 0);
   }
 
-  private parked(d: Drone) {
+  parked(d: Drone) {
     return !d.alive && d.visual.suit.gone;
   }
 
@@ -229,12 +238,13 @@ export class Combat {
     for (let i = 0; i < 4; i++) if (input.wasPressed(`Digit${i + 1}`)) this.pick(i);
     if (input.wasPressed('WheelDown')) this.pick((arms.kind + 1) % 4);
     if (input.wasPressed('WheelUp')) this.pick((arms.kind + 3) % 4);
-    this.guns.operate(this.hero, input, view, dt);
+    this.guns.operate(this.hero, this.handsFull ? NO_KEYS : input, view, dt);
+    if (this.handsFull) this.hero.player.disarmed = true;
     for (const f of this.fighters) {
       f.knockRest -= dt;
       f.stun -= dt;
     }
-    this.hero.weapons.step(dt, view, this.fighters);
+    this.hero.weapons.step(dt, view, this.carried ? this.fighters.filter((f) => f !== this.carried) : this.fighters);
     for (const d of this.drones) {
       if (!d.alive) {
         d.downTime += dt;
@@ -380,6 +390,18 @@ export class Combat {
     this.lastHurt.force = force;
     this.lastHurt.from.copy(from);
     this.onHurt(force, from);
+  }
+
+  /** Hit with a fist, a car or the ground itself: hurts, breaks armor and sends it flying. */
+  bash(d: Drone, amount: number, at: THREE.Vector3, push: THREE.Vector3, stun = 0) {
+    if (this.parked(d)) return;
+    const dir = push.clone().normalize();
+    if (d.alive) {
+      d.damage.strike(at, dir, Math.min(1.2, amount / 55), 0.7 + amount * 0.006, d.player.vel);
+      d.stun = Math.max(d.stun, stun);
+    }
+    d.player.blow(push, d.alive);
+    this.hurt(d, amount, at, dir);
   }
 
   /** Takes health off a drone; at nothing left it comes apart. */

@@ -6,7 +6,7 @@ import { type ChunkedSet, type Prop, type PropMaterials } from '../world/Props';
 import { lampSpots } from '../world/Streets';
 import { TYPES, type Traffic, type Vehicle } from '../world/Traffic';
 import { assemble, crumple, groups, shift, type Frag } from './Fracture';
-import { FOOT, LAMP_POST, modelOf, prepareNext, SIGNAL } from './models';
+import { BILL, BLADE, FOOT, isPole, LAMP_POST, modelOf, prepareNext, SIGNAL, TANK } from './models';
 import { Body } from './RigidBody';
 
 /**
@@ -14,10 +14,12 @@ import { Body } from './RigidBody';
  * its broken-up model: how much comes apart depends on the energy of the hit, the pieces
  * share out the momentum it brought, and each one then tumbles as a rigid body. Cars,
  * buses, trucks (parked or driving), traffic lights and street lamps can all be smashed;
- * a thrown car smashes whatever it lands on in turn. Far away, the city quietly mends.
+ * a thrown car smashes whatever it lands on in turn. Water tanks, billboards and hanging
+ * signs give way after a few hits and come down on whatever is below. The hero can also pick
+ * a car up whole and throw it. Far away, the city quietly mends.
  */
 
-/** A light or a parked car standing where the city put it. */
+/** A light, a parked car, a tank or a sign standing where the city put it. */
 interface Thing {
   kind: number;
   boxes: number[];
@@ -31,9 +33,11 @@ interface Thing {
   age: number;
   /** what is left standing after the last hit (a pole's foot) */
   stand: Piece | null;
+  /** shots taken so far (tanks and signs hold out a little) */
+  worn: number;
 }
 
-interface Piece {
+export interface Piece {
   kind: number;
   body: Body | null; // null: still bolted to the ground
   frags: Frag[];
@@ -50,6 +54,10 @@ interface Piece {
   hits: number;
   mover: Mover | null;
   fade: number;
+  /** in the hero's hands */
+  held: boolean;
+  /** just thrown: seconds until it can bump into the one who threw it */
+  free: number;
 }
 
 type Hittable = Thing | Vehicle | Piece;
@@ -75,6 +83,22 @@ export interface Smash {
   color: THREE.Color;
   /** pieces it came apart into */
   pieces: number;
+  /** it was still in one piece */
+  fresh: boolean;
+}
+
+/** how much of a tank, billboard or sign a blow has to shift, and the shots it stands */
+const STAND = (kind: number) => (kind === TANK ? { mass: 700, holds: 40 } : kind >= BLADE ? { mass: 110, holds: 25 } : { mass: 260, holds: 36 });
+const isSign = (kind: number) => kind >= BILL;
+
+/** a car in one piece, ready to be lifted (made once for each kind) */
+interface Whole {
+  frags: Frag[];
+  joints: [number, number][];
+  com: THREE.Vector3;
+  mass: number;
+  points: Float32Array;
+  geo: THREE.BufferGeometry;
 }
 
 export class Wreckage {
@@ -106,6 +130,7 @@ export class Wreckage {
     private layout: CityLayout,
     private props: { drawn: Map<Prop, { set: ChunkedSet; k: number }>; lamps: ChunkedSet; mats: PropMaterials },
     private traffic: Traffic | null,
+    private signs: { items: { kind: string; x: number; y: number; z: number; yaw: number }[]; drawn: Map<object, { set: ChunkedSet; k: number }> } | null = null,
   ) {
     this.lamps = lampSpots(layout);
     world.onHit = (t) => this.heroHit(t);
@@ -120,14 +145,15 @@ export class Wreckage {
     let t: Thing | null = null;
     const pi = this.world.propBox.get(box);
     const li = this.world.lampBox.get(box);
+    const si = this.world.signBox.get(box);
     const tops = [this.world.boxes[box].maxY];
     if (pi !== undefined) {
       const p = this.layout.props[pi];
       const d = this.props.drawn.get(p);
-      if ((p.kind === 'car' || p.kind === 'signal') && d) {
+      if ((p.kind === 'car' || p.kind === 'signal' || p.kind === 'tank') && d) {
         const signal = p.kind === 'signal';
         t = {
-          kind: signal ? SIGNAL : p.v,
+          kind: signal ? SIGNAL : p.kind === 'tank' ? TANK : p.v,
           boxes: [box],
           tops,
           at: new THREE.Vector3(p.x, p.y, p.z),
@@ -137,8 +163,26 @@ export class Wreckage {
           broken: false,
           age: 0,
           stand: null,
+          worn: 0,
         };
       }
+    } else if (si !== undefined && this.signs) {
+      const it = this.signs.items[si];
+      const d = this.signs.drawn.get(it);
+      if (d)
+        t = {
+          kind: (it.kind.startsWith('bill') ? BILL : BLADE) + +it.kind.slice(-1),
+          boxes: [box],
+          tops,
+          at: new THREE.Vector3(it.x, it.y, it.z),
+          yaw: it.yaw,
+          color: new THREE.Color(1, 1, 1),
+          show: (on) => d.set.show(d.k, on),
+          broken: false,
+          age: 0,
+          stand: null,
+          worn: 0,
+        };
     } else if (li !== undefined) {
       const s = this.lamps[li];
       t = {
@@ -152,6 +196,7 @@ export class Wreckage {
         broken: false,
         age: 0,
         stand: null,
+        worn: 0,
       };
     }
     this.things.set(box, t);
@@ -165,8 +210,9 @@ export class Wreckage {
   /** how much mass a blow has to shift (a pole only gives way where it is hit) */
   private massOf(o: Hittable) {
     const kind = this.kindOf(o);
-    if (kind >= SIGNAL) return I.poleMass;
+    if (isPole(kind)) return I.poleMass;
     if (isPiece(o)) return o.body?.mass ?? 1e6;
+    if (kind >= TANK) return STAND(kind).mass;
     return modelOf(kind).frags.reduce((s, f) => s + f.mass, 0);
   }
 
@@ -176,7 +222,7 @@ export class Wreckage {
   private heroHit(t: Touch): number {
     const o = (t.box >= 0 ? this.thingAt(t.box) : t.mover!.owner) as Hittable | null;
     if (!o) return -1;
-    const pole = this.kindOf(o) >= SIGNAL;
+    const pole = isPole(this.kindOf(o)) || this.kindOf(o) >= BLADE;
     // standing on it, jumping on it, bumping into it: nothing breaks
     if (t.into < (pole ? I.poleSpeed : t.normal.y > 0.5 ? I.roofSpeed : I.carSpeed)) {
       if (isPiece(o) && o.body && t.into > 2) o.body.push(_v.copy(t.normal).multiplyScalar(-t.into * I.heroMass * 0.7), t.point);
@@ -196,7 +242,7 @@ export class Wreckage {
     const j = (fromAbove ? m : mu * 1.05) * into;
     const force = into * Math.sqrt((fromAbove ? m : mu) / I.heroMass);
     this.smash(o, at, _n.copy(n).negate().clone(), fromAbove ? 0 : j, force);
-    return Math.min(1, j / (m * into) + (this.kindOf(o) >= SIGNAL ? 0.04 : 0));
+    return Math.min(1, j / (m * into) + (isPole(this.kindOf(o)) ? 0.04 : 0));
   }
 
   /** A repulsor shot (power 0..1) goes off at a point. */
@@ -229,6 +275,11 @@ export class Wreckage {
       dir.y = Math.max(dir.y, 0.25);
       dir.normalize();
       const f = power * near;
+      if (!isVehicle(o) && !isPiece(o) && o.kind >= TANK) {
+        // bolted down: it takes a few shots, then all of it comes loose
+        o.worn += I.blastForce * f;
+        if (o.worn < STAND(o.kind).holds) continue;
+      }
       this.smash(o, p, dir, I.blastPush * f * f, I.blastForce * f);
     }
   }
@@ -244,11 +295,8 @@ export class Wreckage {
 
   // ---------------------------------------------------------------- breaking
 
-  /** Break something: a blow at `at` along `dir`, bringing j kg m/s, as violent as `force`. */
-  private smash(o: Hittable, at: THREE.Vector3, dir: THREE.Vector3, j: number, force: number) {
-    const kind = this.kindOf(o);
-    const pole = kind >= SIGNAL;
-    // where it is, how it moves, and what it is made of now
+  /** Takes something out of its place: where it was, how it moved, and what it is made of now. */
+  private take(o: Hittable) {
     const pos = new THREE.Vector3();
     const rot = new THREE.Quaternion();
     const vel = new THREE.Vector3();
@@ -263,12 +311,12 @@ export class Wreckage {
       pos.set(_pose.x, 0, _pose.z);
       rot.setFromAxisAngle(UP, _pose.yaw);
       vel.set(Math.sin(_pose.yaw) * o.v, 0, Math.cos(_pose.yaw) * o.v);
-      ({ frags, joints } = modelOf(kind));
+      ({ frags, joints } = modelOf(this.kindOf(o)));
       color = o.color.clone();
       o.active = false;
       this.dropMover(o);
     } else if (isPiece(o)) {
-      if (!this.pieces.includes(o)) return;
+      if (!this.pieces.includes(o)) return null;
       pos.copy(o.body ? o.body.pos : o.mesh.position);
       rot.copy(o.body ? o.body.rot : o.mesh.quaternion);
       if (o.body) {
@@ -280,13 +328,9 @@ export class Wreckage {
       this.remove(o);
     } else {
       thing = o;
-      if (o.stand) {
-        this.smash(o.stand, at, dir, j, force);
-        return;
-      }
       pos.copy(o.at);
       rot.setFromAxisAngle(UP, o.yaw);
-      ({ frags, joints } = modelOf(kind));
+      ({ frags, joints } = modelOf(this.kindOf(o)));
       color = o.color.clone();
       o.show(false);
       o.broken = true;
@@ -294,6 +338,162 @@ export class Wreckage {
       if (!this.broken.includes(o)) this.broken.push(o);
       for (const b of o.boxes) this.world.setSolid(b, false);
     }
+    return { pos, rot, vel, spin, frags, joints, color, thing, hits };
+  }
+
+  private wholes: (Whole | undefined)[] = [];
+  private wholeOf(kind: number): Whole {
+    const known = this.wholes[kind];
+    if (known) return known;
+    const { frags, joints } = modelOf(kind);
+    const mass = frags.reduce((s, f) => s + f.mass, 0);
+    const com = new THREE.Vector3();
+    for (const f of frags) com.addScaledVector(f.center, f.mass / mass);
+    const own = frags.map((f) => ({ ...f, pos: f.pos.slice(), center: f.center.clone() }));
+    for (const f of own) shift(f, com);
+    const points = new Body(own.map((f) => f.pos), mass).points;
+    return (this.wholes[kind] = { frags: own, joints, com, mass, points, geo: assemble(own) });
+  }
+
+  /** Loosens a car from the road without breaking it, so it can be thrown about. */
+  private loosen(o: Hittable): Piece | null {
+    if (isPiece(o)) return o.body && this.pieces.includes(o) ? o : null;
+    const kind = this.kindOf(o);
+    const w = this.wholeOf(kind);
+    const { pos, rot, vel, color, thing } = this.take(o)!;
+    const body = new Body([w.points], w.mass, 0.15, 0.55);
+    body.rot.copy(rot);
+    body.pos.copy(w.com).applyQuaternion(rot).add(pos);
+    body.vel.copy(vel);
+    const p = this.spawn(kind, w.frags, w.joints, body, color, thing, w.geo);
+    p.big = true;
+    this.refreshMover(p);
+    return p;
+  }
+
+  // ---------------------------------------------------------------- the hero's own hands
+
+  /** The car (or heavy piece of one) you would pick up: near, and where you look. */
+  reachable(from: THREE.Vector3, forward: THREE.Vector3, reach: number): { what: Hittable; at: THREE.Vector3 } | null {
+    let what: Hittable | null = null;
+    let best = Infinity;
+    const at = new THREE.Vector3();
+    const offer = (o: Hittable, gap: number, x: number, y: number, z: number) => {
+      if (gap > reach) return;
+      _v.set(x, y, z).sub(from);
+      const score = gap + 5 * (1 - _v.normalize().dot(forward));
+      if (score >= best) return;
+      best = score;
+      what = o;
+      at.set(x, y, z);
+    };
+    this.world.query(from.x - reach, from.z - reach, from.x + reach, from.z + reach, (b, i) => {
+      const t = this.thingAt(i);
+      if (!t || t.broken || t.kind >= SIGNAL) return;
+      const gap = Math.hypot(from.x - THREE.MathUtils.clamp(from.x, b.minX, b.maxX), from.y - THREE.MathUtils.clamp(from.y, b.minY, b.maxY), from.z - THREE.MathUtils.clamp(from.z, b.minZ, b.maxZ));
+      offer(t, gap, t.at.x, b.maxY * 0.6 + b.minY * 0.4, t.at.z);
+    });
+    for (const m of this.world.movers) {
+      const o = m.owner as Hittable;
+      if (isPiece(o) && (o.held || o.fade || !o.body)) continue;
+      offer(o, this.outside(m, from), m.x, (m.minY + m.maxY) / 2, m.z);
+    }
+    return what && { what, at };
+  }
+
+  /** Pick something up. It hangs where you put it (piece.body.pos / rot) until thrown. */
+  lift(o: Hittable): Piece | null {
+    const p = this.loosen(o);
+    if (!p) return null;
+    p.held = true;
+    p.fade = 0;
+    this.dropMover(p);
+    p.mover = null;
+    return p;
+  }
+
+  /** Let go of it, at this speed. */
+  release(p: Piece, vel: THREE.Vector3, spin: THREE.Vector3) {
+    p.held = false;
+    p.free = 0.5;
+    p.age = 1;
+    p.hits = Math.min(p.hits, 1);
+    p.body!.reset();
+    p.body!.vel.copy(vel);
+    p.body!.spin.copy(spin);
+  }
+
+  /** Smash a loose piece against something it met in the air. */
+  crack(p: Piece, at: THREE.Vector3, dir: THREE.Vector3, force: number) {
+    this.smash(p, at, dir, 0, force);
+  }
+
+  /** The ground jumps: cars are thrown up and out, posts snap, tanks and signs come down. */
+  heave(at: THREE.Vector3, radius: number, power: number) {
+    const hit = new Map<Hittable, number>();
+    this.world.query(at.x - radius, at.z - radius, at.x + radius, at.z + radius, (b, i) => {
+      if (b.minY > at.y + 8 || b.maxY < at.y - 3) return;
+      const t = this.thingAt(i);
+      if (!t || t.broken) return;
+      const d = Math.hypot((b.minX + b.maxX) / 2 - at.x, (b.minZ + b.maxZ) / 2 - at.z);
+      if (d < radius * (t.kind < SIGNAL ? 1 : 0.5)) hit.set(t, d);
+    });
+    for (const m of this.world.movers) {
+      const d = Math.hypot(m.x - at.x, m.z - at.z);
+      const o = m.owner as Hittable;
+      if (d < radius && Math.abs(m.minY - at.y) < 5 && !(isPiece(o) && o.held)) hit.set(o, d);
+    }
+    const out = new THREE.Vector3();
+    for (const p of this.pieces) {
+      if (!p.body || p.big || p.held) continue;
+      out.subVectors(p.body.pos, at);
+      const d = out.length();
+      if (d > radius) continue;
+      p.body.push(out.setY(0).normalize().setY(1).multiplyScalar(p.body.mass * 9 * power * (1 - d / radius)), _w.copy(p.body.pos).addScaledVector(UP, -0.1));
+    }
+    const near = [...hit].sort((a, b) => a[1] - b[1]).slice(0, 16);
+    for (const [o, d] of near) {
+      const k = power * (1 - d / radius);
+      const c = isVehicle(o) ? new THREE.Vector3(o.x, 0.5, o.z) : isPiece(o) ? o.body!.pos.clone() : o.at.clone();
+      const dir = c.clone().sub(at).setY(0);
+      if (dir.lengthSq() < 0.01) dir.set(1, 0, 0);
+      dir.normalize();
+      const kind = this.kindOf(o);
+      if (kind >= SIGNAL && !isPiece(o)) {
+        this.smash(o, c.setY(c.y + 1), dir, 900 * k, 16 + 30 * k);
+        continue;
+      }
+      if (d < 5.5 && kind < SIGNAL) {
+        dir.y = 0.8;
+        this.smash(o, c.addScaledVector(dir, -1), dir.normalize(), 7000 * k, 48 * power);
+        continue;
+      }
+      const p = this.loosen(o);
+      if (!p) continue;
+      const b = p.body!;
+      b.reset();
+      // the heavier, the lower it hops
+      const h = Math.min(1, 1900 / b.mass) ** 0.5;
+      b.vel.addScaledVector(dir, (3 + 9 * k) * h);
+      b.vel.y += (4 + 10 * k) * h;
+      // tipped over, away from the blow
+      b.spin.set(dir.z, 0, -dir.x).multiplyScalar((0.8 + 2.4 * k) * h).add(_v.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5));
+      p.age = 1;
+    }
+  }
+
+  /** Break something: a blow at `at` along `dir`, bringing j kg m/s, as violent as `force`. */
+  private smash(o: Hittable, at: THREE.Vector3, dir: THREE.Vector3, j: number, force: number) {
+    const kind = this.kindOf(o);
+    const pole = isPole(kind);
+    if (!isVehicle(o) && !isPiece(o) && o.stand) {
+      this.smash(o.stand, at, dir, j, force);
+      return;
+    }
+    const fresh = !isPiece(o);
+    const was = this.take(o);
+    if (!was) return;
+    const { pos, rot, vel, spin, frags, joints, color, thing, hits } = was;
 
     // into its own frame
     const inv = _q.copy(rot).invert().clone();
@@ -340,6 +540,15 @@ export class Wreckage {
     const size = frags.reduce((s, f) => Math.max(s, f.center.distanceTo(com)), 0.6) * 1.3;
     const turn = new THREE.Vector3().crossVectors(arm, dv).multiplyScalar(1 / (size * size * 0.45));
     if (turn.length() > 9) turn.setLength(9);
+    // a billboard's props give way behind it, so it tips out over the street; a sign peels off its wall
+    const tip = new THREE.Vector3();
+    if (fresh && isSign(kind)) {
+      const front = new THREE.Vector3(0, 0, 1).applyQuaternion(rot);
+      const back = Math.min(0, dv.dot(front));
+      dv.addScaledVector(front, -back * 0.85);
+      tip.copy(front).multiplyScalar(kind >= BLADE ? 1.5 : 4.5);
+      if (kind < BLADE) turn.multiplyScalar(0.4).addScaledVector(_v.crossVectors(UP, front), 0.7);
+    }
     const leave = sets.map((ids) => {
       const set = ids.map((id) => bent.get(id)!);
       const m = set.reduce((s, f) => s + f.mass, 0);
@@ -384,7 +593,7 @@ export class Wreckage {
       body.rot.copy(rot);
       body.pos.copy(l.c).applyQuaternion(rot).add(pos);
       _v.copy(body.pos).sub(pos).sub(_w.copy(com).applyQuaternion(rot));
-      body.vel.copy(vel).add(dv).add(l.v).sub(extra).add(_w.crossVectors(turn, _v)).add(_w.crossVectors(spin, _v));
+      body.vel.copy(vel).add(dv).add(tip).add(l.v).sub(extra).add(_w.crossVectors(turn, _v)).add(_w.crossVectors(spin, _v));
       body.spin.copy(turn).add(spin);
       if (l.v.lengthSq() > 0) {
         const w = Math.min(16, 3 + force * 0.18);
@@ -393,18 +602,20 @@ export class Wreckage {
       const p = this.spawn(kind, l.set, keep, body, color, thing);
       p.hits = hits;
       p.big = !pole && l.m >= 250;
+      // (whoever flew through a billboard is not to run into the rest of it as well)
+      if (fresh && kind >= TANK) p.free = 0.8;
       if (p.big) {
-        p.smoke = force > 22 ? 6 + force * 0.15 : 0;
+        p.smoke = force > 22 && kind < SIGNAL ? 6 + force * 0.15 : 0;
         this.refreshMover(p);
       }
     }
     this.trim();
-    this.onSmash({ at: at.clone(), dir: dir.clone(), force, kind, color, pieces: sets.length });
+    this.onSmash({ at: at.clone(), dir: dir.clone(), force, kind, color, pieces: sets.length, fresh });
   }
 
-  private spawn(kind: number, frags: Frag[], joints: [number, number][], body: Body | null, color: THREE.Color, thing: Thing | null): Piece {
+  private spawn(kind: number, frags: Frag[], joints: [number, number][], body: Body | null, color: THREE.Color, thing: Thing | null, geo?: THREE.BufferGeometry): Piece {
     // (drawn as one instance, so it uses the very same shader as the parked cars)
-    const mesh = new THREE.InstancedMesh(assemble(frags), this.props.mats.still, 1);
+    const mesh = new THREE.InstancedMesh(geo ?? assemble(frags), this.props.mats.still, 1);
     mesh.setMatrixAt(0, _m.identity());
     mesh.setColorAt(0, color);
     mesh.receiveShadow = true;
@@ -415,7 +626,7 @@ export class Wreckage {
       mesh.quaternion.copy(body.rot);
     }
     this.scene.add(mesh);
-    const p: Piece = { kind, body, frags, joints, mesh, color, thing, big: false, age: 0, smoke: 0, hits: 0, mover: null, fade: 0 };
+    const p: Piece = { kind, body, frags, joints, mesh, color, thing, big: false, age: 0, smoke: 0, hits: 0, mover: null, fade: 0, held: false, free: 0 };
     this.pieces.push(p);
     return p;
   }
@@ -425,7 +636,7 @@ export class Wreckage {
     if (i < 0) return;
     this.pieces.splice(i, 1);
     this.scene.remove(p.mesh);
-    p.mesh.geometry.dispose();
+    if (!this.wholes.some((w) => w?.geo === p.mesh.geometry)) p.mesh.geometry.dispose();
     p.mesh.dispose();
     if (p.thing?.stand === p) p.thing.stand = null;
     this.dropMover(p);
@@ -437,7 +648,7 @@ export class Wreckage {
     for (const big of [false, true])
       for (const p of this.pieces) {
         if (extra <= 0) return;
-        if (p.fade || !p.body || p.big !== big || (p.age < 0.5 && !big)) continue;
+        if (p.fade || p.held || !p.body || p.big !== big || (p.age < 0.5 && !big)) continue;
         p.fade = 0.01;
         extra--;
       }
@@ -504,7 +715,14 @@ export class Wreckage {
 
   /** Move everything on by dt. rag: the hero is a limp body (its middle and velocity). */
   update(dt: number, hero: THREE.Vector3, heroVel: THREE.Vector3, limp: boolean, cam: THREE.Vector3) {
-    if (this.frame++ % 20 === 10) prepareNext();
+    if (this.frame++ % 20 === 10 && !prepareNext()) {
+      // everything can break; now get the cars ready to be lifted, one at a time
+      for (let k = 0; k < SIGNAL; k++)
+        if (!this.wholes[k]) {
+          this.wholeOf(k);
+          break;
+        }
+    }
     if (dt > 0) {
       for (const p of this.pieces.slice()) if (p.body && this.pieces.includes(p)) this.move(p, dt);
       this.collideWrecks();
@@ -517,7 +735,7 @@ export class Wreckage {
     const ms = this.world.movers;
     ms.length = 0;
     const R = 60;
-    for (const p of this.pieces) if (p.mover && Math.abs(p.mover.x - hero.x) < R && Math.abs(p.mover.z - hero.z) < R) ms.push(p.mover);
+    for (const p of this.pieces) if (p.mover && p.free <= 0 && Math.abs(p.mover.x - hero.x) < R && Math.abs(p.mover.z - hero.z) < R) ms.push(p.mover);
     if (this.traffic) {
       const blocked = this.traffic.blocked;
       blocked.length = 0;
@@ -536,7 +754,13 @@ export class Wreckage {
 
   private move(p: Piece, dt: number) {
     const b = p.body!;
+    if (p.held) {
+      p.mesh.position.copy(b.pos);
+      p.mesh.quaternion.copy(b.rot);
+      return;
+    }
     p.age += dt;
+    p.free -= dt;
     if (p.fade) {
       p.fade += dt;
       p.mesh.scale.setScalar(Math.max(0.001, 1 - p.fade));
@@ -552,7 +776,7 @@ export class Wreckage {
     b.step(dt, this.world, (box, into, at, n) => {
       const t = this.thingAt(box);
       if (t && b.mass > 60) {
-        const pole = t.kind >= SIGNAL;
+        const pole = isPole(t.kind);
         const force = into * Math.sqrt((b.mass * this.massOf(t)) / (b.mass + this.massOf(t)) / I.heroMass);
         if (force > (pole ? 8 : 5)) {
           const lost = this.strike(t, at, n.clone().negate(), into, b.mass);
@@ -579,7 +803,7 @@ export class Wreckage {
 
   /** wrecks shove each other */
   private collideWrecks() {
-    const big = this.pieces.filter((p) => p.big && p.body && !p.fade);
+    const big = this.pieces.filter((p) => p.big && p.body && !p.fade && !p.held);
     for (const p of big) p.body!.leaning = false;
     for (const a of big)
       for (const b of big) {
@@ -616,7 +840,7 @@ export class Wreckage {
     if (!this.traffic) return;
     for (const p of this.pieces.slice()) {
       const b = p.body;
-      if (!p.big || !b || b.asleep || p.age < 0.1 || b.pos.y > 6) continue;
+      if (!p.big || p.held || !b || b.asleep || p.age < 0.1 || b.pos.y > 6) continue;
       for (const v of this.traffic.vehicles) {
         if (!v.active || Math.abs(v.x - b.pos.x) + Math.abs(v.z - b.pos.z) > 24) continue;
         const m = this.vehicleMover(v);
@@ -695,6 +919,7 @@ export class Wreckage {
         this.world.setSolid(b, true);
       });
       t.show(true);
+      t.worn = 0;
       t.broken = false;
       this.broken.splice(i, 1);
     }

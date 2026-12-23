@@ -46,6 +46,20 @@ export interface BodyHit {
   who: unknown;
 }
 
+/** Thrown forward by a dive or a dash, instead of flying by hand (see combat/Moves.ts). */
+export interface Rush {
+  /** the speed it is heading for, and how hard it gets there (m/s^2) */
+  vel: THREE.Vector3;
+  accel: number;
+  /** a dive: ends in a slam on the ground */
+  slam: boolean;
+  time: number;
+  /** fastest so far */
+  peak: number;
+  /** ran into a wall */
+  blocked: boolean;
+}
+
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _wish = new THREE.Vector3();
@@ -175,6 +189,13 @@ export class Player {
   disarmed = false;
   /** a faster engine: speed times this, in hover and flight (not at full boost) */
   quick = 1;
+  rush: Rush | null = null;
+  /** came down out of a dive at this speed */
+  onSlam: (speed: number) => void = () => {};
+  /** both hands reach for this (something carried) */
+  hold: THREE.Vector3 | null = null;
+  /** the aiming hand is a fist */
+  fist = false;
   /** aim assist: the middle of whoever is close enough to the crosshair to be meant */
   assist: (view: View) => THREE.Vector3 | null = () => null;
 
@@ -195,6 +216,7 @@ export class Player {
   }
 
   respawn() {
+    this.rush = null;
     this.onRespawn();
     this.pos.copy(this.spawn);
     this.prevPos.copy(this.spawn);
@@ -255,6 +277,12 @@ export class Player {
     }
     if (input.wasPressed('KeyG')) {
       this.startRagdoll(this.vel, dt);
+      return;
+    }
+
+    if (this.rush) {
+      this.aimTime -= dt;
+      this.stepRush(dt, this.rush);
       return;
     }
 
@@ -320,6 +348,61 @@ export class Player {
       _tmp.set(this.vel.x, 0, this.vel.z);
       if (_tmp.lengthSq() > 1) this.facing.lerp(_tmp.normalize(), Math.min(1, dt * 10)).normalize();
       else if (_wish.lengthSq() > 0.01) this.facing.lerp(_wish, Math.min(1, dt * 10)).normalize();
+    }
+  }
+
+  /** Off in a dive or a dash. */
+  startRush(vel: THREE.Vector3, accel: number, slam: boolean): Rush {
+    this.bank = 0;
+    this.charging = false;
+    this.charge = 0;
+    if (this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') this.pos.y += 0.05;
+    this.setState('flight');
+    this.brakeBlend = 0;
+    return (this.rush = { vel: vel.clone(), accel, slam, time: 0, peak: 0, blocked: false });
+  }
+
+  /** Back to flying by hand, at this speed. */
+  endRush(vel: THREE.Vector3, hover: boolean) {
+    this.rush = null;
+    this.vel.copy(vel);
+    this.setState(hover ? 'hover' : 'flight');
+  }
+
+  /** Nothing knocks you out on the way: walls are slid along, cars and signs burst. */
+  private stepRush(dt: number, r: Rush) {
+    const P = CONFIG.player;
+    r.time += dt;
+    this.braking = this.stalling = false;
+    this.brakeBlend = 0;
+    this.boosting = true;
+    this.thrust = 3;
+    _acc.subVectors(r.vel, this.vel);
+    if (_acc.length() > r.accel * dt) _acc.setLength(r.accel * dt);
+    this.vel.add(_acc);
+    r.peak = Math.max(r.peak, this.vel.length());
+    if (this.vel.lengthSq() > 1) this.flightDir.copy(this.vel).normalize();
+    _tmp.set(this.flightDir.x, 0, this.flightDir.z);
+    if (_tmp.lengthSq() > 0.01) this.facing.copy(_tmp.normalize());
+    this.clearContacts();
+    const steps = this.moveSteps(dt);
+    for (let i = 0; i < steps; i++) {
+      this.pos.addScaledVector(this.vel, dt / steps);
+      _before.copy(this.vel);
+      this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, _part);
+      this.addContacts();
+      if (_part.broke > 0) {
+        this.onImpact(Math.min(30, _part.broke));
+        continue;
+      }
+      if (_part.wall) r.blocked = true;
+      if (!r.slam || !_part.ground) continue;
+      const speed = Math.max(r.peak * 0.9, _before.length()); // (a car in the way doesn't soften it)
+      this.rush = null;
+      this.vel.set(0, 0, 0);
+      this.setState('landing');
+      this.onSlam(speed);
+      return;
     }
   }
 
@@ -1019,6 +1102,7 @@ export class Player {
       this.onImpact(vel.length());
       this.onHit(vel, vel.length());
     }
+    this.rush = null;
     this.ragdollHinted = false;
     this.bank = 0;
     this.charging = false;

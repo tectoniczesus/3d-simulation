@@ -92,6 +92,8 @@ export class World {
   /** boxes that belong to a prop or a street lamp: box index -> its place in layout.props / lampSpots */
   readonly propBox = new Map<number, number>();
   readonly lampBox = new Map<number, number>();
+  /** ...and to billboards and hanging signs (index into the dressing's items) */
+  readonly signBox = new Map<number, number>();
   /** half-size of the land square; outside it is open water */
   landHalf = Infinity;
 

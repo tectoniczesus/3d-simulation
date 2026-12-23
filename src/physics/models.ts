@@ -1,11 +1,20 @@
+import { billGeometry, bladeGeometry, bladeHeight } from '../style/Dressing';
 import { BUS_DIMS, busGeometry, paintedCar, TRUCK_DIMS, truckGeometry, wheelsOf } from '../world/Cars';
-import { box, CAR_DIMS, lampGeometry, MATTE, merge, METAL, part, signalGeometry } from '../world/Props';
+import { box, CAR_DIMS, lampGeometry, MATTE, merge, METAL, part, signalGeometry, tankGeometry } from '../world/Props';
 import { fracture, type FractureModel, type Seed } from './Fracture';
 
-/** What can be smashed: vehicles 0..6 (types as in Traffic.ts), traffic lights, street lamps. */
+/**
+ * What can be smashed: vehicles 0..6 (types as in Traffic.ts), traffic lights, street lamps,
+ * water tanks, billboards (5 pictures) and hanging signs (5 words).
+ */
 export const SIGNAL = 7;
 export const LAMP_POST = 8;
-export const KINDS = 9;
+export const TANK = 9;
+export const BILL = 10;
+export const BLADE = 15;
+export const KINDS = 20;
+/** thin things bolted to the ground */
+export const isPole = (kind: number) => kind === SIGNAL || kind === LAMP_POST;
 const BUS = 5;
 const TRUCK = 6;
 
@@ -16,7 +25,16 @@ const cache: (FractureModel | undefined)[] = [];
 
 /** The model of a kind of thing, already cut into pieces (made once, then kept). */
 export function modelOf(kind: number): FractureModel {
-  return (cache[kind] ??= kind === SIGNAL ? signalModel() : kind === LAMP_POST ? lampModel() : vehicleModel(kind));
+  return (cache[kind] ??= make(kind));
+}
+
+function make(kind: number) {
+  if (kind === SIGNAL) return signalModel();
+  if (kind === LAMP_POST) return lampModel();
+  if (kind === TANK) return tankModel();
+  if (kind >= BLADE) return bladeModel(kind - BLADE);
+  if (kind >= BILL) return billModel(kind - BILL);
+  return vehicleModel(kind);
 }
 
 /** Makes the next model that isn't ready yet; false when all are. */
@@ -132,6 +150,36 @@ function signalModel(): FractureModel {
   );
   if (!m.joints.some((j) => j.includes(HEAD))) m.joints.push([2, HEAD]); // bolted to the pole
   return m;
+}
+
+/** Four legs, a floor, and a barrel that bursts into staves. */
+function tankModel(): FractureModel {
+  const seeds: Seed[] = [];
+  for (const x of [-1.3, 1.3]) for (const z of [-1.3, 1.3]) seeds.push({ at: [x, 1.2, z], mass: 45 });
+  seeds.push({ at: [0, 3.0, 0], mass: 160, tough: 1.3 });
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    // (cut at uneven heights, or it would break like a cake)
+    const y = 4.6 + (i % 3) * 0.35;
+    seeds.push({ at: [Math.sin(a) * 2, y - 0.9, Math.cos(a) * 2], mass: 42 }, { at: [Math.sin(a + 0.3) * 2, y + 0.75, Math.cos(a + 0.3) * 2], mass: 38 });
+  }
+  for (const [x, z] of [[-0.8, -0.5], [0.9, -0.3], [0, 0.9]]) seeds.push({ at: [x, 7.1, z], mass: 45 });
+  return fracture(tankGeometry(), seeds, 0, 0.09);
+}
+
+function billModel(v: number): FractureModel {
+  const seeds: Seed[] = [];
+  for (let i = 0; i < 6; i++) for (let k = 0; k < 3; k++) seeds.push({ at: [-4.4 + i * 1.76 + (k % 2 ? 0.45 : -0.25), 2.9 + k * 1.8 + (i % 2 ? 0.3 : -0.2), 0.05], mass: 36 });
+  for (const x of [-4, 0, 4]) seeds.push({ at: [x, 0.9, -0.5], mass: 50, tough: 1.4 });
+  return fracture(billGeometry(v, false), seeds, 0, 0.03);
+}
+
+function bladeModel(v: number): FractureModel {
+  const h = bladeHeight(v);
+  const n = Math.round(h / 1.05);
+  const seeds: Seed[] = [];
+  for (let i = 0; i < n; i++) seeds.push({ at: [0, ((i + 0.5) / n) * h, i % 2 ? 0.95 : 1.4], mass: 22 });
+  return fracture(bladeGeometry(v), seeds, 0, 0.03);
 }
 
 function lampModel(): FractureModel {

@@ -132,6 +132,38 @@ export const CONFIG = {
     forgetDistance: 330, // ...once you are this far away
   },
 
+  // fighting with your own hands (see combat/Moves.ts)
+  moves: {
+    grab: {
+      reach: 11, // how far away you can pull a car (or a broken drone) to you (m)
+      time: 0.32, // seconds until it is in your hands
+      heavy: 0.78, // you fly at this share of your speed with a car in your hands
+      speed: 85, // how fast a car leaves your hands (m/s); a bus is slower
+      damage: 110, // a car in the face: more than a drone has
+      blast: 7.5, // what it hits blows up: hurts this far round (m)...
+      blastDamage: 60, // ...this much next to it
+    },
+    slam: {
+      speed: 105, // the dive (m/s)
+      accel: 330,
+      minHeight: 5, // no dive from lower than this (m)
+      radius: 27, // the shock wave reaches this far...
+      damage: 85, // ...hurts drones this much right beside you...
+      push: 34, // ...and throws them this fast (m/s)
+      cooldown: 2.2,
+    },
+    punch: {
+      reach: 38, // drones this near can be dashed at (m)
+      cone: 0.85, // ...this far off the crosshair (rad)
+      speed: 115, // the dash (m/s, faster than the drone flies)
+      accel: 1500,
+      time: 0.55, // gives up after this long (s)
+      damage: 50, // two punches break a drone
+      push: 42, // it flies off at this speed (m/s)
+      cooldown: 0.6,
+    },
+  },
+
   // plates torn off the armor (see player/SuitDamage.ts)
   armor: {
     plateHealth: 0.4, // about this much damage (1 = a crash at ~80 m/s) tears a plate off

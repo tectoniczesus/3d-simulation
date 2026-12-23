@@ -27,6 +27,8 @@ interface Item {
 export interface Dressing {
   items: Item[];
   boxes: AABB[];
+  /** which of those boxes are signs that can be knocked down: box -> item */
+  signs: Map<number, number>;
 }
 
 /** footprint (x, z) and height when facing +z; solid = the hero can stand on it or hit it */
@@ -58,6 +60,7 @@ const BLADES = 5;
 export function dressCity(layout: CityLayout): Dressing {
   const items: Item[] = [];
   const boxes: AABB[] = [];
+  const signOf = new Map<number, number>();
   const key = (y: number) => Math.round(y * 50);
   // everything already standing on a roof, by the height it stands at
   const taken = new Map<number, { minX: number; maxX: number; minZ: number; maxZ: number }[]>();
@@ -100,6 +103,7 @@ export function dressCity(layout: CityLayout): Dressing {
         items.push({ kind: `bill${Math.floor(roll() * BILLS)}`, x, y, z, yaw: Math.atan2(ox, oz), s: 1, c: 0xffffff });
         const r = { minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd };
         take(y, r);
+        signOf.set(boxes.length, items.length - 1);
         boxes.push({ ...r, minX: x - (ox ? 0.35 : hw), maxX: x + (ox ? 0.35 : hw), minZ: z - (ox ? hd : 0.35), maxZ: z + (ox ? hd : 0.35), minY: y, maxY: y + 7.4 });
       }
     }
@@ -117,6 +121,11 @@ export function dressCity(layout: CityLayout): Dressing {
         s: 1,
         c: 0xffffff,
       });
+      const it = items[items.length - 1];
+      const mx = it.x + ox * 1.15;
+      const mz = it.z + oz * 1.15;
+      signOf.set(boxes.length, items.length - 1);
+      boxes.push({ minX: mx - (ox ? 0.78 : 0.2), maxX: mx + (ox ? 0.78 : 0.2), minZ: mz - (oz ? 0.78 : 0.2), maxZ: mz + (oz ? 0.78 : 0.2), minY: it.y, maxY: it.y + bladeHeight(+it.kind.slice(-1)) });
     }
 
     // fire escapes and window coolers on the brick and plaster fronts (bays and storeys as in pGrid)
@@ -169,11 +178,15 @@ export function dressCity(layout: CityLayout): Dressing {
       }
     }
   }
-  return { items, boxes };
+  return { items, boxes, signs: signOf };
 }
 
 export function addDressingCollision(world: World, d: Dressing) {
-  for (const b of d.boxes) world.addBox(b);
+  d.boxes.forEach((b, i) => {
+    const box = world.addBox(b);
+    const sign = d.signs.get(i);
+    if (sign !== undefined) world.signBox.set(box, sign);
+  });
 }
 
 // ------------------------------------------------------------------------------------------
@@ -244,7 +257,7 @@ function poster(v: number, k: number): THREE.BufferGeometry[] {
     ...word('NOMI', -4.5, 2.4, 0.33, z(3), 0xffd27a), ...word('BAR', -4.5, 0.8, 0.22, z(3), 0xf2e2c4),
   ];
 }
-function billGeometry(v: number, low: boolean) {
+export function billGeometry(v: number, low: boolean) {
   const g = poster(v, low ? 0.5 : 0.05).map((q) => q.translate(0, 2.2, 0));
   const steel = 0x3a3a4c;
   g.push(part(box(10.5, 5.5, 0.3, 0, 4.7, 0), 0x4a4660, MATTE));
@@ -262,11 +275,12 @@ function billGeometry(v: number, low: boolean) {
 const BLADE = [
   ['HOTEL', 0xff5a4a, 0x3a2448], ['CAFE', 0xffc860, 0x4a2a30], ['BOOKS', 0x7fe0c0, 0x23405a], ['CLUB', 0xff6ab0, 0x2c2050], ['PIZZA', 0xffe7b0, 0xa83a30],
 ] as const;
+export const bladeHeight = (v: number) => BLADE[v][0].length * 0.28 * 6 + 0.5;
 /** A sign standing out from the wall (+z), its letters one above the other on both sides. */
-function bladeGeometry(v: number) {
+export function bladeGeometry(v: number) {
   const [text, ink, back] = BLADE[v];
   const u = 0.28;
-  const H = text.length * u * 6 + 0.5;
+  const H = bladeHeight(v);
   const g = [part(box(0.3, H, 1.5, 0, H / 2, 1.15), back, MATTE), part(box(0.12, 0.12, 0.6, 0, 0.6, 0.2), 0x3a3a4c, METAL), part(box(0.12, 0.12, 0.6, 0, H - 0.6, 0.2), 0x3a3a4c, METAL)];
   // a lit tube round the edge
   for (const [h, d, y, z] of [[0.09, 1.6, 0, 1.15], [0.09, 1.6, H, 1.15], [H, 0.09, H / 2, 0.38], [H, 0.09, H / 2, 1.92]]) g.push(part(box(0.36, h, d, 0, y, z), ink, NEON));
@@ -414,6 +428,8 @@ function tuft(flowers: boolean) {
 /** Builds the meshes. Call before restyleCity, so they get the painterly materials too. */
 export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressing, mats: PropMaterials) {
   const sets: ChunkedSet[] = [];
+  /** sign -> the set that draws it, and its number there */
+  const drawn = new Map<Item, { set: ChunkedSet; k: number }>();
   const up = new THREE.Vector3(0, 1, 0);
   const q = new THREE.Quaternion();
   const at = (x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, c: number) => ({
@@ -429,6 +445,7 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
   for (const [kind, list] of by) {
     const placed = list.map((i) => at(i.x, i.y, i.z, i.yaw, i.s, i.s, i.s, i.c));
     const v = +kind.slice(-1);
+    const sign = kind.startsWith('bill') || kind.startsWith('blade');
     if (kind.startsWith('bill')) sets.push(new ChunkedSet(scene, billGeometry(v, false), billGeometry(v, true), mats.still, placed, 180, 1000, true, 480));
     else if (kind.startsWith('blade')) sets.push(new ChunkedSet(scene, bladeGeometry(v), null, mats.still, placed, 420, 0, false, 480));
     else {
@@ -437,6 +454,7 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
       if (kind === 'cooler') sets.push(new ChunkedSet(scene, g, null, mats.still, placed, 110, 0, false, 160));
       else sets.push(new ChunkedSet(scene, g, g, mats.still, placed, kind === 'chimney' ? 150 : 60, kind === 'chimney' ? 500 : 210, true, 240));
     }
+    if (sign) list.forEach((it, k) => drawn.set(it, { set: sets[sets.length - 1], k }));
   }
 
   // raised edges round every roof, standing a little proud of the wall
@@ -477,5 +495,5 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
     }
   }
   sets.push(new ChunkedSet(scene, tuft(false), null, mats.wind, grass, 90, 0, false, 70), new ChunkedSet(scene, tuft(true), null, mats.wind, flowers, 90, 0, false, 70));
-  return { sets, update: (cam: THREE.Vector3) => sets.forEach((s) => s.update(cam)) };
+  return { sets, drawn, update: (cam: THREE.Vector3) => sets.forEach((s) => s.update(cam)) };
 }

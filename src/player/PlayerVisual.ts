@@ -1182,9 +1182,16 @@ export class PlayerVisual {
     if (player.aimTime > 0) {
       const right = player.aimHand > 0;
       (right ? this.elbowR : this.elbowL).set(0);
-      this.hands[right ? 1 : 0].curl = 0.05;
-      if (right) flexR = 1;
-      else flexL = 1;
+      this.hands[right ? 1 : 0].curl = player.fist ? 1.5 : 0.05;
+      if (right) flexR = player.fist ? 0 : 1;
+      else flexL = player.fist ? 0 : 1;
+    }
+    // both arms up under whatever is carried, palms against it
+    if (player.hold) {
+      this.elbowL.set(0);
+      this.elbowR.set(0);
+      this.hands[0].curl = this.hands[1].curl = 0.3;
+      flexL = flexR = 0.9;
     }
     // wrist: bend the hand back so the palm faces along the forearm (thruster out)
     this.hands[0].wrist.set(0.05, 0, -(Math.PI / 2) * flexL);
@@ -1530,12 +1537,18 @@ export class PlayerVisual {
 
   /** The shooting arm points at the target (overrides the pose for that arm). */
   private aimArm(dt: number, player: Player) {
-    if (player.aimTime <= 0) return;
-    const joint = player.aimHand > 0 ? this.shoulderR : this.shoulderL;
+    if (player.hold) {
+      this.pointArm(dt, this.shoulderL, player.hold, -0.55);
+      this.pointArm(dt, this.shoulderR, player.hold, 0.55);
+    } else if (player.aimTime > 0) this.pointArm(dt, player.aimHand > 0 ? this.shoulderR : this.shoulderL, player.aimTarget, 0);
+  }
+
+  /** One arm straight at a place (side: that far off it, to the body's right). */
+  private pointArm(dt: number, joint: PlayerVisual['shoulderL'], at: THREE.Vector3, side: number) {
     const arm = joint.obj;
     this.root.updateMatrixWorld(true);
     arm.getWorldPosition(_shoulder);
-    _local.subVectors(player.aimTarget, _shoulder);
+    _local.set(side, 0, 0).applyQuaternion(this.root.quaternion).add(at).sub(_shoulder);
     arm.parent!.getWorldQuaternion(_inv).invert();
     _local.applyQuaternion(_inv).normalize();
     _aimQ.setFromUnitVectors(DOWN_Y, _local);
@@ -1670,7 +1683,7 @@ export class PlayerVisual {
     for (let ni = 0; ni < this.nozzles.length; ni++) {
       const n = this.nozzles[ni];
       // the hand that's aiming a blast isn't thrusting; the pack only lights on boost
-      n.active = on && !(n.hand !== 0 && n.hand !== 2 && player.aimTime > 0 && n.hand === player.aimHand) && (n.hand !== 2 || packOn);
+      n.active = on && !(n.hand !== 0 && n.hand !== 2 && player.aimTime > 0 && n.hand === player.aimHand) && !(player.hold && (n.hand === 1 || n.hand === -1)) && (n.hand !== 2 || packOn);
       // a damaged thruster sputters: drops out for a moment now and then
       const hp = this.nozzleHealth[ni] ?? 1;
       if (n.active && hp < 0.7 && Math.random() < (0.7 - hp) * 0.35) n.active = false;

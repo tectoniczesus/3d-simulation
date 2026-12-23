@@ -20,6 +20,7 @@ const CONTROLS = `
   <div><b>Left click</b> repulsor blast · <b>hold</b> to charge a big one · <b>Right click</b> aim</div>
   <div><b>1</b> repulsor · <b>2</b> cannon (hold; don't let it overheat) · <b>3</b> cutting beam (hold) · <b>4</b> shock grenade · or the <b>mouse wheel</b></div>
   <div><b>Q</b> rockets: look toward a drone and they lock on by themselves · <b>E</b> flares: draw off rockets chasing you</div>
+  <div><b>T</b> grab a car or a broken drone, <b>T</b> or <b>left click</b> to throw it · <b>X</b> in the air: dive and slam the ground · <b>Z</b> dash and punch a drone</div>
   <div><b>B</b> drones off / on · rockets and flares refill by themselves · drones can be destroyed, you can't</div>
   <div>Blast the ground to launch yourself · blasts push you back (recoil)</div>
   <div><b>F</b> cut / relight thrusters · <b>Space</b> while falling: relight</div>

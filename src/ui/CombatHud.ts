@@ -67,7 +67,7 @@ export class CombatHud {
     const me = fight.hero;
     const w = me.weapons;
     for (const d of fight.drones) {
-      if (!d.alive) continue;
+      if (!d.alive || d === fight.carried) continue;
       fight.at(d, alpha, _p);
       blips.push({ x: _p.x, z: _p.z, rgb: RED, r: 5 });
       this.drone(d, _p, camera, w.target === d ? w.lock : -1);
@@ -83,6 +83,7 @@ export class CombatHud {
         this.line(ICE, 1, 2.5);
       }
     }
+    this.hands(fight, camera);
     if (this.struck > 0) {
       const g = 12 + (1 - this.struck) * 8;
       for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
@@ -225,6 +226,37 @@ export class CombatHud {
     const ty = y + 196;
     this.text('ROCKET', x, ty, 27, RED, 0.45 + 0.55 * blink, 'center', 700);
     this.text(charges > 0 ? `${Math.round(near)} M   E: FLARES` : `${Math.round(near)} M   NO FLARES, TURN HARD`, x, ty + 22, 15, INK, 0.95, 'center');
+  }
+
+  /** what your hands could do: beside the car or drone itself, and how ready each move is */
+  private hands(fight: Combat, camera: THREE.PerspectiveCamera) {
+    const c = this.c;
+    const chip = (key: string, text: string, x: number, y: number, a = 1) => {
+      this.path([x, y - 13, x + 22, y - 13, x + 22, y + 9, x, y + 9], true);
+      c.fillStyle = `rgba(30,20,52,${0.55 * a})`;
+      c.fill();
+      this.line(ICE, 0.9 * a, 1.5);
+      this.text(key, x + 11, y + 4, 15, ICE, a, 'center', 700);
+      this.text(text, x + 29, y + 4, 14, INK, a);
+    };
+    for (const h of fight.hints) {
+      if (Number.isNaN(h.at.x)) {
+        chip(h.key, h.text, this.W / 2 + 34, this.H / 2 + 34);
+        continue;
+      }
+      const s = this.onScreen(h.at, camera, { x: 0, y: 0 });
+      if (s) chip(h.key, h.text, s.x + (h.key === 'Z' ? 34 : -11), s.y + (h.key === 'Z' ? 30 : 0));
+    }
+    ['T GRAB', 'X SLAM', 'Z PUNCH'].forEach((name, i) => {
+      const x = this.W / 2 - 98 + i * 98;
+      const y = this.H - 62 - 76;
+      const v = fight.ready[i];
+      this.text(name, x, y, 13, v >= 1 ? INK : AMBER, v >= 1 ? 0.95 : 0.6, 'center');
+      if (v > 0 && v < 1) {
+        c.fillStyle = `rgba(${AMBER},0.9)`;
+        c.fillRect(x - 30, y + 4, 60 * v, 2);
+      }
+    });
   }
 
   /** bottom middle: rockets, flares, score */

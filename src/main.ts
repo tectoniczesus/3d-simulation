@@ -30,7 +30,8 @@ import { restyleHero } from './style/hero';
 import { buildHarbor } from './style/Harbor';
 import { Traffic } from './world/Traffic';
 import { Wreckage } from './physics/Wreckage';
-import { prepareNext, SIGNAL } from './physics/models';
+import { Moves } from './combat/Moves';
+import { BILL, prepareNext, SIGNAL, TANK } from './physics/models';
 import { Shards, Streaks } from './fx/Shards';
 import { ARMS, BEAM, CANNON, Combat, level, SHOCK } from './combat/Combat';
 
@@ -92,7 +93,7 @@ const bridge = buildBridge(scene, layout.landHalf);
 const harbor = buildHarbor(scene, layout.landHalf, city.props.mats);
 const traffic = new Traffic(scene, layout, city.props.mats);
 // cars and street lights break when something hits them hard enough
-const wreckage = new Wreckage(scene, world, layout, city.props, traffic);
+const wreckage = new Wreckage(scene, world, layout, city.props, traffic, { items: extras.items, drawn: dressing.drawn });
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
 // people on the sidewalks
@@ -110,6 +111,8 @@ visual.applyLoadout(loadout);
 const suitDamage = new SuitDamage(world, visual, () => damageTaken);
 // the drones, and everyone's rockets and flares
 const fight = new Combat(scene, world, { player, visual, damage: suitDamage });
+// your own hands: grab and throw, ground slam, punch
+const moves = new Moves(world, fight, wreckage);
 const skyDome = new PainterlySky();
 scene.add(skyDome.mesh);
 const cam = new FollowCamera(camera, world);
@@ -214,7 +217,7 @@ player.onImpact = (speed) => {
 };
 // --- suit damage: hits land on the parts that led into them, in layers
 /** cars, lights and the like: metal, so no concrete chunks or cracked walls */
-const metalAt = (box: number) => box <= -2 || world.propBox.has(box) || world.lampBox.has(box);
+const metalAt = (box: number) => box <= -2 || world.propBox.has(box) || world.lampBox.has(box) || world.signBox.has(box);
 player.onHit = (vel, speed, brokeThrough) => {
   suitDamage.hit(vel, speed, player);
   // a hard crash leaves a crater (cracked, scorched) in whatever it hit
@@ -231,12 +234,39 @@ player.onHit = (vel, speed, brokeThrough) => {
 // --- real impacts: metal, glass, sparks and noise for whatever was smashed
 const GLASS_BIT = new THREE.Color(0xbfe0ee);
 const STEEL = new THREE.Color(0x4a4d58);
-wreckage.onSmash = ({ at, dir, force, kind, color, pieces }) => {
+const WOOD = new THREE.Color(0x6a4a32);
+const SIGN_BITS = [0xff8a3d, 0x4a4660, 0x7fd0d8, 0xff5a8a, 0xffd27a].map((h) => new THREE.Color(h));
+wreckage.onSmash = ({ at, dir, force, kind, color, pieces, fresh }) => {
   const d = at.distanceTo(camera.position);
   const k = Math.min(1, force / 80);
   const back = _d.copy(dir).multiplyScalar(-0.35).setY(0.5);
   cam.shake((8 + force * 0.7) / (1 + d / 25));
   streaks.emit(at, _v.copy(dir).multiplyScalar(6 + force * 0.12).setY(4), 25 + Math.round(k * 130), 16 + force * 0.4, 0.25, 1.0);
+  if (kind === TANK) {
+    // a barrel full of water bursts; later it's just wood hitting the ground
+    shards.burst(at, dir, 12 + Math.round(k * 26), 6 + force * 0.16, WOOD, false, 0.6);
+    dust.emit(at, _v.copy(dir).multiplyScalar(3), 8, 7, 0.7, 1.6);
+    if (!fresh) return audio.poleHit(k * 0.6, d);
+    audio.splash(d);
+    for (let i = 0; i < 7; i++) {
+      _center.set(at.x + (Math.random() - 0.5) * 3, at.y + (Math.random() - 0.4) * 2.4, at.z + (Math.random() - 0.5) * 3);
+      spray.emit(_center, _v.copy(dir).multiplyScalar(5 + Math.random() * 6).setY(1 + Math.random() * 5), 34, 8, 0.9, 2.2);
+    }
+    return;
+  }
+  if (kind >= BILL) {
+    // a lit sign: glass tubes, sparks and a dying flash
+    audio.poleHit(k + 0.1, d);
+    if (fresh) audio.glassShatter(0.15 + k * 0.3, d);
+    shards.burst(at, dir, 10 + Math.round(k * 34), 6 + force * 0.16, SIGN_BITS[kind % SIGN_BITS.length], false, 0.7);
+    shards.burst(at, dir, 10 + Math.round(k * 24), 5 + force * 0.12, GLASS_BIT, true, 0.8);
+    if (fresh) {
+      flashes.trigger(at, 0.45);
+      streaks.emit(at, _v.set(0, 3, 0), 60, 14, 0.3, 1.1);
+      if (d < 60) audio.spark();
+    }
+    return;
+  }
   if (kind >= SIGNAL) {
     audio.poleHit(k + 0.2, d);
     shards.burst(at, dir, 5 + Math.round(k * 14), 6 + force * 0.18, STEEL, false, 0.25);
@@ -478,6 +508,79 @@ fight.onDestroyed = (d, at, left) => {
   shards.burst(at, _d.set(0, 0.5, 0), 40, 14, STEEL, false, 0.6);
   if (left === 0) setTimeout(() => hud.flash('All drones down. More on the way'), 1700);
 };
+// --- your own hands
+moves.say = (text) => hud.flash(text);
+moves.onGrab = (at, heavy) => {
+  audio.clank(heavy ? 14 : 8, heavy ? 900 : 120, 0);
+  if (!heavy) return;
+  cam.shake(8);
+  dust.emit(at, _v.set(0, 2, 0), 10, 6, 0.6, 1.4);
+  people.scare(at, 25);
+};
+moves.onThrow = (at, dir) => {
+  audio.whoosh(1);
+  cam.shake(12);
+  cam.kick(5);
+  streaks.emit(at, _v.copy(dir).multiplyScalar(14), 16, 6, 0.15, 0.4);
+};
+moves.onCrash = (at, car) => {
+  const d = at.distanceTo(camera.position);
+  if (car) audio.rocketBlast(d);
+  audio.carCrash(car ? 1 : 0.5, d);
+  cam.shake((car ? 45 : 25) / (1 + d / 25));
+  flashes.trigger(at, car ? 1 : 0.6);
+  if (car) fireballs?.blast(at, _d.set(0, 1, 0), 0.9);
+  shockwaves.trigger(at, _d.set(0, 1, 0), car ? 12 : 7, 0.4);
+  streaks.emit(at, _v.set(0, 5, 0), car ? 110 : 60, 22, 0.25, 1.0);
+};
+moves.onDive = () => {
+  audio.whoosh(0.8);
+  cam.kick(9);
+  visual.ignite();
+};
+moves.onSlam = (at, power) => {
+  _p.copy(at).setY(at.y + 0.1);
+  _d.set(0, 1, 0);
+  audio.slam(power);
+  audio.sonicBoom();
+  cam.shake(45 + power * 40);
+  cam.kick(8);
+  const R = CONFIG.moves.slam.radius * (0.6 + 0.4 * power);
+  // two rings: the fast white one, and the wall of dust running after it
+  shockwaves.trigger(_p, _d, R, 0.55);
+  shockwaves.trigger(_p, _d, R * 0.55, 0.4);
+  if (world.isWater(at.x, at.z) && at.y < 0.5) {
+    for (let i = 0; i < 10; i++) spray.emit(_p, _v.set((Math.random() - 0.5) * 8, 12 + Math.random() * 10, (Math.random() - 0.5) * 8), 30, 8, 1.0, 2.4);
+    city.ocean.addWake(at.x, at.z, 14, 1);
+    return;
+  }
+  flashes.trigger(_p, 0.8);
+  craters.place(at, _d, 7 + power * 6);
+  debris.burst(_p, _d, 24, 16 + power * 6);
+  for (let i = 0; i < 28; i++) {
+    const a = (i / 28) * Math.PI * 2;
+    _center.set(at.x + Math.sin(a) * 2, at.y + 0.3, at.z + Math.cos(a) * 2);
+    dust.emit(_center, _v.set(Math.sin(a) * 19 * power, 2.2, Math.cos(a) * 19 * power), 4, 3.5, 0.9, 2.2);
+  }
+  streaks.emit(_p, _v.set(0, 8, 0), 70, 20, 0.2, 0.8);
+  // windows all round, and everyone on the pavement
+  glass.blast(_center.set(at.x, at.y + 3, at.z), R * 0.8, undefined, R * 0.6);
+  people.scare(at, 70, R * 0.75);
+};
+moves.onDash = (at, dir) => {
+  audio.whoosh(0.5);
+  cam.kick(7);
+  streaks.emit(at, _v.copy(dir).multiplyScalar(-10), 14, 5, 0.1, 0.35);
+};
+moves.onPunch = (at, dir) => {
+  audio.punch();
+  audio.armorHit(1, 0);
+  cam.shake(26);
+  flashes.trigger(at, 0.5);
+  shockwaves.trigger(at, dir, 6, 0.28);
+  streaks.emit(at, _v.copy(dir).multiplyScalar(14).setY(dir.y * 14 + 3), 90, 17, 0.2, 0.7);
+  shards.burst(at, dir, 16, 11, STEEL, false, 0.5);
+};
 fight.onGone = (at) => {
   for (let i = 0; i < 8; i++) smoke.emit(at, _v.set(0, 2, 0), 1, 2.4, 1.2, 2.4);
 };
@@ -538,8 +641,10 @@ function frame(now: number) {
     let steps = 0;
     while (acc >= STEP && steps < 10) {
       player.prevPos.copy(player.pos);
+      moves.step(STEP, input, cam);
       player.step(STEP, input, cam);
       if (fight.step(STEP, input, cam).empty) audio.dryClick();
+      moves.late(STEP);
       input.clearEdges();
       acc -= STEP;
       steps++;
@@ -574,6 +679,7 @@ function frame(now: number) {
     if (meant) cam.pullTo(meant.at, (1 - Math.exp(-CONFIG.repulsor.assistPull * dt)) * (1 - own));
   }
   cam.update(dt, mx + (garage.open ? 70 * dt : 0), my, renderPos, speed);
+  if (!paused) moves.frame(fdt, renderPos, cam);
   visual.update(fdt, player, renderPos, cam.forward);
   if (player.state !== 'ragdoll') visual.root.visible = !cam.firstPerson;
   visual.suit.hidden = cam.firstPerson;
@@ -844,6 +950,7 @@ if (import.meta.env.DEV) {
     people,
     visual,
     fight,
+    moves,
     audio,
     unpause() {
       paused = false;

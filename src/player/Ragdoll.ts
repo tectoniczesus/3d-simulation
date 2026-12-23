@@ -144,6 +144,28 @@ export class Ragdoll {
     for (const p of this.prev) p.addScaledVector(v, -(0.6 + Math.random() * 0.8) / CONFIG.physicsHz);
   }
 
+  /** Held up by the chest at a place that moves at v: the limbs swing after it. */
+  carry(at: THREE.Vector3, v: THREE.Vector3) {
+    const h = 1 / CONFIG.physicsHz;
+    this.stillTime = 0;
+    _r.lerpVectors(this.p[J.neck], this.p[J.pelvis], 0.4);
+    _r.subVectors(at, _r);
+    for (let i = 0; i < this.p.length; i++) {
+      // how it swings, about the hand; then the hand's own way
+      _v.subVectors(this.p[i], this.prev[i]);
+      if (_v.length() > 0.4) _v.setLength(0.4);
+      _v.lerp(_w.copy(v).multiplyScalar(h), 0.12);
+      this.p[i].add(_r);
+      this.prev[i].copy(this.p[i]).sub(_v);
+    }
+  }
+
+  /** Every joint moves at v from now on. */
+  launch(v: THREE.Vector3) {
+    this.stillTime = 0;
+    for (let i = 0; i < this.p.length; i++) this.prev[i].copy(this.p[i]).addScaledVector(v, -(0.94 + Math.random() * 0.12) / CONFIG.physicsHz);
+  }
+
   step(dt: number, world: World) {
     const R = CONFIG.ragdoll;
     this.time += dt;

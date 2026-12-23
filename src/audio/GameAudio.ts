@@ -355,6 +355,34 @@ export class GameAudio {
     this.burst('highpass', 4500, 1500, 0.25, 0.4 * att, 0.001);
     for (let i = 0; i < 7; i++) setTimeout(() => this.burst('bandpass', 2600 + Math.random() * 3000, 900, 0.04, 0.25 * att, 0.001), 90 + i * 55 + Math.random() * 40);
   }
+  /** something big swung through the air */
+  whoosh(power: number) {
+    this.burst('bandpass', 420, 1500 + power * 900, 0.28 + power * 0.15, 0.25 + power * 0.3, 0.07);
+  }
+
+  /** a steel fist */
+  punch() {
+    this.tone('sine', 150, 38, 0.22, 0.9);
+    this.burst('lowpass', 1500, 140, 0.16, 0.8, 0.001);
+    this.ring(260 + Math.random() * 50, [1, 1.7, 2.9], 0.3, 0.22);
+  }
+
+  /** fists first into the street */
+  slam(power: number) {
+    this.tone('sine', 95, 22, 0.9, 0.7 + power * 0.4);
+    this.tone('triangle', 60, 26, 0.5, 0.5 * power);
+    this.burst('lowpass', 1800, 50, 1.1, 0.9, 0.002);
+    for (let i = 0; i < 8; i++) setTimeout(() => this.burst('bandpass', 500 + Math.random() * 1400, 300, 0.09, 0.22 * power, 0.002), 120 + i * 70 + Math.random() * 60);
+  }
+
+  /** a tank full of water comes down */
+  splash(distance: number) {
+    const att = 1 / (1 + distance / 45);
+    this.burst('lowpass', 2600, 300, 1.5, 0.8 * att, 0.02);
+    this.burst('highpass', 2500, 5000, 0.9, 0.25 * att, 0.05);
+    for (let i = 0; i < 5; i++) setTimeout(() => this.burst('bandpass', 500 + Math.random() * 700, 250, 0.07, 0.35 * att, 0.002), i * 45); // staves cracking
+  }
+
   /** overheated, or empty */
   hiss() {
     this.burst('highpass', 4200, 2200, 0.5, 0.2, 0.01);
