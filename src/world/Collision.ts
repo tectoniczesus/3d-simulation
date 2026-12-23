@@ -132,10 +132,12 @@ export class World {
         if (pos.y + h < b.minY || pos.y > b.maxY) return;
         // low steps (curbs): stand up onto them instead of being stopped
         const step = b.maxY - pos.y;
-        if (step > 0 && step <= STEP_HEIGHT && b.minY <= pos.y + 0.01) {
+        // (not while still rising: a hop clears the lip by itself)
+        if (step > 0 && step <= STEP_HEIGHT && b.minY <= pos.y + 0.01 && vel.y <= 0.5) {
           const ox = pos.x - clamp(pos.x, b.minX, b.maxX);
           const oz = pos.z - clamp(pos.z, b.minZ, b.maxZ);
-          if (ox * ox + oz * oz < r * r * 0.36) {
+          // (the same reach as a wall contact, so a curb never deflects you into the air)
+          if (ox * ox + oz * oz < r * r) {
             pos.y = b.maxY;
             if (vel.y < 0) vel.y = 0;
             out.ground = true;
@@ -223,6 +225,23 @@ export class World {
       if (out.wallNormal.lengthSq() < 1e-6) out.wall = false;
       else out.wallNormal.normalize();
     }
+  }
+
+  /**
+   * Top of the highest thing to stand on under (x, z) within radius r, no higher than
+   * fromY and no more than drop below it. Null if there is nothing that near.
+   */
+  floorY(x: number, z: number, r: number, fromY: number, drop: number): number | null {
+    let best = -Infinity;
+    const gy = this.groundY(x, z);
+    if (gy <= fromY + 1e-3) best = gy;
+    this.query(x - r, z - r, x + r, z + r, (b) => {
+      if (b.maxY > fromY + 1e-3 || b.maxY <= best) return;
+      const ox = x - clamp(x, b.minX, b.maxX);
+      const oz = z - clamp(z, b.minZ, b.maxZ);
+      if (ox * ox + oz * oz < r * r) best = b.maxY;
+    });
+    return best >= fromY - drop ? best : null;
   }
 
   /**

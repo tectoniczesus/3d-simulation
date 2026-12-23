@@ -16,6 +16,10 @@ export const CONFIG = {
     airDrag: 0.0099, // quadratic drag -> ~55 m/s terminal velocity
     momentumFriction: 14, // how fast speed above sprint speed fades on the ground
     vaultHeight: 1.4, // small ledges up to this height are hopped over instead of climbed
+    hopClearance: 0.2, // a hop peaks this far above the ledge
+    hopMinSpeed: 3, // and always carries you at least this fast onto it
+    stepDown: 0.35, // walking off a drop this small keeps your feet on the ground (curbs)
+    maxMoveStep: 0.3, // the body never moves further than this between collision checks (no tunnelling)
   },
 
   fall: {
@@ -88,8 +92,13 @@ export const CONFIG = {
     boomShatterRadius: 40, // a boom next to buildings blows out windows this far around
     shockSpeed: 140, // m/s: how fast the shock front spreads (windows break as it arrives)
     boomShatterNear: 18, // ...but only if a building is at most this close when it happens
-    crashSpeed: 40, // hitting something harder than this while powered = ragdoll
+    crashSpeed: 40, // hitting something harder than this while powered = ragdoll...
+    crashGraze: 0.5, // ...if more than this share of your speed goes into it (0.5 = steeper than 30 degrees)...
+    crashHardSpeed: 85, // ...or if it goes in this hard at any angle
     bounce: 0.35,
+    scrapeFriction: 0.35, // speed along a surface lost per m/s pressed into it (grazes scrape)
+    scrapeSpeed: 25, // only scrape above this speed; slower contact slides freely
+    heroLandingCancel: 0.3, // after this long in a hero landing, WASD runs out of it
     heroLandingSpeed: 7, // powered landings harder than this get the hero landing
     heroLandingTime: 0.55,
   },
@@ -111,6 +120,45 @@ export const CONFIG = {
     settleSpeed: 1.2,
     getUpDelay: 0.6, // seconds before Space can get you up
     settleHint: 1.0, // show "press Space" after lying still this long
+    hinge: 0.5, // how firmly knees and elbows are pushed back the right way each solver pass
+    maxMoveStep: 0.3, // joints never move further than this between collision checks
+    restDamping: 0.08, // extra speed lost per step when nearly still, so it doesn't shiver
+    sleepAfter: 2, // seconds of lying still before it stops simulating
+  },
+
+  // the hero's body animation (nothing here changes where you go)
+  motion: {
+    cadenceWalk: 1.8, // footsteps per second when creeping...
+    cadenceRun: 3.0, // ...at walking speed (7 m/s)...
+    cadenceSprint: 4.2, // ...and flat out
+    stanceLength: 0.64, // furthest the ground moves under a planted boot (m)
+    stanceShare: 0.62, // most of a stride a boot stays down (slow walking)
+    footApart: 0.13, // boots this far either side of the centre line
+    idleStagger: 0.06, // standing: left boot this far ahead, right as far back
+    sideApart: 0.05, // extra room between the boots when side-stepping...
+    sideShorten: 0.05, // ...which also takes this much shorter steps
+    hipTwist: 1.45, // shooting on the move, the hips turn this far (rad) toward where you're going
+    liftWalk: 0.13, // how high the swinging boot comes up walking...
+    liftSprint: 0.4, // ...and sprinting
+    heelKick: 0.16, // sprinting: the boot trails up behind, then reaches forward (m)
+    stepTime: 0.17, // a settling or turning step while standing takes this long
+    stepTrigger: 0.11, // standing: step when a boot is this far from where it belongs
+    leanPerAccel: 0.0034, // body lean (rad) per m/s^2 of speeding up, stopping or turning
+    leanMax: 0.22,
+    leanRate: 9, // how quickly the lean follows
+    sprintLean: 0.12, // steady forward lean at full sprint
+    landDipPerSpeed: 0.022, // hips sink this much (m) per m/s of touchdown speed
+    landDipMax: 0.32,
+    kneeSpring: 14, // how quickly the knees give and recover (1/s)
+    stepSmooth: 14, // how quickly the body catches up after a curb (1/s)
+    legBlendTime: 0.12, // after a touchdown, the legs take this long to find the ground
+    runCrouch: 0.015, // hips this much lower at a full sprint (m)
+    stepBounce: 0.03, // hips rise and fall this much with each step (m)
+    heroDipMin: 0.2, // hero landing crouch depth: at least this...
+    heroDipMax: 0.45, // ...at most this
+    takeoffDip: 0.24, // crouch before the push off the ground (m)
+    takeoffTime: 0.3, // crouch + push takes this long; you lift off at once
+    getUpTime: 0.75, // rising from a ragdoll takes this long
   },
 
 
@@ -127,6 +175,9 @@ export const CONFIG = {
     fovPerSpeed: 0.4,
     maxFov: 108,
     sensitivity: 0.0022,
+    follow: 30, // how tightly the camera follows you (1/s)
+    stepEase: 12, // how quickly a sudden step up or down is smoothed out (1/s)
+    pullOutRate: 6, // after something passes in front, ease back out this fast (1/s)
   },
 
   graphics: {
