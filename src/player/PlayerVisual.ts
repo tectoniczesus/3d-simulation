@@ -1182,9 +1182,9 @@ export class PlayerVisual {
     if (player.aimTime > 0) {
       const right = player.aimHand > 0;
       (right ? this.elbowR : this.elbowL).set(0);
-      this.hands[right ? 1 : 0].curl = player.fist ? 1.5 : 0.05;
-      if (right) flexR = player.fist ? 0 : 1;
-      else flexL = player.fist ? 0 : 1;
+      this.hands[right ? 1 : 0].curl = 0.05;
+      if (right) flexR = 1;
+      else flexL = 1;
     }
     // both arms up under whatever is carried, palms against it
     if (player.hold) {

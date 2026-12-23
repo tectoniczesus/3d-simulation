@@ -46,13 +46,11 @@ export interface BodyHit {
   who: unknown;
 }
 
-/** Thrown forward by a dive or a dash, instead of flying by hand (see combat/Moves.ts). */
+/** Thrown forward by a dive, instead of flying by hand (see combat/Moves.ts). */
 export interface Rush {
   /** the speed it is heading for, and how hard it gets there (m/s^2) */
   vel: THREE.Vector3;
   accel: number;
-  /** a dive: ends in a slam on the ground */
-  slam: boolean;
   time: number;
   /** fastest so far */
   peak: number;
@@ -194,8 +192,6 @@ export class Player {
   onSlam: (speed: number) => void = () => {};
   /** both hands reach for this (something carried) */
   hold: THREE.Vector3 | null = null;
-  /** the aiming hand is a fist */
-  fist = false;
   /** aim assist: the middle of whoever is close enough to the crosshair to be meant */
   assist: (view: View) => THREE.Vector3 | null = () => null;
 
@@ -351,22 +347,20 @@ export class Player {
     }
   }
 
-  /** Off in a dive or a dash. */
-  startRush(vel: THREE.Vector3, accel: number, slam: boolean): Rush {
+  /** Off in a dive. */
+  startRush(vel: THREE.Vector3, accel: number): Rush {
     this.bank = 0;
     this.charging = false;
     this.charge = 0;
     if (this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') this.pos.y += 0.05;
     this.setState('flight');
     this.brakeBlend = 0;
-    return (this.rush = { vel: vel.clone(), accel, slam, time: 0, peak: 0, blocked: false });
+    return (this.rush = { vel: vel.clone(), accel, time: 0, peak: 0, blocked: false });
   }
 
-  /** Back to flying by hand, at this speed. */
-  endRush(vel: THREE.Vector3, hover: boolean) {
+  /** Back to flying by hand. */
+  endRush() {
     this.rush = null;
-    this.vel.copy(vel);
-    this.setState(hover ? 'hover' : 'flight');
   }
 
   /** Nothing knocks you out on the way: walls are slid along, cars and signs burst. */
@@ -396,7 +390,7 @@ export class Player {
         continue;
       }
       if (_part.wall) r.blocked = true;
-      if (!r.slam || !_part.ground) continue;
+      if (!_part.ground) continue;
       const speed = Math.max(r.peak * 0.9, _before.length()); // (a car in the way doesn't soften it)
       this.rush = null;
       this.vel.set(0, 0, 0);

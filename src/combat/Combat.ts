@@ -62,8 +62,8 @@ export class Combat {
   handsFull = false;
   /** what your hands could do right now, shown beside it (see Moves.ts) */
   readonly hints: { at: THREE.Vector3; key: string; text: string }[] = [];
-  /** grab, slam, punch: 0..1, how ready each is */
-  readonly ready = [1, 1, 1];
+  /** grab, slam: 0..1, how ready each is */
+  readonly ready = [1, 1];
   /** the drone in your hands, if any: you don't aim at that one */
   carried: Fighter | null = null;
   /** B turns the drones on and off */
@@ -392,7 +392,7 @@ export class Combat {
     this.onHurt(force, from);
   }
 
-  /** Hit with a fist, a car or the ground itself: hurts, breaks armor and sends it flying. */
+  /** Hit with a car or the ground itself: hurts, breaks armor and sends it flying. */
   bash(d: Drone, amount: number, at: THREE.Vector3, push: THREE.Vector3, stun = 0) {
     if (this.parked(d)) return;
     const dir = push.clone().normalize();

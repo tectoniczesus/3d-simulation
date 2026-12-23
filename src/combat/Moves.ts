@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Controls } from '../core/Input';
 import { J } from '../player/Ragdoll';
-import type { Player, Rush, View } from '../player/Player';
+import type { Player, View } from '../player/Player';
 import type { Piece, Wreckage } from '../physics/Wreckage';
 import { makeRayHit, type World } from '../world/Collision';
 import type { Combat, Drone } from './Combat';
@@ -10,7 +10,7 @@ import { chest } from './Fighter';
 
 /**
  * Fighting with your own hands. T picks up a car or a broken drone and throws it at whoever
- * you look at, X dives and slams into the ground, Z dashes at a drone and punches it.
+ * you look at, X dives and slams into the ground.
  */
 
 const M = CONFIG.moves;
@@ -42,13 +42,9 @@ export class Moves {
   load: Load | null = null;
   private thrown: Thrown[] = [];
   private slamRest = 0;
-  private punchRest = 0;
-  private punch: { who: Drone | null; rush: Rush; flying: boolean; way: THREE.Vector3; before: number } | null = null;
-  private hand = 1;
   private look = 0;
-  /** what you could pick up / punch now */
+  /** what you could pick up now */
   private near: { at: THREE.Vector3; take: () => Load | null } | null = null;
-  private mark: Drone | null = null;
   private diveFrom = 0;
   private readonly player: Player;
   /** where the load is held: moves with the view */
@@ -67,8 +63,6 @@ export class Moves {
   onDive: () => void = () => {};
   /** power 0..1 */
   onSlam: (at: THREE.Vector3, power: number) => void = () => {};
-  onDash: (at: THREE.Vector3, dir: THREE.Vector3) => void = () => {};
-  onPunch: (at: THREE.Vector3, dir: THREE.Vector3) => void = () => {};
   say: (text: string) => void = () => {};
 
   constructor(
@@ -84,10 +78,7 @@ export class Moves {
   step(dt: number, input: Controls, view: View) {
     const p = this.player;
     this.slamRest -= dt;
-    this.punchRest -= dt;
-    p.fist = !!this.punch || (p.fist && p.aimTime > 0);
     const limp = p.state === 'ragdoll';
-    if (limp) this.punch = null;
 
     // --- grab and throw
     if (this.load) {
@@ -106,14 +97,10 @@ export class Moves {
 
     // --- dive
     if (!limp && !p.rush && !this.load && input.wasPressed('KeyX')) this.dive(view);
-    if (p.rush?.slam) {
+    if (p.rush) {
       this.steerDive(view, dt);
-      if (p.rush.time > 7) p.endRush(p.vel, false);
+      if (p.rush.time > 7) p.endRush();
     }
-
-    // --- punch
-    if (!limp && !p.rush && !this.load && this.punchRest <= 0 && input.wasPressed('KeyZ')) this.dash(view);
-    if (this.punch) this.swing();
   }
 
   /** After everyone has moved: a drone in your hands goes where you go. */
@@ -170,20 +157,16 @@ export class Moves {
     if (this.look <= 0) {
       this.look = 0.12;
       if (!l) this.search(view);
-      this.mark = l || p.rush ? null : this.target(view);
     }
     const h = this.fight.hints;
     h.length = 0;
     if (p.state !== 'ragdoll' && !p.rush) {
       if (l && l.time > M.grab.time) h.push({ at: _none, key: 'T', text: 'THROW' });
       else if (!l && this.near) h.push({ at: this.near.at, key: 'T', text: 'GRAB' });
-      if (this.mark?.alive && this.punchRest <= 0) h.push({ at: chest(this.mark, this.markAt), key: 'Z', text: 'PUNCH' });
     }
     this.fight.ready[0] = l ? 1 : this.near ? 1 : 0;
     this.fight.ready[1] = l ? 0 : THREE.MathUtils.clamp(1 - this.slamRest / M.slam.cooldown, 0, 1);
-    this.fight.ready[2] = l ? 0 : THREE.MathUtils.clamp(1 - this.punchRest / M.punch.cooldown, 0, 1);
   }
-  private readonly markAt = new THREE.Vector3();
 
   // ---------------------------------------------------------------- grab and throw
   private search(view: View) {
@@ -265,7 +248,6 @@ export class Moves {
     }
     this.thrown.push({ piece: l.piece, drone: l.drone, at: from.clone(), vel, age: 0 });
     // the arms follow through
-    p.fist = false;
     p.aimHand = 1;
     p.aimTime = 0.35;
     p.aimTarget.copy(from).addScaledVector(dir, 60);
@@ -336,7 +318,7 @@ export class Moves {
       return;
     }
     this.diveFrom = p.pos.y;
-    p.startRush(this.diveWay(view, _c).multiplyScalar(M.slam.speed), M.slam.accel, true);
+    p.startRush(this.diveWay(view, _c).multiplyScalar(M.slam.speed), M.slam.accel);
     this.onDive();
   }
 
@@ -380,87 +362,6 @@ export class Moves {
     this.onSlam(at, power);
   }
 
-  // ---------------------------------------------------------------- the punch
-  /** The drone you would punch: near, ahead, and nothing in between. */
-  private target(view: View): Drone | null {
-    const from = chest(this.fight.hero, new THREE.Vector3());
-    let who: Drone | null = null;
-    let best = Infinity;
-    for (const d of this.fight.drones) {
-      if (!d.alive) continue;
-      const far = chest(d, _a).distanceTo(from);
-      if (far > M.punch.reach) continue;
-      const off = _b.subVectors(_a, view.position).angleTo(view.forward);
-      if (off > M.punch.cone && far > 5) continue;
-      const score = far * (0.4 + off);
-      if (score >= best) continue;
-      _b.subVectors(_a, from).normalize();
-      if (this.world.raycast(from, _b, far - 1, _hit)) continue;
-      best = score;
-      who = d;
-    }
-    return who;
-  }
-
-  private dash(view: View) {
-    const p = this.player;
-    const who = this.target(view);
-    const before = p.vel.length();
-    const flying = p.state === 'flight';
-    const from = chest(this.fight.hero, new THREE.Vector3());
-    const way = who ? chest(who, new THREE.Vector3()).sub(from).normalize() : view.forward.clone();
-    // (no one there: a short lunge, good enough for a parked car)
-    const vel = who ? way.clone().multiplyScalar(M.punch.speed).add(who.player.vel) : way.clone().multiplyScalar(Math.max(44, p.vel.dot(way)));
-    this.hand = -this.hand;
-    this.punch = { who, rush: p.startRush(vel, M.punch.accel, false), flying, way, before };
-    p.fist = true;
-    this.aim(from, way);
-    this.onDash(from, way);
-  }
-
-  private aim(from: THREE.Vector3, way: THREE.Vector3) {
-    const p = this.player;
-    p.aimHand = this.hand;
-    p.aimTime = 0.3;
-    p.aimTarget.copy(from).addScaledVector(way, 40);
-  }
-
-  private swing() {
-    const u = this.punch!;
-    const p = this.player;
-    if (p.rush !== u.rush) {
-      this.punch = null; // knocked out of it
-      return;
-    }
-    const from = chest(this.fight.hero, new THREE.Vector3());
-    const d = u.who;
-    if (d && d.alive) {
-      const to = chest(d, new THREE.Vector3()).sub(from);
-      const far = to.length();
-      if (far > 0.1) u.way.copy(to).divideScalar(far);
-      this.aim(from, u.way);
-      if (far < 2.4) {
-        const at = chest(d, new THREE.Vector3()).addScaledVector(u.way, -0.4);
-        const keep = d.player.vel.clone();
-        this.fight.bash(d, M.punch.damage, at, u.way.clone().multiplyScalar(M.punch.push).add(_a.set(0, 6, 0)), 1.2);
-        this.end(keep.multiplyScalar(0.7).addScaledVector(u.way, 6));
-        this.onPunch(at, u.way);
-        return;
-      }
-      u.rush.vel.copy(u.way).multiplyScalar(M.punch.speed).add(d.player.vel);
-    }
-    if (u.rush.blocked || u.rush.time > (d ? M.punch.time : 0.2)) {
-      const v = p.vel.clone();
-      v.setLength(Math.min(v.length(), Math.max(28, u.before)));
-      this.end(v);
-    }
-  }
-
-  private end(vel: THREE.Vector3) {
-    this.player.endRush(vel, !this.punch!.flying);
-    this.punch = null;
-    this.punchRest = M.punch.cooldown;
-  }
 }
 
 const _m = new THREE.Matrix4();

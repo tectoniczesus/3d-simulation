@@ -111,7 +111,7 @@ visual.applyLoadout(loadout);
 const suitDamage = new SuitDamage(world, visual, () => damageTaken);
 // the drones, and everyone's rockets and flares
 const fight = new Combat(scene, world, { player, visual, damage: suitDamage });
-// your own hands: grab and throw, ground slam, punch
+// your own hands: grab and throw, ground slam
 const moves = new Moves(world, fight, wreckage);
 const skyDome = new PainterlySky();
 scene.add(skyDome.mesh);
@@ -566,20 +566,6 @@ moves.onSlam = (at, power) => {
   // windows all round, and everyone on the pavement
   glass.blast(_center.set(at.x, at.y + 3, at.z), R * 0.8, undefined, R * 0.6);
   people.scare(at, 70, R * 0.75);
-};
-moves.onDash = (at, dir) => {
-  audio.whoosh(0.5);
-  cam.kick(7);
-  streaks.emit(at, _v.copy(dir).multiplyScalar(-10), 14, 5, 0.1, 0.35);
-};
-moves.onPunch = (at, dir) => {
-  audio.punch();
-  audio.armorHit(1, 0);
-  cam.shake(26);
-  flashes.trigger(at, 0.5);
-  shockwaves.trigger(at, dir, 6, 0.28);
-  streaks.emit(at, _v.copy(dir).multiplyScalar(14).setY(dir.y * 14 + 3), 90, 17, 0.2, 0.7);
-  shards.burst(at, dir, 16, 11, STEEL, false, 0.5);
 };
 fight.onGone = (at) => {
   for (let i = 0; i < 8; i++) smoke.emit(at, _v.set(0, 2, 0), 1, 2.4, 1.2, 2.4);

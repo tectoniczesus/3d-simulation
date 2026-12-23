@@ -1,5 +1,5 @@
-// Headless checks of grab and throw, the ground slam, the punch, and breakable tanks and signs.
-//   npx tsx scripts/moves-test.ts [parts: signs grab slam punch]
+// Headless checks of grab and throw, the ground slam, and breakable tanks and signs.
+//   npx tsx scripts/moves-test.ts [parts: signs grab slam]
 import * as THREE from 'three';
 import { CONFIG } from '../src/config';
 import { Combat } from '../src/combat/Combat';
@@ -313,56 +313,6 @@ if (part('slam')) {
   check('dives all over the city end in a slam', ok === spots, `${ok}/${spots}`);
 }
 
-// ---------------------------------------------------------------- the punch
-if (part('punch')) {
-  let hit = 0;
-  let best = 0;
-  const N = 12;
-  for (let n = 0; n < N; n++) {
-    const g = game(1);
-    g.place(V(0, 200, 0));
-    const a = n * 0.5;
-    const from = V(0, 200, 0);
-    const d = g.target(0, from.clone().add(V(Math.sin(a) * 26, n % 5 - 2, Math.cos(a) * 26)));
-    const vel = V(Math.cos(a) * 40, 0, -Math.sin(a) * 40).multiplyScalar(n % 2 ? 1 : -1);
-    d.player.step = (h: number) => {
-      if (d.player.state === 'ragdoll') return;
-      d.player.vel.copy(vel);
-      d.player.pos.addScaledVector(vel, h);
-    };
-    g.look(chestOf(d.player));
-    g.press('KeyZ');
-    let t = 0;
-    g.run(1, () => {
-      t += dt;
-      return d.health < CONFIG.bots.health;
-    });
-    if (d.health < CONFIG.bots.health) {
-      hit++;
-      best = Math.max(best, t);
-    }
-    if (n === 0) {
-      g.run(0.05);
-      check('the punch sends it flying and leaves you in control', d.player.state === 'ragdoll' && (g.player.state as string) === 'hover' && !g.player.rush && g.damage !== null, `${g.player.state}, ${g.player.speed.toFixed(0)} m/s`);
-      d.player.launch(g.player.pos.clone().add(V(12, 0, 0)), V(0, 0, -0.1));
-      d.player.step = () => {};
-      g.run(0.8);
-      g.look(chestOf(d.player));
-      g.press('KeyZ');
-      g.run(0.6);
-      check('a second punch finishes it', !d.alive, `${d.health.toFixed(0)} left`);
-    }
-  }
-  check('Z reaches a drone flying past at 40 m/s', hit >= N - 1, `${hit}/${N}, slowest ${best.toFixed(2)} s`);
-  // nobody there: a lunge at a parked car
-  const g = game(0);
-  const car = parked(2);
-  g.place(V(car.x + Math.cos(car.yaw) * 4, 0.6, car.z - Math.sin(car.yaw) * 4));
-  g.look(V(car.x, 0.8, car.z));
-  g.press('KeyZ');
-  g.run(0.6);
-  check('punching a car wrecks it, not you', g.smashes.length > 0 && (g.player.state as string) !== 'ragdoll', `${g.smashes.length} smashes, ${g.player.state}`);
-}
 function chestOf(p: Player) {
   return V(p.pos.x, p.pos.y + BODY_CENTER, p.pos.z);
 }

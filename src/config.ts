@@ -152,16 +152,6 @@ export const CONFIG = {
       push: 34, // ...and throws them this fast (m/s)
       cooldown: 2.2,
     },
-    punch: {
-      reach: 38, // drones this near can be dashed at (m)
-      cone: 0.85, // ...this far off the crosshair (rad)
-      speed: 115, // the dash (m/s, faster than the drone flies)
-      accel: 1500,
-      time: 0.55, // gives up after this long (s)
-      damage: 50, // two punches break a drone
-      push: 42, // it flies off at this speed (m/s)
-      cooldown: 0.6,
-    },
   },
 
   // plates torn off the armor (see player/SuitDamage.ts)

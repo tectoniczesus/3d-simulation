@@ -245,10 +245,10 @@ export class CombatHud {
         continue;
       }
       const s = this.onScreen(h.at, camera, { x: 0, y: 0 });
-      if (s) chip(h.key, h.text, s.x + (h.key === 'Z' ? 34 : -11), s.y + (h.key === 'Z' ? 30 : 0));
+      if (s) chip(h.key, h.text, s.x - 11, s.y);
     }
-    ['T GRAB', 'X SLAM', 'Z PUNCH'].forEach((name, i) => {
-      const x = this.W / 2 - 98 + i * 98;
+    ['T GRAB', 'X SLAM'].forEach((name, i) => {
+      const x = this.W / 2 - 49 + i * 98;
       const y = this.H - 62 - 76;
       const v = fight.ready[i];
       this.text(name, x, y, 13, v >= 1 ? INK : AMBER, v >= 1 ? 0.95 : 0.6, 'center');

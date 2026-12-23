@@ -360,13 +360,6 @@ export class GameAudio {
     this.burst('bandpass', 420, 1500 + power * 900, 0.28 + power * 0.15, 0.25 + power * 0.3, 0.07);
   }
 
-  /** a steel fist */
-  punch() {
-    this.tone('sine', 150, 38, 0.22, 0.9);
-    this.burst('lowpass', 1500, 140, 0.16, 0.8, 0.001);
-    this.ring(260 + Math.random() * 50, [1, 1.7, 2.9], 0.3, 0.22);
-  }
-
   /** fists first into the street */
   slam(power: number) {
     this.tone('sine', 95, 22, 0.9, 0.7 + power * 0.4);
