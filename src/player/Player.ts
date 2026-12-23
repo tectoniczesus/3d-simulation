@@ -171,6 +171,8 @@ export class Player {
   onSonicBoom: () => void = () => {};
   /** other fighters a shot can hit (set by combat/Combat.ts) */
   findBody: (from: THREE.Vector3, dir: THREE.Vector3, range: number) => BodyHit | null = () => null;
+  /** aim assist: the middle of whoever is close enough to the crosshair to be meant */
+  assist: (view: View) => THREE.Vector3 | null = () => null;
 
   constructor(
     private world: World,
@@ -756,6 +758,9 @@ export class Player {
     const wall = this.world.shoot(view.position, view.forward, range, _hit) ? _hit.dist : Infinity;
     const body = this.findBody(view.position, view.forward, Math.min(wall, range));
     if (body) return out.copy(view.position).addScaledVector(view.forward, body.dist);
+    // (not when you aim at something right in front of you: blasting yourself off the ground)
+    const meant = wall > 14 ? this.assist(view) : null;
+    if (meant) return out.copy(meant);
     if (wall < Infinity) return out.copy(_hit.point);
     return out.copy(view.position).addScaledVector(view.forward, CONFIG.repulsor.range);
   }

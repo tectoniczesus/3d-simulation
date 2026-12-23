@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { Combat, Fighter } from '../combat/Combat';
 import { CONFIG } from '../config';
+import type { View } from '../player/Player';
 
 const INK = '236,242,255';
 const RED = '255,74,92';
 const AMBER = '255,184,92';
+const ENEMY = '255,140,96';
 const ICE = '150,226,255';
 const FONT = 'Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
 
@@ -22,6 +24,10 @@ export class CombatHud {
   private hurt = 0;
   private hurtFrom = new THREE.Vector3();
   private seen = 0;
+  /** 0..1, flashes when you hit one */
+  private struck = 0;
+  private strikes = 0;
+  private kill = false;
 
   private c!: CanvasRenderingContext2D;
   private W = 0;
@@ -39,6 +45,7 @@ export class CombatHud {
     dt: number,
     camera: THREE.PerspectiveCamera,
     fight: Combat,
+    view: View,
     alpha: number,
     blips: { x: number; z: number; rgb: string; r: number }[],
   ) {
@@ -51,6 +58,12 @@ export class CombatHud {
       this.seen = fight.lastHurt.count;
       this.hit(fight.lastHurt.force, fight.lastHurt.from);
     }
+    this.struck = Math.max(0, this.struck - dt * 3.5);
+    if (fight.lastHit.count !== this.strikes) {
+      this.strikes = fight.lastHit.count;
+      this.struck = 1;
+      this.kill = fight.lastHit.kill;
+    }
     const me = fight.hero;
     const w = me.weapons;
     for (const d of fight.drones) {
@@ -58,6 +71,24 @@ export class CombatHud {
       fight.at(d, alpha, _p);
       blips.push({ x: _p.x, z: _p.z, rgb: RED, r: 5 });
       this.drone(d, _p, camera, w.target === d ? w.lock : -1);
+    }
+    // aim assist: a shot now goes there
+    const aim = fight.meant(view);
+    if (aim) {
+      const s = this.onScreen(fight.at(aim.who, alpha, _p), camera, { x: 0, y: 0 });
+      if (s) {
+        c.beginPath();
+        // (round it, not over it)
+        c.arc(s.x, s.y, Math.max(20, this.frame(s.far, camera, aim.who.size) * 0.9), 0, 7);
+        this.line(ICE, 1, 2.5);
+      }
+    }
+    if (this.struck > 0) {
+      const g = 12 + (1 - this.struck) * 8;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        this.path([W / 2 + sx * g, H / 2 + sy * g, W / 2 + sx * (g + 14), H / 2 + sy * (g + 14)]);
+        this.line(this.kill ? RED : INK, Math.min(1, this.struck * 2), 3.5);
+      }
     }
     const rockets = fight.incoming();
     for (const r of rockets) blips.push({ x: r.pos.x, z: r.pos.z, rgb: AMBER, r: 3 });
@@ -106,6 +137,12 @@ export class CombatHud {
     return { x: (_q.x * 0.5 + 0.5) * this.W, y: (0.5 - _q.y * 0.5) * this.H, far };
   }
 
+  /** half the height of the frame round a drone (px) */
+  private frame(far: number, camera: THREE.PerspectiveCamera, size: number) {
+    const f = this.H / 2 / Math.tan((camera.fov * Math.PI) / 360);
+    return THREE.MathUtils.clamp(((1.3 * size) / far) * f, 24, 200);
+  }
+
   private drone(d: Fighter, at: THREE.Vector3, camera: THREE.PerspectiveCamera, lock: number) {
     const c = this.c;
     const dir = { x: 0, y: 0 };
@@ -129,14 +166,13 @@ export class CombatHud {
       return;
     }
     // corner frame, as big as it looks, never tiny
-    const f = this.H / 2 / Math.tan((camera.fov * Math.PI) / 360);
-    const h = THREE.MathUtils.clamp((1.35 / s.far) * f, 17, 170);
+    const h = this.frame(s.far, camera, d.size);
     const w = h * 0.8;
-    const rgb = lock >= 1 ? RED : INK;
+    const rgb = lock >= 1 ? RED : ENEMY;
     const k = Math.min(12, h * 0.4);
     for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
       this.path([s.x + sx * (w - k), s.y + sy * h, s.x + sx * w, s.y + sy * h, s.x + sx * w, s.y + sy * (h - k)]);
-      this.line(rgb, 0.9, 2);
+      this.line(rgb, 1, 3);
     }
     // health over it, name and distance under it
     const bw = 58;

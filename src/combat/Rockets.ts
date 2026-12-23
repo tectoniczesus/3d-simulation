@@ -17,6 +17,11 @@ export interface Rocket {
   speed: number;
   phase: number;
   smoke: number;
+  /** seconds since it last saw its target */
+  blind: number;
+  look: number;
+  /** has it been decided whether the buildings fool it? */
+  judged: boolean;
   /** already had its chance to fall for the flares */
   tested: Set<Flare>;
 }
@@ -87,7 +92,7 @@ export class Rockets {
   launch(owner: Fighter, at: THREE.Vector3, dir: THREE.Vector3, target: Fighter | THREE.Vector3 | null, phase: number) {
     if (this.live.length >= MAX) return;
     const vel = owner.player.vel.clone().addScaledVector(dir, R.eject);
-    this.live.push({ pos: at.clone(), vel, dir: dir.clone(), owner, target, age: 0, speed: 0, phase, smoke: 0, tested: new Set() });
+    this.live.push({ pos: at.clone(), vel, dir: dir.clone(), owner, target, age: 0, speed: 0, phase, smoke: 0, blind: 0, look: 0, judged: false, tested: new Set() });
   }
 
   /** rockets after this fighter, nearest first */
@@ -100,6 +105,48 @@ export class Rockets {
       const r = this.live[i];
       if (this.fly(r, dt, fighters)) this.live.splice(i, 1);
     }
+  }
+
+  /**
+   * What the seeker makes of what it sees: hidden targets are lost, and close to walls it
+   * may well take one of them for the target (then it slams into that building).
+   */
+  private seek(r: Rocket, dt: number) {
+    const t = r.target;
+    if (!isFighter(t) || !t.alive) return;
+    chest(t, _c);
+    const d = _v.subVectors(_c, r.pos).length();
+    _v.divideScalar(d || 1);
+    r.look -= dt;
+    if (r.look <= 0) {
+      r.look = 0.05;
+      r.blind = d > 3 && this.world.raycast(r.pos, _v, d - 1.5, _hit) ? r.blind + 0.05 : 0;
+      if (r.blind > R.losesSight) {
+        // on to where it saw you last
+        r.target = _c.clone();
+        return;
+      }
+    }
+    if (_v.dot(r.dir) < 0.4) {
+      r.target = null; // flown past: no second try
+      return;
+    }
+    if (r.judged || d > R.cityLook) return;
+    r.judged = true;
+    const walls: THREE.Vector3[] = [];
+    let near = 0;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      _u.set(Math.sin(a), -0.12, Math.cos(a));
+      if (!this.world.raycast(_c, _u, 45, _hit) || Math.abs(_hit.normal.y) > 0.5) continue;
+      near++;
+      // one it can reach, and far enough from you not to hurt
+      if (_hit.dist < R.blastRadius || _w.subVectors(_hit.point, r.pos).normalize().dot(r.dir) < 0.75) continue;
+      walls.push(_hit.point.clone().addScaledVector(_u, 4));
+    }
+    if (near < 2 || !walls.length) return;
+    const quick = Math.min(1, t.player.speed / 30);
+    if (Math.random() < R.cityMiss[0] + (R.cityMiss[1] - R.cityMiss[0]) * quick) r.target = walls[Math.floor(Math.random() * walls.length)];
   }
 
   /** Where it is steering for. */
@@ -115,13 +162,26 @@ export class Rockets {
       // meets it where it will be
       const time = Math.min(1.6, out.distanceTo(r.pos) / Math.max(60, r.speed));
       out.addScaledVector(t.player.vel, time * 0.85);
+      // never quite on: the faster you fly, the further off
+      const off = Math.min(R.maxWander, t.player.speed * R.wander);
+      const a = r.age * 1.3 + r.phase;
+      out.x += Math.sin(a) * off;
+      out.y += Math.sin(a * 1.4 + r.phase * 2) * off * 0.7;
+      out.z += Math.cos(a * 0.9 + 1) * off;
     } else if (isFlare(t)) {
       if (t.age >= t.life) {
         r.target = null;
         return false;
       }
       out.copy(t.pos);
-    } else out.copy(t);
+    } else {
+      out.copy(t);
+      // there, or past it: straight on until it hits something
+      if (_v.subVectors(out, r.pos).dot(r.dir) < 6) {
+        r.target = null;
+        return false;
+      }
+    }
     return true;
   }
 
@@ -154,6 +214,7 @@ export class Rockets {
         this.onIgnite(r);
       }
       this.tempt(r);
+      this.seek(r, dt);
       r.speed = Math.min(Math.max(R.speed, r.speed), r.speed + R.accel * dt);
       if (this.aim(r, _c)) {
         _v.subVectors(_c, r.pos);
@@ -181,7 +242,7 @@ export class Rockets {
       _w.copy(r.vel).sub(f.player.vel).multiplyScalar(dt);
       const t = THREE.MathUtils.clamp(-_v.dot(_w) / (_w.lengthSq() || 1), 0, 1);
       const d = _v.addScaledVector(_w, t).length();
-      if (d < (f === r.target ? R.fuse : 1.1)) {
+      if (d < (f === r.target ? R.fuse : 1.1) * Math.min(1.5, f.size)) {
         r.pos.addScaledVector(r.vel, dt * t);
         this.onBlast(r.pos, _v.subVectors(r.pos, _c).normalize(), r.owner, f, -3);
         return true;

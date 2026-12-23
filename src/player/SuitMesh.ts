@@ -323,6 +323,8 @@ export class SuitMesh {
   hidden = false;
   /** nothing left but bits: the frame isn't drawn either */
   gone = false;
+  /** drawn this much bigger than life (the joints are scaled already; the limp body and loose pieces are done here) */
+  size = 1;
   /** per plate: still bolted on? */
   readonly plateOn: boolean[];
   private state: Uint8Array;
@@ -355,7 +357,7 @@ export class SuitMesh {
       const mesh = new THREE.SkinnedMesh(geo, M[mat]);
       mesh.name = `suit-${mat}`;
       mesh.bind(skeleton, new THREE.Matrix4());
-      mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1.9);
+      mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 11);
       mesh.castShadow = mat === 'armor' || mat === 'plate' || mat === 'under';
       this.meshes.push(mesh);
       this.group.add(mesh);
@@ -380,11 +382,18 @@ export class SuitMesh {
   private joint(bone: number) {
     return (this.limp ? this.ragBones : this.bones)[bone];
   }
+  private readonly scaled = new THREE.Matrix4();
+  private place(joint: THREE.Object3D) {
+    const k = this.size;
+    if (!this.limp || k === 1) return joint.matrixWorld;
+    const c = this.group.position;
+    return this.scaled.makeScale(k, k, k).setPosition(c.x * (1 - k), c.y * (1 - k), c.z * (1 - k)).multiply(joint.matrixWorld);
+  }
 
   /** where a plate is now */
   plateAt(i: number, out: THREE.Vector3) {
     const p = this.model.plates[i];
-    return out.copy(p.center).applyMatrix4(this.joint(p.bone).matrixWorld);
+    return out.copy(p.center).applyMatrix4(this.place(this.joint(p.bone)));
   }
 
   /**
@@ -396,7 +405,7 @@ export class SuitMesh {
     this.plateOn[i] = false;
     const p = this.model.plates[i];
     const worn = p.module < 0 || this.modules[p.module].visible;
-    const joint = this.joint(p.bone).matrixWorld;
+    const joint = this.place(this.joint(p.bone));
     joint.decompose(_v, _q, _s);
     const rot = _q.clone();
     for (const s of p.shards) {
@@ -480,17 +489,18 @@ export class SuitMesh {
         continue;
       }
       const g = this.grow[i];
-      if (g >= 1) out.set(m.matrixWorld.elements, i * 16);
+      const at = this.place(m);
+      if (g >= 1) out.set(at.elements, i * 16);
       else {
         // growing out of the middle of the plate
         const c = this.model.plates[e.plate].center;
         const k = g * g * (3 - 2 * g);
-        _m.makeScale(k, k, k).setPosition(c.x * (1 - k), c.y * (1 - k), c.z * (1 - k)).premultiply(m.matrixWorld);
+        _m.makeScale(k, k, k).setPosition(c.x * (1 - k), c.y * (1 - k), c.z * (1 - k)).premultiply(at);
         out.set(_m.elements, i * 16);
       }
     }
     for (const { shard, body, life } of this.loose) {
-      const k = Math.min(1, life);
+      const k = Math.min(1, life) * this.size;
       const c = shard.center;
       _v.copy(c).multiplyScalar(-k).applyQuaternion(body.rot).add(body.pos);
       _m.compose(_v, body.rot, _s.setScalar(k));

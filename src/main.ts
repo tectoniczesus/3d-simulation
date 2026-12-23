@@ -508,6 +508,13 @@ function frame(now: number) {
   // in the garage the camera slowly circles the suit
   // through the helmet: not while the suit is limp or on show in the garage
   cam.firstPerson = helmetView && player.state !== 'ragdoll' && !garage.open;
+  // a drone within reach keeps the view narrow; holding fire swings it after the one you mean
+  cam.fighting = fight.drones.some((d) => d.alive && d.player.pos.distanceToSquared(player.pos) < 350 * 350);
+  if (!paused && input.isDown('Mouse0') && player.state !== 'ragdoll') {
+    const meant = fight.meant(cam);
+    const own = Math.min(1, Math.hypot(mx, my) / 60); // your own hand comes first
+    if (meant) cam.pullTo(meant.at, (1 - Math.exp(-CONFIG.repulsor.assistPull * dt)) * (1 - own));
+  }
   cam.update(dt, mx + (garage.open ? 70 * dt : 0), my, renderPos, speed);
   visual.update(fdt, player, renderPos, cam.forward);
   if (player.state !== 'ragdoll') visual.root.visible = !cam.firstPerson;
@@ -515,7 +522,7 @@ function frame(now: number) {
   if (!paused) suitDamage.update(fdt, player);
   if (!paused) fightFrame(fdt);
   damagePanel.update(dt, suitDamage, !paused && !garage.open && !visor.on);
-  visor.update(dt, { player, damage: suitDamage, camera, yaw: cam.yaw, combat: fight, alpha: acc / STEP }, !paused && !garage.open);
+  visor.update(dt, { player, damage: suitDamage, camera, yaw: cam.yaw, combat: fight, view: cam, alpha: acc / STEP }, !paused && !garage.open);
 
   // air brakes open at speed: vapor streams off their edges
   if (!paused && player.airbrake > 0.3 && speed > 35) {
@@ -712,13 +719,13 @@ function fightFrame(dt: number) {
   fight.drones.forEach((d, i) => {
     const p = d.player;
     const near = p.pos.distanceTo(camera.position);
-    if (d.alive && near < 140) {
+    if (d.alive && near < 260) {
       for (const n of d.visual.nozzles) {
         if (!n.active) continue;
         n.anchor.getWorldPosition(_p);
         _d.set(0, -1, 0).applyQuaternion(n.anchor.getWorldQuaternion(_q));
         _v.copy(_d).multiplyScalar(9).addScaledVector(p.vel, 0.92);
-        exhaust.emit(_p.addScaledVector(_d, 0.08), _v, 1, 1.4, 0.1, 0.2, 0.07, 0.42, p.vel, dt);
+        exhaust.emit(_p.addScaledVector(_d, 0.08), _v, 1, 1.4, 0.1, 0.2, 0.07 * d.size, 0.42 * d.size, p.vel, dt);
       }
     }
     _p.set(p.pos.x, p.pos.y + BODY_CENTER - 0.4, p.pos.z);

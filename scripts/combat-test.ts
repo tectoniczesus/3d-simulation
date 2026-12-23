@@ -167,8 +167,12 @@ if (part('flares')) {
     }
     return n;
   };
+  // (rockets that fly true, so it is the flares that make the difference)
+  const wander = CONFIG.rockets.wander;
+  CONFIG.rockets.wander = 0;
   const [without, withF] = [hits(false), hits(true)];
-  check('flares draw rockets off', without >= 18 && withF <= 7, `of 24 rockets ${without} hit without flares, ${withF} with`);
+  CONFIG.rockets.wander = wander;
+  check('flares draw rockets off', without >= 14 && withF <= 7, `of 24 rockets ${without} hit without flares, ${withF} with`);
   // the drones have them too, and use them when a rocket comes
   CONFIG.bots.level = LEVELS.length;
   let answered = 0;
@@ -196,6 +200,62 @@ if (part('flares')) {
   const out = a.fight.hero.weapons.charges;
   for (let i = 0; i < (CONFIG.flares.reloadTime * 3) / dt; i++) a.step();
   check('flares are limited and recharge', used === CONFIG.flares.charges && out === 0 && a.fight.hero.weapons.charges === CONFIG.flares.charges, `${used} charges, then none, full again after ${CONFIG.flares.reloadTime * 3} s`);
+}
+
+// ---------------------------------------------------------------- how often rockets hit, and what else they hit
+if (part('miss')) {
+  const layout = generateCity();
+  const city = buildCityCollision(layout);
+  const k = layout.blocks[Math.floor(layout.blocks.length / 2)];
+  const street = k.maxX + CONFIG.city.streetWidth / 2;
+  const N = 40;
+  const chase = (world: World, y: number, speed: number) => {
+    const got = { hit: 0, wall: 0, other: 0 };
+    for (let n = 0; n < N; n++) {
+      const a = arena(world, 1);
+      const at = new THREE.Vector3(street, y, 150);
+      const d = still(a, 0, new THREE.Vector3(street, y + 6, 290));
+      a.player.launch(at, new THREE.Vector3(0, 0, -Math.max(speed, 0.1)));
+      a.player.step = () => {
+        a.player.vel.set(Math.sin(a.fight.hero.weapons.reload + n) * speed * 0.1, 0, -speed);
+        a.player.pos.addScaledVector(a.player.vel, dt);
+        a.player.pos.x = street;
+      };
+      let end = '';
+      a.fight.onHurt = () => (end = 'hit');
+      a.fight.onBlast = (_at, _n, _by, box) => (end ||= box >= 0 ? 'wall' : 'other');
+      for (let i = 0; i < 10; i++) a.step(d.player.pos);
+      a.fight.rockets.launch(d, d.player.pos.clone(), new THREE.Vector3(0, 0, -1), a.fight.hero, n * 1.7);
+      for (let i = 0; i < 7 / dt && a.fight.rockets.live.length; i++) a.step(d.player.pos);
+      got[(end || 'other') as 'hit']++;
+    }
+    return got;
+  };
+  const pc = (g: { hit: number; wall: number; other: number }) => `${Math.round((g.hit / N) * 100)}% hit, ${Math.round((g.wall / N) * 100)}% into a building, ${Math.round((g.other / N) * 100)}% elsewhere`;
+  const fast = chase(city, 25, 35);
+  const hovering = chase(city, 25, 0);
+  const open = chase(empty(), 200, 45);
+  check('flying between buildings, most rockets miss and hit one', fast.hit <= N * 0.25 && fast.wall >= N * 0.6, pc(fast));
+  check('hovering between buildings, about half do', hovering.hit >= N * 0.3 && hovering.wall >= N * 0.2, pc(hovering));
+  check('in the open they miss a good part of the time', open.hit >= N * 0.2 && open.hit <= N * 0.7, pc(open));
+}
+
+// ---------------------------------------------------------------- aim assist
+if (part('assist')) {
+  const at = new THREE.Vector3(0, 60, -90);
+  const tries = (off: number) => {
+    const a = arena(empty(), 1);
+    a.player.launch(new THREE.Vector3(0, 60, 0), new THREE.Vector3(0, 0, -1));
+    const d = still(a, 0, at);
+    a.player.onRepulsor = (s) => a.fight.shotLands(s, a.fight.hero);
+    const aim = new THREE.Vector3(Math.tan(off) * 90, 60 + BODY_CENTER, -90);
+    for (let i = 0; i < 5; i++) a.step(aim);
+    a.keys.pressed.add('Mouse0');
+    for (let i = 0; i < 30; i++) a.step(aim);
+    return d.health < CONFIG.bots.health;
+  };
+  const deg = [0, 4, 8, 14, 25].map((g) => tries((g * Math.PI) / 180));
+  check('shots near a drone go for it, wild ones do not', deg.join() === 'true,true,true,false,false', `0, 4, 8, 14, 25 degrees off: ${deg.map((h) => (h ? 'hit' : 'miss')).join(', ')}`);
 }
 
 // ---------------------------------------------------------------- 4. repulsors hit drones

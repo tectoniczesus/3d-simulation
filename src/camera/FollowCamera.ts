@@ -37,6 +37,8 @@ export class FollowCamera implements View {
   aiming = false;
   /** look out through the helmet instead of following behind */
   firstPerson = false;
+  /** there is a fight on: keep the view narrow enough to see who is out there */
+  fighting = false;
   /** roll the view this much (radians) to lean with the hero in banked turns */
   roll = 0;
   private rollNow = 0;
@@ -62,6 +64,15 @@ export class FollowCamera implements View {
   /** Points the camera (used on respawn). */
   setYaw(yaw: number) {
     this.yaw = yaw;
+  }
+
+  /** Swings the view toward a place by a share of the way (aim assist). */
+  pullTo(at: THREE.Vector3, share: number) {
+    _dir.subVectors(at, this.position).normalize();
+    let yaw = Math.atan2(-_dir.x, -_dir.z) - this.yaw;
+    yaw -= Math.round(yaw / (Math.PI * 2)) * Math.PI * 2;
+    this.yaw += yaw * share;
+    this.pitch += (Math.asin(THREE.MathUtils.clamp(_dir.y, -1, 1)) - this.pitch) * share;
   }
 
   update(dt: number, mouseDX: number, mouseDY: number, playerPos: THREE.Vector3, speed: number) {
@@ -144,7 +155,7 @@ export class FollowCamera implements View {
       this.camera.rotateZ(n(0.7, 4.1) * 0.08 * amt);
     }
 
-    const wantFov = Math.min(C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed) - 14 * this.aimBlend;
+    const wantFov = Math.min(this.fighting ? C.fightFov : C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed) - 14 * this.aimBlend;
     this.baseFov += (wantFov - this.baseFov) * (1 - Math.exp(-4 * dt));
     this.fovKick *= Math.exp(-4 * dt);
     this.camera.fov = this.baseFov + this.fovKick;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import type { Player } from '../player/Player';
+import type { Player, View } from '../player/Player';
 import type { CityLayout } from '../world/City';
 import { makeRayHit, type World } from '../world/Collision';
 import { CombatHud } from './CombatHud';
@@ -25,6 +25,7 @@ export interface VisorInput {
   yaw: number;
   /** the fight, and how far into the next physics step the picture is */
   combat?: Combat;
+  view?: View;
   alpha?: number;
 }
 
@@ -152,7 +153,7 @@ export class Visor {
     c.setTransform(this.S, 0, 0, this.S, 0, 0);
     c.lineJoin = 'round';
     this.blips.length = 0;
-    if (d.combat) this.fight.draw(c, this.W, this.H, dt, d.camera, d.combat, d.alpha ?? 1, this.blips);
+    if (d.combat) this.fight.draw(c, this.W, this.H, dt, d.camera, d.combat, d.view!, d.alpha ?? 1, this.blips);
     if (!this.on) return; // (the fight is always shown)
     // instruments lag a little behind quick turns, as if they float on the glass
     const turn = Math.atan2(Math.sin(d.yaw - this.lastYaw), Math.cos(d.yaw - this.lastYaw)) / Math.max(dt, 0.004);

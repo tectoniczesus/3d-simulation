@@ -110,6 +110,10 @@ export const CONFIG = {
     recoil: 14, // m/s pushed backwards at full power (a tap is ~35% of that)
     blastRadius: 7, // blasts this close to you push you away (repulsor jumps!)
     blastImpulse: 26,
+    // aim assist: a shot this near a drone (rad off the crosshair) goes for it...
+    assistCone: 0.15,
+    assistRange: 260,
+    assistPull: 5, // ...and while you hold the button the view swings after it this fast (1/s)
   },
 
   // things that break when you hit them (see physics/Wreckage.ts)
@@ -155,7 +159,13 @@ export const CONFIG = {
     ignite: 0.14,
     accel: 260,
     speed: 155,
-    turnRate: 2.5, // rad/s: turn harder than this and it misses
+    turnRate: 1.5, // rad/s: turn harder than this and it misses
+    wander: 0.065, // guidance error: metres off per m/s the target flies at...
+    maxWander: 4.5, // ...up to this
+    // between buildings the seeker takes a wall for its target:
+    cityMiss: [0.4, 0.8], // chance of that, hovering and at 30 m/s or more
+    cityLook: 110, // decided this close to the target (m)
+    losesSight: 0.15, // hidden behind something this long (s): it has lost you
     life: 6,
     fuse: 2.0, // goes off this close to its target (m)
     blastRadius: 8.5,
@@ -180,6 +190,9 @@ export const CONFIG = {
     /** 1 easy, 2 normal, 3 hard, 4 very hard, 5 ace (see LEVELS in combat/Bot.ts) */
     level: 1,
     health: 100,
+    // drawn bigger than you, and bigger still far away, so you can see them (hits count at that size)
+    size: 1.6,
+    farSize: 5.5,
     respawn: 12, // a new one flies in this long after one is destroyed (s)
     spawnDistance: 330,
     // what takes how much of that health
@@ -248,9 +261,11 @@ export const CONFIG = {
     maxExtraDistance: 6,
     targetHeight: 1.9,
     shoulderOffset: 0.9,
-    fov: 72,
-    fovPerSpeed: 0.4,
-    maxFov: 108,
+    // (a wide view makes everything far away tiny)
+    fov: 64,
+    fovPerSpeed: 0.25,
+    maxFov: 88,
+    fightFov: 68, // never wider than this with a drone about, so you can see it
     sensitivity: 0.0022,
     follow: 30, // how tightly the camera follows you (1/s)
     stepEase: 12, // how quickly a sudden step up or down is smoothed out (1/s)

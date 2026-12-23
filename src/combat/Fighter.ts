@@ -16,6 +16,8 @@ export interface Fighter {
   /** 0..CONFIG.bots.health. The hero's never drops: only his armor suffers. */
   health: number;
   alive: boolean;
+  /** drawn (and hit) this much bigger than life */
+  size: number;
   /** seconds until a blast can knock him out again */
   knockRest: number;
 }

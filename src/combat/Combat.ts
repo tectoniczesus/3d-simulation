@@ -64,6 +64,8 @@ export class Combat {
   /** a drone's repulsor went off */
   onShot: (shot: RepulsorShot, by: Fighter) => void = () => {};
   /** the last blow you took (for the display) */
+  /** your last hit on a drone (for the display) */
+  readonly lastHit = { count: 0, kill: false };
   readonly lastHurt = { count: 0, force: 0, from: new THREE.Vector3() };
   /** you were hit: how hard (0..1), and from where */
   onHurt: (force: number, from: THREE.Vector3) => void = () => {};
@@ -83,7 +85,7 @@ export class Combat {
     this.flares = new Flares(scene, world, this.trail);
     this.rockets = new Rockets(scene, world, this.flares, this.trail);
     this.rockets.onBlast = (at, n, owner, _hitWho, box) => this.explode(at.clone(), n.clone(), owner, box);
-    this.hero = this.enlist({ ...hero, name: 'YOU', hero: true, health: B.health, alive: true, knockRest: 0 });
+    this.hero = this.enlist({ ...hero, name: 'YOU', hero: true, health: B.health, alive: true, knockRest: 0, size: 1 });
     for (let i = 0; i < count; i++) this.build(scene, i);
   }
 
@@ -97,13 +99,32 @@ export class Combat {
       for (const o of this.fighters) {
         if (o === me || !o.alive) continue;
         // your own shots are helped a little; theirs have to be on you
-        const t = rayMeets(o, from, dir, best?.dist ?? range, o.hero ? 0.7 : 0.8, me.hero ? 0.009 : 0);
+        const t = rayMeets(o, from, dir, best?.dist ?? range, o.hero ? 0.7 : 0.7 * o.size, 0);
         if (t >= 0) best = { dist: t, who: o };
       }
       return best;
     };
+    if (me.hero) me.player.assist = (view) => this.meant(view)?.at ?? null;
     this.fighters.push(me);
     return me;
+  }
+
+  private readonly meantAt = new THREE.Vector3();
+  /** Aim assist: the drone nearest the crosshair, if it is near enough and in plain sight. */
+  meant(view: View): { who: Drone; at: THREE.Vector3 } | null {
+    const R = CONFIG.repulsor;
+    let who: Drone | null = null;
+    let best = Infinity;
+    for (const d of this.drones) {
+      if (!d.alive) continue;
+      const far = chest(d, _c).sub(view.position).length();
+      const off = _c.angleTo(view.forward) - (0.8 * d.size) / far;
+      if (far > R.assistRange || off > R.assistCone || off >= best) continue;
+      if (this.world.raycast(view.position, _c.divideScalar(far), far - 1, _hit)) continue;
+      best = off;
+      who = d;
+    }
+    return who && { who, at: chest(who, this.meantAt) };
   }
 
   private build(scene: THREE.Scene, i: number) {
@@ -112,7 +133,7 @@ export class Combat {
     visual.applyLoadout({ ...DEFAULT_LOADOUT, armor: i % 2 ? 'standard' : 'heavy', pack: 'booster', wings: i % 2 === 1 });
     visual.applyLivery(LIVERY[i % LIVERY.length]);
     const damage = new SuitDamage(this.world, visual, () => 0.8);
-    const d = this.enlist({ player, visual, damage, name: '', hero: false, health: B.health, alive: false, knockRest: 0, downTime: 0 }) as unknown as Drone;
+    const d = this.enlist({ player, visual, damage, name: '', hero: false, health: B.health, alive: false, knockRest: 0, size: B.size, downTime: 0 }) as unknown as Drone;
     d.pilot = new Bot(d, this.world, this.rockets);
     player.onHit = (vel, speed) => {
       damage.hit(vel, speed, player);
@@ -221,7 +242,7 @@ export class Combat {
     const t = THREE.MathUtils.clamp(_a.dot(_b) / (_b.lengthSq() || 1), 0, dt);
     _a.addScaledVector(_b, -t);
     const gap = _a.length();
-    if (gap > 1.0) return;
+    if (gap > 1.3) return;
     _n.copy(gap > 0.05 ? _a : _b).normalize(); // from you to it
     const into = -_b.dot(_n);
     if (into < 1) return;
@@ -290,6 +311,8 @@ export class Combat {
   hurt(d: Drone, amount: number, at: THREE.Vector3, dir: THREE.Vector3) {
     if (!d.alive) return;
     d.health -= amount;
+    this.lastHit.count++;
+    this.lastHit.kill = d.health <= 0;
     if (d.health > 0) return;
     const from = at.clone();
     const way = dir.clone();
@@ -315,14 +338,20 @@ export class Combat {
         continue;
       }
       this.spot.lerpVectors(d.player.prevPos, d.player.pos, alpha);
+      // the further off, the bigger, so it never shrinks to a dot (a wreck stays as it was)
+      if (d.alive) d.size = THREE.MathUtils.clamp(B.size * Math.pow(this.spot.distanceTo(camera) / 32, 0.75), B.size, B.farSize);
+      d.visual.suit.size = d.size;
+      d.visual.root.scale.setScalar(d.size);
       if (d.player.state !== 'ragdoll') d.visual.root.visible = true;
       d.visual.update(dt, d.player, this.spot, d.pilot.view.forward);
+      // (scaled about its middle: put its feet back on the floor)
+      if (d.player.state === 'grounded') d.visual.root.position.y += BODY_CENTER * (d.size - 1);
       d.damage.update(dt, d.player);
       // from far away the finest parts can't be seen, and the shadow is a dot
       const far = this.spot.distanceTo(camera);
       for (const m of d.visual.suit.meshes) {
         const n = m.name;
-        m.visible = far < 700 && (far < 60 || (n !== 'suit-groove' && n !== 'suit-stud' && n !== 'suit-seam' && n !== 'suit-heat'));
+        m.visible = far < 900 && (far < 60 || (n !== 'suit-groove' && n !== 'suit-stud' && n !== 'suit-seam' && n !== 'suit-heat'));
         m.castShadow = far < 130 && (n === 'suit-armor' || n === 'suit-plate' || n === 'suit-under');
       }
     }
