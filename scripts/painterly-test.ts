@@ -9,13 +9,18 @@ import { PlayerVisual } from '../src/player/PlayerVisual';
 import { Sun } from '../src/fx/Sun';
 import { GasParticles, ThrustPlume } from '../src/fx/Exhaust';
 import { Debris, ImpactFlashes, Particles } from '../src/fx/Effects';
-import { installPainterlyShaders, PainterlySky, pixelGrid, PixelPipeline, restyleCity, restyleHero, restyleLayout } from '../src/style/Painterly';
-import { G_CORE, G_FACADE } from '../src/style/glsl';
+import { installPainterlyShaders, PainterlySky, pixelGrid, PixelPipeline, restyleCity, restyleLayout } from '../src/style/Painterly';
+import { G_CORE as CORE, G_FACADE } from '../src/style/glsl';
+import { G_METAL } from '../src/style/metal';
+import { restyleHero } from '../src/style/hero';
+import { buildHarbor } from '../src/style/Harbor';
+import { Traffic } from '../src/world/Traffic';
 import { PAINTERLY } from '../src/style/Style';
 import { buildDressing, dressCity } from '../src/style/Dressing';
 import { FIREBALL_FRAG } from '../src/fx/Fireball';
 import { compileGLSL } from './glsl-cpu';
 
+const G_CORE = CORE + G_METAL; // both go into every shader
 let failed = 0;
 const check = (name: string, ok: boolean, info = '') => {
   if (!ok) failed++;
@@ -52,6 +57,8 @@ const plume = new ThrustPlume(0.075, false);
 const sky = new PainterlySky();
 const extras = dressCity(layout);
 buildDressing(scene, layout, extras, city.props.mats);
+buildHarbor(scene, layout.landHalf, city.props.mats);
+new Traffic(scene, layout, city.props.mats);
 restyleCity(scene, layout, city);
 restyleHero(visual.root);
 new Sun(scene, new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world, false).setupMaterials(scene);

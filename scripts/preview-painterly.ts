@@ -18,8 +18,11 @@ import { buildCityMeshes } from '../src/world/City';
 import { buildBridge } from '../src/world/Bridge';
 import { Player } from '../src/player/Player';
 import { PlayerVisual } from '../src/player/PlayerVisual';
-import { col, G_CORE, G_FACADE, G_GRADE, G_POOLS, G_SKY, G_STREET, G_WATER, SUN_GLSL } from '../src/style/glsl';
-import { PROP_COLOR, restyleLayout } from '../src/style/Painterly';
+import { col, G_CORE, G_FACADE, G_GRADE, G_POOLS, G_SKY, G_STREET, SUN_GLSL } from '../src/style/glsl';
+import { G_METAL } from '../src/style/metal';
+import { G_WATER } from '../src/style/water';
+import { PROP_COLOR } from '../src/style/propColor';
+import { restyleLayout } from '../src/style/Painterly';
 import { PAL } from '../src/style/palette';
 import { SMOOTH, SUNSET_DIR } from '../src/style/Style';
 import { rasterize } from './raster';
@@ -28,7 +31,7 @@ import { compileGLSL } from './glsl-cpu';
 
 type F = (...a: unknown[]) => number[];
 const G = compileGLSL(
-  G_CORE + G_SKY + G_FACADE + G_STREET + G_WATER + G_POOLS + G_GRADE +
+  G_CORE + G_METAL + G_SKY + G_FACADE + G_STREET + G_WATER + G_POOLS + G_GRADE +
     `void shadeProp(vec3 vInst, vec4 vColor, float vKind, float uTime, inout vec4 diffuseColor, inout vec3 glow, inout vec3 sh) {
       float shine = 0.0;
       ${PROP_COLOR}

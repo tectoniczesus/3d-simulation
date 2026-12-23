@@ -33,7 +33,10 @@ import { DownwashRings, ImpactDecals } from './fx/Ground';
 import { cyclePixels, PAINTERLY, SMOOTH, toggleStyle } from './style/Style';
 import { addDressingCollision, buildDressing, dressCity } from './style/Dressing';
 import { Fireballs } from './fx/Fireball';
-import { installPainterlyShaders, PainterlySky, PixelPipeline, restyleCity, restyleHero, restyleLayout } from './style/Painterly';
+import { installPainterlyShaders, PainterlySky, PixelPipeline, restyleCity, restyleLayout } from './style/Painterly';
+import { restyleHero } from './style/hero';
+import { buildHarbor } from './style/Harbor';
+import { Traffic } from './world/Traffic';
 
 const app = document.getElementById('app')!;
 // the DESIGN.md look (F2 switches back to the original graphics)
@@ -115,6 +118,8 @@ addBridgeCollision(world, layout.landHalf);
 const city = buildCityMeshes(layout, scene);
 const dressing = extras && buildDressing(scene, layout, extras, city.props.mats);
 const bridge = buildBridge(scene, layout.landHalf);
+const harbor = PAINTERLY ? buildHarbor(scene, layout.landHalf, city.props.mats) : null;
+const traffic = PAINTERLY ? new Traffic(scene, layout, city.props.mats) : null;
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
 // people on the sidewalks
@@ -542,6 +547,8 @@ function frame(now: number) {
   city.props.update(performance.now() / 1000, camera.position);
   dressing?.update(camera.position);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
+  if (!paused) traffic?.update(fdt, performance.now() / 1000, player.pos, people.people, camera.position);
+  harbor?.update(performance.now() / 1000, camera.position);
   exhaust.update(fdt, camera, viewRows());
   spray.update(fdt);
   city.ocean.update(dt);
@@ -600,6 +607,9 @@ if (import.meta.env.DEV) {
     layout,
     scene,
     dressing,
+    traffic,
+    people,
+    visual,
     unpause() {
       paused = false;
       hud.setPaused(false);

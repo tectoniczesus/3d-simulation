@@ -5,7 +5,7 @@
  *    its fog for dithered haze, soft shadows for hard dithered ones, and transparency
  *    for the Bayer pattern. Call before anything renders.
  *  - restyleLayout(): tree and car colours, before the meshes are built
- *  - restyleCity() / restyleHero(): painterly versions of the city's materials
+ *  - restyleCity(), and restyleHero() in hero.ts: painterly versions of the city's materials
  *  - PainterlySky, PixelPipeline: the sunset sky, and the low-resolution picture blown
  *    up in whole pixels
  *
@@ -18,7 +18,10 @@ import { CONFIG } from '../config';
 import { SHATTER_N, type CityLayout, type buildCityMeshes } from '../world/City';
 import { WAKE_N } from '../world/Ocean';
 import { districtAt, rnd, styleBuilding } from './districts';
-import { col, G_CORE, G_FACADE, G_GRADE, G_POOLS, G_SKY, G_STREET, G_WATER } from './glsl';
+import { col, G_CORE, G_FACADE, G_GRADE, G_POOLS, G_SKY, G_STREET } from './glsl';
+import { G_METAL } from './metal';
+import { PROP_COLOR, PROP_DECL, vehicleColor } from './propColor';
+import { G_WATER } from './water';
 import { PAL, RESIDENTIAL } from './palette';
 import { PIXEL_ROWS, PIXELS, SMOOTH, SUNSET_DIR } from './Style';
 
@@ -36,7 +39,7 @@ export function installPainterlyShaders() {
   if (installed) return;
   installed = true;
   const C = THREE.ShaderChunk as Record<string, string>;
-  C.common += G_CORE;
+  C.common += G_CORE + G_METAL;
 
   // lighting: only add up how much sun reaches the surface (N.L x shadow)...
   C.lights_physical_pars_fragment += /* glsl */ `
@@ -216,50 +219,6 @@ glow = diffuseColor.rgb * ${col(PAL.window)} * pLamps(vSW.xz, vSS.x + ${CONFIG.c
 // shop windows spill light on the pavement
 if (vPark < 0.5) glow += diffuseColor.rgb * ${col(PAL.neonOrange)} * smoothstep(0.6, 3.0, wIn) * smoothstep(0.42, 0.62, pNoise(vSW.xz * 0.19)) * 0.75;` : ''}`;
 
-const PROP_DECL = /* glsl */ `
-varying float vKind;
-varying vec3 vLeafP;
-varying vec3 vInst;
-uniform float uTime;
-`;
-export const PROP_COLOR = /* glsl */ `
-int pk = int(vKind + 0.5);
-if (pk == 5) {
-  // leaves: two flat tones of the tree's colour, light clumps over dark
-  float leafT = vColor.g / max(vInst.g, 0.02);
-  // up close, dabs of lighter and darker leaves; they melt together with distance
-  vec2 lq = vec2(vLeafP.x + vLeafP.z * 0.62, vLeafP.y + vLeafP.z * 0.47 - vLeafP.x * 0.3);
-  float lfw = max(fwidth(lq.x), fwidth(lq.y));
-  float ln = pNoise(lq * 4.3) * 0.6 + pNoise(lq * 9.7 + 3.0) * 0.4;
-  float leafDab = 1.0 + (smoothstep(0.52, 0.6, ln) * 0.26 - smoothstep(0.46, 0.38, ln) * 0.24) * (1.0 - smoothstep(0.05, 0.16, lfw));
-  diffuseColor.rgb = vInst * ${SMOOTH ? 'mix(vec3(0.5, 0.46, 0.6), vec3(1.25, 1.18, 1.0), smoothstep(0.05, 0.3, leafT)) * leafDab' : '(leafT > 0.17 ? 1.12 : 0.74)'};
-} else if (pk == 1) {
-  diffuseColor.rgb = ${col(0x2e3a55)};
-  shine = 1.0;
-} else if (pk == 3) {
-  glow = diffuseColor.r > diffuseColor.g * 3.0 ? ${col(PAL.red)} : ${col(PAL.lamp)};
-  diffuseColor.rgb = vec3(0.0);
-} else if (pk >= 6 && pk <= 8) {
-  // traffic lights: 24 s cycle, the two directions half a cycle apart
-  float t = mod(uTime + (vInst.r > 0.5 ? 12.0 : 0.0), 24.0);
-  int on = t < 10.0 ? 8 : t < 12.5 ? 7 : 6;
-  vec3 lampC = pk == 6 ? ${col(0xff5a40)} : pk == 7 ? ${col(PAL.window)} : ${col(0x7fe09a)};
-  if (pk == on) glow = lampC;
-  diffuseColor.rgb = pk == on ? vec3(0.0) : ${col(PAL.ink)};
-} else if (pk == 9) {
-  glow = ${col(0xff5a40)} * step(0.7, fract(uTime * 0.6 + vInst.g * 0.3));
-  diffuseColor.rgb = ${col(PAL.red)};
-} else if (pk == 10) {
-  // lit signs: a little unevenness between them, and now and then one flickers
-  glow = diffuseColor.rgb * 0.72;
-  diffuseColor.rgb *= 0.25;
-} else {
-  diffuseColor.rgb = max(diffuseColor.rgb, ${col(PAL.ink)}); // nothing is black
-  shine = pk == 0 ? 0.5 : pk == 4 ? 0.55 : 0.0;
-}
-`;
-
-const CAR_COLORS = [0xe9ecf2, 0xe8c9b5, 0xc8402e, 0x4d5a7c, 0x7482a4, 0xe8b84a, 0x7fb8e0, 0x5fa56a, 0xb7aec8, 0x8b4a2e];
 const GREENS = [0x7fa65a, 0x6f9650, 0x8fae5e];
 
 /** Autumn trees and painted cars. Changes the layout's colours only, never positions. */
@@ -271,7 +230,7 @@ export function restyleLayout(layout: CityLayout) {
       const green = districtAt(p.x, p.z, layout.halfSize) === RESIDENTIAL ? 0.55 : 0.35;
       p.c = r < green ? GREENS[Math.floor(r2 * GREENS.length)] : PAL.autumn[Math.floor(r2 * PAL.autumn.length)];
     } else if (p.kind === 'pine') p.c = 0x86a878;
-    else if (p.kind === 'car' && p.v !== 4) p.c = CAR_COLORS[Math.floor(r * CAR_COLORS.length)];
+    else if (p.kind === 'car') p.c = vehicleColor(p, r);
     else if (p.kind === 'hydrant') p.c = PAL.red;
     else if (p.kind === 'bin') p.c = PAL.green;
   }
@@ -328,16 +287,6 @@ export function restyleCity(scene: THREE.Object3D, layout: CityLayout, city: Ret
     else if (key === 'pedestrian' || o.name === 'debris') mat.defines = { ...mat.defines, TOON_BANDS: 2 };
     else if (o.name === 'bridge') mat.defines = { ...mat.defines, TOON_BANDS: 4 };
   });
-}
-
-/** The hero keeps the suit's own colours, in flat bands with a warm rim; no glow sprites. */
-export function restyleHero(...roots: THREE.Object3D[]) {
-  for (const root of roots)
-    root.traverse((o) => {
-      if ((o as THREE.Sprite).isSprite) o.layers.disableAll();
-      const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if (mat instanceof THREE.MeshStandardMaterial) mat.defines = { ...mat.defines, TOON_RIM: '' };
-    });
 }
 
 /** Sunset sky dome, following the camera. */
