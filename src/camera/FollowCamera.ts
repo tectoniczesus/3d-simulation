@@ -7,6 +7,7 @@ const _hit = makeRayHit();
 const _want = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _right = new THREE.Vector3();
+const _aim = new THREE.Vector3();
 
 /**
  * Third-person over-the-shoulder camera. Mouse controls yaw/pitch; distance
@@ -20,6 +21,13 @@ export class FollowCamera implements View {
   private target = new THREE.Vector3();
   private distance = CONFIG.camera.distance;
   private initialized = false;
+  private lastWant = new THREE.Vector3();
+  /** a sudden step up or down still being smoothed out (m), and the climb rate last frame */
+  private stepOffset = 0;
+  private lastY = 0;
+  private lastVy = 0;
+  /** how far the camera is still pulled in from where it wants to be (m) */
+  private pull = 0;
   /** 0..1 shake amount; decays over time */
   private trauma = 0;
   /** steady shake that doesn't decay (e.g. wind in freefall), 0..1 */
@@ -66,12 +74,33 @@ export class FollowCamera implements View {
     _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
 
     _want.set(playerPos.x, playerPos.y + C.targetHeight, playerPos.z);
-    if (!this.initialized) {
+    const y = _want.y;
+    if (!this.initialized || this.lastWant.distanceToSquared(_want) > 100) {
       this.target.copy(_want);
+      this.lastWant.copy(_want);
+      this.lastY = y;
+      this.lastVy = 0;
+      this.stepOffset = 0;
       this.initialized = true;
     }
-    // follow tightly (fast swinging would otherwise leave the camera behind)
-    this.target.lerp(_want, 1 - Math.exp(-30 * dt));
+    if (dt > 0) {
+      // a curb, a landing stop or getting up moves you in one frame: take it gently
+      const dy = y - this.lastY;
+      this.lastY = y;
+      const jump = dy - this.lastVy * dt;
+      if (speed < 25 && Math.abs(jump) > 0.08 && Math.abs(jump) < 1.5 && Math.abs(jump) / dt > 5) {
+        this.stepOffset -= jump;
+        this.lastVy = 0;
+      } else this.lastVy = dy / dt;
+      this.stepOffset *= Math.exp(-C.stepEase * dt);
+      _want.y += this.stepOffset;
+      // follow tightly, the same at any frame rate: the exact answer for a target that
+      // moved in a straight line during the frame
+      const e = Math.exp(-C.follow * dt);
+      _aim.subVectors(_want, this.lastWant).multiplyScalar((1 - e) / (C.follow * dt));
+      this.target.sub(this.lastWant).multiplyScalar(e).add(_want).sub(_aim);
+      this.lastWant.copy(_want);
+    }
 
     this.aimBlend += ((this.aiming ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-10 * dt));
     const wantDist =
@@ -88,6 +117,9 @@ export class FollowCamera implements View {
     _dir.divideScalar(len);
     let d = len;
     if (this.world.raycast(this.target, _dir, len + 0.3, _hit)) d = Math.max(0.3, _hit.dist - 0.3);
+    // pull in at once (never look through a wall), ease back out
+    this.pull = Math.max(Math.max(0, len - d), this.pull * Math.exp(-C.pullOutRate * dt));
+    d = Math.max(0.3, len - this.pull);
     this.position.copy(this.target).addScaledVector(_dir, d);
     if (this.position.y < 0.3) this.position.y = 0.3;
 

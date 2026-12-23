@@ -50,6 +50,9 @@ const _center = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _hit = makeRayHit();
+const _part = makeContacts();
+const _before = new THREE.Vector3();
+const _n = new THREE.Vector3();
 const _axis = new THREE.Vector3();
 const _qFlight = new THREE.Quaternion();
 const _bm = new THREE.Matrix4();
@@ -254,7 +257,7 @@ export class Player {
         this.stepFlight(dt, input, view, s);
         break;
       case 'landing':
-        this.stepLanding(dt, input);
+        this.stepLanding(dt, input, _wish);
         break;
       default:
         this.stepFree(dt, input, _wish);
@@ -572,30 +575,71 @@ export class Player {
     const P = CONFIG.player;
     const F = CONFIG.flight;
     _preVel.copy(this.vel);
-    this.pos.addScaledVector(this.vel, dt);
-    this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, this.contacts);
-    const c = this.contacts;
-    let into = 0;
-    if (c.wall) {
-      const n = c.wallNormal;
-      into = Math.max(into, -(_preVel.x * n.x + _preVel.z * n.z));
-    }
-    if (c.ground) into = Math.max(into, -_preVel.y);
-    if (c.ceiling) into = Math.max(into, _preVel.y);
+    this.clearContacts();
+    const steps = this.moveSteps(dt);
+    for (let i = 0; i < steps; i++) {
+      this.pos.addScaledVector(this.vel, dt / steps);
+      _before.copy(this.vel);
+      this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, _part);
+      this.addContacts();
+      // whatever velocity the collision took away is how hard we hit, and which way
+      // the surface faces (works for edges and corners too)
+      _n.subVectors(this.vel, _before);
+      const into = _n.length();
+      if (into < 1e-6) continue;
+      _n.divideScalar(into);
+      const speed = _before.length();
 
-    if (CONFIG.fall.ragdollOnImpact && into > F.crashSpeed) {
-      this.onMessage('Crash!');
-      this.startRagdoll(_preVel, dt);
-      return true;
+      // a crash needs a real head-on hit: a shallow brush scrapes and slides off
+      if (CONFIG.fall.ragdollOnImpact && into > F.crashSpeed && (into > speed * F.crashGraze || into > F.crashHardSpeed)) {
+        this.onMessage('Crash!');
+        this.startRagdoll(_before, dt);
+        return true;
+      }
+      if (speed > F.scrapeSpeed) {
+        const along = this.vel.length();
+        if (along > 0) this.vel.multiplyScalar(Math.max(0, along - into * F.scrapeFriction) / along);
+      }
+      // the body turns along the surface instead of grinding into it
+      if (this.state === 'flight' && this.flightDir.dot(_n) < 0) {
+        this.flightDir.addScaledVector(_n, -this.flightDir.dot(_n)).normalize();
+      }
+      if (into > 3 && _n.y < 0.5) {
+        // glance off walls and ceilings
+        this.vel.addScaledVector(_n, into * F.bounce);
+        this.onImpact(into);
+        if (_n.y > -0.5) this.onHit(_before, into);
+      }
     }
-    if (c.wall && into > 3) {
-      // glance off the wall
-      this.vel.addScaledVector(c.wallNormal, into * F.bounce);
-      this.onImpact(into);
-      this.onHit(_preVel, into);
-    }
-    if (c.ceiling && into > 3) this.vel.y -= into * F.bounce;
     return false;
+  }
+
+  /** How many pieces to cut this step's movement into so nothing thin is skipped over. */
+  private moveSteps(dt: number) {
+    return Math.max(1, Math.ceil((this.vel.length() * dt) / CONFIG.player.maxMoveStep));
+  }
+
+  private clearContacts() {
+    const c = this.contacts;
+    c.ground = c.ceiling = c.wall = false;
+    c.wallNormal.set(0, 0, 0);
+    c.wallTop = -Infinity;
+  }
+
+  /** Folds one piece of a move's contacts into the step's. */
+  private addContacts() {
+    const c = this.contacts;
+    c.ground ||= _part.ground;
+    c.ceiling ||= _part.ceiling;
+    if (!_part.wall) return;
+    c.wall = true;
+    c.wallNormal.copy(_part.wallNormal);
+    c.wallTop = Math.max(c.wallTop, _part.wallTop);
+  }
+
+  /** The floor under a point, for placing the feet (null: nothing within reach). */
+  floorAt(x: number, z: number, fromY: number, drop: number) {
+    return this.world.floorY(x, z, 0.06, fromY, drop);
   }
 
   /** Touchdown with thrusters on: soft = land, harder = hero landing. */
@@ -611,10 +655,14 @@ export class Player {
     }
   }
 
-  private stepLanding(dt: number, input: Controls) {
+  private stepLanding(dt: number, input: Controls, wish: THREE.Vector3) {
     const P = CONFIG.player;
     if (input.wasPressed('Space') && this.stateTime > 0.15) {
       this.takeoff();
+      return;
+    }
+    if (this.stateTime > CONFIG.flight.heroLandingCancel && wish.lengthSq() > 0.01) {
+      this.setState('grounded'); // run straight out of the crouch
       return;
     }
     this.vel.x *= Math.max(0, 1 - dt * 10);
@@ -738,9 +786,24 @@ export class Player {
     if (inAir) this.vel.multiplyScalar(Math.max(0, 1 - P.airDrag * this.vel.length() * dt));
 
     _preVel.copy(this.vel);
-    this.pos.addScaledVector(this.vel, dt);
-    this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, this.contacts);
+    this.clearContacts();
+    const steps = this.moveSteps(dt);
+    for (let i = 0; i < steps; i++) {
+      this.pos.addScaledVector(this.vel, dt / steps);
+      this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, _part);
+      this.addContacts();
+    }
     const c = this.contacts;
+
+    // running off a curb or a small step: stay on your feet instead of "falling" for a few frames
+    if (!inAir && !c.ground && this.vel.y <= 0) {
+      const floor = this.world.floorY(this.pos.x, this.pos.z, P.radius, this.pos.y, P.stepDown);
+      if (floor !== null) {
+        this.pos.y = floor;
+        this.vel.y = 0;
+        c.ground = true;
+      }
+    }
 
     if (c.ground && this.vel.y <= 0.01) {
       if (inAir) {
@@ -764,12 +827,20 @@ export class Player {
       }
       // hop over small ledges (rooftop boxes)
       const ledge = c.wallTop - this.pos.y;
-      if (ledge > 0.05 && ledge <= P.vaultHeight && (intoInput > 0.3 || intoVel > 2)) {
-        this.pos.y = c.wallTop + 0.02;
-        this.pos.addScaledVector(n, -0.25);
+      if (!inAir && ledge > 0.05 && ledge <= P.stepDown && (intoInput > 0.3 || intoVel > 2)) {
+        // a curb or kerb-high lip: just step up onto it (the body and camera ease the rise)
+        this.pos.y = c.wallTop + 0.005;
+        this.pos.addScaledVector(n, -0.08);
         this.vel.x = _preVel.x;
         this.vel.z = _preVel.z;
-        this.vel.y = Math.max(this.vel.y, 1);
+      } else if (ledge > 0.05 && ledge <= P.vaultHeight && (intoInput > 0.3 || intoVel > 2)) {
+        // a real jump, just high enough, keeping the speed you came in with
+        this.vel.x = _preVel.x;
+        this.vel.z = _preVel.z;
+        const forward = -(this.vel.x * n.x + this.vel.z * n.z);
+        if (forward < P.hopMinSpeed) this.vel.addScaledVector(n, forward - P.hopMinSpeed);
+        this.vel.y = Math.max(this.vel.y, Math.sqrt(2 * CONFIG.gravity * (ledge + P.hopClearance)));
+        this.setState('airborne');
       }
     }
   }

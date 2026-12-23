@@ -35,6 +35,10 @@ const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _rollQ = new THREE.Quaternion();
+const _leanQ = new THREE.Quaternion();
+const _right = new THREE.Vector3();
+/** how far a hip can be from its ankle with the knee still a little soft */
+const LEG_REACH = RIG.thigh + RIG.shin - 0.022;
 const _inv = new THREE.Quaternion();
 const _aimQ = new THREE.Quaternion();
 const _local = new THREE.Vector3();
@@ -108,6 +112,14 @@ class Joint {
     this.obj.rotation.set(this.angle.x, this.angle.y, this.angle.z);
   }
 
+  /** Put the joint straight at an angle (w < 1 blends from where it is). */
+  force(x: number, y: number, z: number, w: number) {
+    const a = this.angle;
+    a.set(a.x + (x - a.x) * w, a.y + (y - a.y) * w, a.z + (z - a.z) * w);
+    this.vel.set(0, 0, 0);
+    this.apply();
+  }
+
   /** Take over whatever rotation the object was given from outside (e.g. aiming). */
   sync() {
     _e.setFromQuaternion(this.obj.quaternion);
@@ -119,6 +131,27 @@ class Joint {
     this.target.set(x, y, z);
   }
 }
+
+/** One boot's place in the walk cycle. Positions are in the world, so a planted boot stays put. */
+class Foot {
+  readonly pos = new THREE.Vector3();
+  /** height of the ground under it, and how far the sole is above that */
+  floor = 0;
+  lift = 0;
+  planted = true;
+  /** progress of a swing or a settling step (1 = done) */
+  t = 1;
+  /** where in the cycle the swing began, and the boot's place relative to the body then */
+  phase0 = 0;
+  along0 = 0;
+  side0 = 0;
+  readonly from = new THREE.Vector3();
+  constructor(readonly side: number) {}
+}
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+const clamp = THREE.MathUtils.clamp;
+const UP_Y = new THREE.Vector3(0, 1, 0);
 
 const CHROME = new THREE.MeshPhysicalMaterial({ color: 0xd4d8dc, metalness: 1, roughness: 0.14 });
 
@@ -250,6 +283,37 @@ export class PlayerVisual {
   private glowLight: THREE.PointLight;
   private runPhase = 0;
   private time = 0;
+
+  // feet and balance (see updateFeet)
+  private feet = [new Foot(-1), new Foot(1)];
+  /** walk cycle, 0..1 = two steps; advances with distance covered, so boots don't slide */
+  private cycle = 0;
+  private stride = { length: 1, down: 0.5, under: 0.5 };
+  private walking = false;
+  private sideways = 0;
+  /** hips turned away from the chest, to run one way while aiming another (rad) */
+  private hipYaw = 0;
+  /** 0..1: how much the legs are placed by the feet rather than by the pose springs */
+  private legIK = 0;
+  private hipDrop = 0;
+  private readonly prevFeetAt = new THREE.Vector3();
+  /** the body's orientation before leaning */
+  private readonly baseQ = new THREE.Quaternion();
+  private readonly lean = new THREE.Vector3();
+  private readonly accel = new THREE.Vector3();
+  private readonly prevVel = new THREE.Vector3();
+  /** knees giving under a touchdown (m) */
+  private crouch = 0;
+  private crouchVel = 0;
+  private heroDip = 0;
+  /** a curb or small drop still being smoothed out (m) */
+  private stepOffset = 0;
+  private lastY = 0;
+  private fallSpeed = 0;
+  private prevState = '';
+  private getUp = Infinity;
+  private readonly lyingPos = new THREE.Vector3();
+  private readonly lyingQ = new THREE.Quaternion();
   private flameAmount = 0;
   /** extra flame right after ignition, decays quickly */
   private ignitionKick = 0;
@@ -263,7 +327,6 @@ export class PlayerVisual {
   private hipShiftVel = new THREE.Vector2();
   private hipShiftTarget = new THREE.Vector2();
   private strikeTimer = -1;
-  private strikeHalf = 0;
   private gait = 0;
   /** how far the wanted heading is ahead of the hips (chest and head turn first) */
   private turnLead = 0;
@@ -629,23 +692,24 @@ export class PlayerVisual {
       this.wasRagdoll = false;
       this.root.visible = true;
       this.ragdollGroup.visible = false;
-      player.ragdoll.torsoRotation(this.root.quaternion);
+      this.startGetUp(player);
     }
 
     _center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
     player.bodyRotation(_q);
+    this.landings(dt, player, renderPos);
     if (player.state === 'rolling') {
       // forward roll: spin around the shoulder axis and duck low
       const t = Math.min(1, player.stateTime / CONFIG.fall.rollDuration);
       _q.multiply(_rollQ.setFromAxisAngle(AXIS_X, t * Math.PI * 2));
       _center.y -= 0.45 * Math.sin(Math.PI * t);
-      this.root.quaternion.copy(_q);
+      this.baseQ.copy(_q);
     } else {
       const grounded = player.state === 'grounded';
       if (grounded) {
         // turn-in inertia: the heavy hips and feet come round slowly, while the chest and
         // head lead (see turnLead in pose)
-        _v.set(0, 0, 1).applyQuaternion(this.root.quaternion);
+        _v.set(0, 0, 1).applyQuaternion(this.baseQ);
         _local.set(0, 0, 1).applyQuaternion(_q);
         let err = Math.atan2(_local.x, _local.z) - Math.atan2(_v.x, _v.z);
         if (err > Math.PI) err -= Math.PI * 2;
@@ -654,23 +718,30 @@ export class PlayerVisual {
       } else {
         this.turnLead = 0;
       }
-      const rate = player.state === 'flight' ? 8 : grounded ? 4.5 : 12;
-      this.root.quaternion.slerp(_q, 1 - Math.exp(-rate * dt));
+      // cutting the thrusters: the body comes upright over a moment rather than whipping round
+      const falling = player.state === 'airborne' || player.state === 'freefall';
+      const rate = player.state === 'flight' ? 8 : grounded ? 4.5 : falling ? Math.min(12, 3 + player.stateTime * 18) : 12;
+      this.baseQ.slerp(_q, 1 - Math.exp(-rate * dt));
     }
-    if (player.state === 'landing') {
-      // crouch down into the landing, then rise
-      const t = Math.min(1, player.stateTime / CONFIG.flight.heroLandingTime);
-      _center.y -= 0.42 * (t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
-    }
+    this.leanBody(dt, player);
+    // lean about the feet, then sink into landings, the push-off and curbs
+    _center.y -= BODY_CENTER;
+    _v.set(0, BODY_CENTER, 0).applyQuaternion(_leanQ);
+    _center.add(_v);
     this.root.position.copy(_center);
+    this.root.position.y += this.stepOffset - this.crouchDepth(player);
+    if (this.getUp < CONFIG.motion.getUpTime) this.getUp += dt;
+    this.updateFeet(dt, player, renderPos);
 
-    this.pose(dt, player);
+    this.pose(player);
     this.headLook(player, look);
     this.breathe(dt, player);
     this.simulate(dt, player);
     // pelvis sway / compression moves the whole body (feet are compensated in the pose)
     _v.set(this.hipShift.x, this.hipShift.y, 0).applyQuaternion(this.root.quaternion);
     this.root.position.add(_v);
+    this.risingFromRagdoll();
+    this.placeLegs(player);
     this.aimArm(dt, player);
     this.updateHands(dt);
     this.updateFlames(dt, player);
@@ -696,10 +767,6 @@ export class PlayerVisual {
         (player.state === 'grounded' || player.state === 'landing') && this.lastState !== player.state && this.lastState !== 'rolling';
       const scale = landed ? 1.6 : 1;
       for (const j of this.joints) j.kick(_kick, scale);
-    }
-    // heavy suit landing: the hips sink on their shock absorbers
-    if (this.hasLastVel && (player.state === 'grounded' || player.state === 'landing') && this.lastState !== player.state && this.lastState !== 'rolling') {
-      this.hipShiftVel.y -= THREE.MathUtils.clamp(-this.lastVel.y * 0.07, 0, 2.2);
     }
     this.lastVel.copy(player.vel);
     this.hasLastVel = true;
@@ -727,7 +794,8 @@ export class PlayerVisual {
 
     // stiffer while running and rolling (quick, athletic), looser in the air
     const st = player.state;
-    const stiffness = st === 'rolling' ? 5 : st === 'grounded' ? 3 : st === 'landing' ? 2.2 : st === 'freefall' ? 0.8 : 1;
+    const pushing = player.tookOff && player.stateTime < CONFIG.motion.takeoffTime;
+    const stiffness = st === 'rolling' ? 5 : st === 'grounded' ? 3 : pushing ? 3.5 : st === 'landing' ? 2.2 : st === 'freefall' ? 0.8 : 1;
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
     const h = dt / steps;
     for (let i = 0; i < steps; i++) for (const j of this.joints) j.step(h, stiffness);
@@ -760,7 +828,7 @@ export class PlayerVisual {
 
   // ---------------------------------------------------------------- poses
   /** Sets every joint's target for the current state (the springs then move toward them). */
-  private pose(dt: number, player: Player) {
+  private pose(player: Player) {
     const L = THREE.MathUtils.lerp;
     // relaxed defaults; each state overrides
     this.pelvis.set(0);
@@ -773,39 +841,30 @@ export class PlayerVisual {
     switch (player.state) {
       case 'grounded': {
         const hs = Math.hypot(player.vel.x, player.vel.z);
-        // heavy gait: longer, slower steps than an unarmored body
-        this.runPhase += dt * (3.2 + hs * 0.75);
-        const amp = Math.min(hs / 7, 1) * (hs > 10 ? 1.05 : 0.75);
-        const s = Math.sin(this.runPhase) * amp;
-        const c = Math.cos(this.runPhase);
+        // arms and hips swing in time with the feet (see updateFeet)
+        this.runPhase = this.cycle * Math.PI * 2;
+        const run = clamp((hs - 7) / 9, 0, 1);
+        const amp = Math.min(hs / 7, 1) * (0.75 + 0.3 * run);
+        const s = Math.cos(this.runPhase) * amp;
         this.gait = Math.min(1, hs / 2.5);
         // idle weight shift when standing still
         const idle = 1 - Math.min(1, hs / 2);
         const sway = Math.sin(this.time * 0.6) * 0.035 * idle;
         // lateral hip sway: shift over the planted foot (right foot is planted while
         // the left swings forward, i.e. while sin(phase) > 0)
-        this.hipShiftTarget.set(Math.sin(this.runPhase) * 0.035 * this.gait * (hs > 10 ? 0.6 : 1) + sway * 0.4, 0);
-        // heel strike: a leg reaches its furthest forward point every half cycle
-        const half = Math.floor((this.runPhase - Math.PI / 2) / Math.PI);
-        if (half !== this.strikeHalf && this.gait > 0.2) this.strikeTimer = 0.045;
-        this.strikeHalf = half;
+        const onLeft = Math.cos((this.cycle - this.stride.down / 2) * Math.PI * 2);
+        this.hipShiftTarget.set(-onLeft * 0.035 * this.gait * (1 - 0.4 * run) + sway * 0.4, 0);
 
         this.pelvis.set(0, s * 0.12, sway);
-        this.spine.set(0.04 + amp * 0.12, -s * 0.18, -sway * 0.6);
+        this.spine.set(0.04 + amp * 0.1, -s * 0.18, -sway * 0.6);
         this.neck.set(-0.04 - amp * 0.1, s * 0.1, sway * 0.3);
-        // wider stance so the thigh and calf plates clear each other; ankles keep the soles flat
-        this.hipL.set(-s * 0.9, 0, -0.075 - idle * 0.02);
-        this.hipR.set(s * 0.9, 0, 0.075 + idle * 0.02);
-        // the knee folds while that leg swings forward through the air
-        this.kneeL.set(0.08 + idle * 0.05 + Math.max(0, -c) * 1.25 * amp + Math.max(0, s) * 0.2);
-        this.kneeR.set(0.08 + idle * 0.05 + Math.max(0, c) * 1.25 * amp + Math.max(0, -s) * 0.2);
-        this.ankleL.set(Math.max(0, s) * 0.3 - 0.05, 0, 0.075);
-        this.ankleR.set(Math.max(0, -s) * 0.3 - 0.05, 0, -0.075);
-        // arms held ~12 degrees out so the gauntlets clear the hip plates; heavy, small swing
-        this.shoulderL.set(s * 0.35, 0, -0.22);
-        this.shoulderR.set(-s * 0.35, 0, 0.22);
-        this.elbowL.set(-0.3 - amp * 0.35);
-        this.elbowR.set(-0.3 - amp * 0.35);
+        // (the legs are placed by the feet: placeLegs)
+        // arms held ~12 degrees out so the gauntlets clear the hip plates; heavy swing
+        const swing = 0.35 + 0.35 * run;
+        this.shoulderL.set(s * swing, 0, -0.22);
+        this.shoulderR.set(-s * swing, 0, 0.22);
+        this.elbowL.set(-0.3 - amp * 0.35 - run * 0.55);
+        this.elbowR.set(-0.3 - amp * 0.35 - run * 0.55);
         for (const h of this.hands) h.curl = L(0.45, 1.25, Math.min(1, hs / 10));
         break;
       }
@@ -817,7 +876,9 @@ export class PlayerVisual {
         const fwd = THREE.MathUtils.clamp(_local.z / g, -0.8, 0.8);
         const side = THREE.MathUtils.clamp(_local.x / g, -0.8, 0.8);
         const bob = Math.sin(this.time * 2.2) * 0.04;
-        const takeoff = player.tookOff && player.stateTime < 0.35;
+        // lift-off: a quick crouch, a straight-legged push, then settle
+        const T = CONFIG.motion.takeoffTime;
+        const takeoff = player.tookOff && player.stateTime < T;
         this.spine.set(0.04 - fwd * 0.15, 0, -side * 0.1);
         this.shoulderL.set(0.12 + fwd * 1.0 + bob, 0, -0.32 - side * 0.8);
         this.shoulderR.set(0.12 + fwd * 1.0 - bob, 0, 0.32 - side * 0.8);
@@ -825,21 +886,38 @@ export class PlayerVisual {
         this.elbowR.set(-0.22);
         flexL = flexR = 1; // palms out, thrusters firing
         for (const h of this.hands) h.curl = 0.12;
-        if (takeoff) {
-          this.hipL.set(-0.75, 0, -0.05);
-          this.hipR.set(-0.55, 0, 0.05);
-          this.kneeL.set(1.3);
-          this.kneeR.set(1.0);
-          this.ankleL.set(-0.3);
-          this.ankleR.set(-0.3);
+        if (takeoff && player.stateTime < T * 0.4) {
+          this.hipL.set(-1.0, 0, -0.07);
+          this.hipR.set(-0.85, 0, 0.07);
+          this.kneeL.set(1.7);
+          this.kneeR.set(1.5);
+          this.ankleL.set(-0.6);
+          this.ankleR.set(-0.6);
+          this.spine.set(0.32);
+          this.shoulderL.set(0.5, 0, -0.35);
+          this.shoulderR.set(0.5, 0, 0.35);
+        } else if (takeoff) {
+          this.hipL.set(0.08, 0, -0.04);
+          this.hipR.set(0.02, 0, 0.04);
+          this.kneeL.set(0.04);
+          this.kneeR.set(0.04);
+          this.ankleL.set(0.45);
+          this.ankleR.set(0.45);
         } else {
+          // small corrections: the thrusters never hold you perfectly still
+          const n1 = Math.sin(this.time * 1.7) * 0.6 + Math.sin(this.time * 3.3 + 1) * 0.4;
+          const n2 = Math.sin(this.time * 2.1 + 2) * 0.6 + Math.sin(this.time * 4.1) * 0.4;
+          this.shoulderL.target.x += n1 * 0.05;
+          this.shoulderR.target.x += n2 * 0.05;
+          this.shoulderL.target.z += n2 * 0.035;
+          this.shoulderR.target.z += n1 * 0.035;
           // one leg a touch more bent than the other: relaxed, not robotic
           const hL = 0.06 + fwd * 0.4;
           const hR = 0.16 + fwd * 0.4;
-          this.hipL.set(hL, 0, -0.05 - side * 0.2);
-          this.hipR.set(hR, 0, 0.05 - side * 0.2);
-          this.kneeL.set(0.2);
-          this.kneeR.set(0.42);
+          this.hipL.set(hL + n2 * 0.04, 0, -0.05 - side * 0.2);
+          this.hipR.set(hR + n1 * 0.04, 0, 0.05 - side * 0.2);
+          this.kneeL.set(0.2 + n1 * 0.07);
+          this.kneeR.set(0.42 + n2 * 0.07);
           // ankles counter the hip + knee bend so the soles keep firing downward
           this.ankleL.set(-(hL + 0.2) * 0.85);
           this.ankleR.set(-(hR + 0.42) * 0.85);
@@ -942,7 +1020,22 @@ export class PlayerVisual {
       this.hipShiftTarget.set(0, 0);
       this.gait = 0;
     }
-    if (player.state === 'grounded' || player.state === 'landing') {
+    if (this.getUp < CONFIG.motion.getUpTime * 0.6) {
+      // pushing up off the ground: down on one knee, a hand under you
+      this.spine.set(0.6);
+      this.neck.set(-0.3);
+      this.hipL.set(-1.5, 0, -0.08);
+      this.kneeL.set(1.8);
+      this.ankleL.set(-0.3);
+      this.hipR.set(0.2, 0, 0.08);
+      this.kneeR.set(1.7);
+      this.ankleR.set(0.6);
+      this.shoulderL.set(-0.5, 0, -0.45);
+      this.shoulderR.set(-0.7, 0, 0.3);
+      this.elbowL.set(-0.5);
+      this.elbowR.set(-0.2);
+    }
+    if (player.state === 'landing') {
       // keep the feet planted while the pelvis sways and sinks: bend the knees by the
       // amount that shortens the leg by the drop, tilt the legs against the sway
       const drop = Math.max(0, -this.hipShift.y);
@@ -961,6 +1054,7 @@ export class PlayerVisual {
     // locked torso core: the solid chest and back plates allow far less twist and side bend
     this.spine.target.y *= 0.35;
     this.spine.target.z *= 0.35;
+    this.pelvis.target.y += this.hipYaw;
     // turn-in inertia: chest and head turn toward the new heading before the hips
     this.spine.target.y += this.turnLead * 0.3;
     this.neck.target.y += this.turnLead * 0.55;
@@ -976,6 +1070,318 @@ export class PlayerVisual {
     // wrist: bend the hand back so the palm faces along the forearm (thruster out)
     this.hands[0].wrist.set(0.05, 0, -(Math.PI / 2) * flexL);
     this.hands[1].wrist.set(0.05, 0, (Math.PI / 2) * flexR);
+  }
+
+  // ---------------------------------------------------------------- balance and feet
+  /** Touchdowns bend the knees in proportion to their speed; curbs are smoothed over. */
+  private landings(dt: number, player: Player, renderPos: THREE.Vector3) {
+    const M = CONFIG.motion;
+    const st = player.state;
+    const onFeet = st === 'grounded' || st === 'landing';
+    const wasOnFeet = this.prevState === 'grounded' || this.prevState === 'landing';
+    if (onFeet && !wasOnFeet && this.prevState !== 'rolling' && this.prevState !== 'ragdoll' && this.prevState !== '') {
+      const impact = Math.max(0, this.fallSpeed);
+      if (st === 'landing') this.heroDip = clamp(0.12 + impact * 0.02, M.heroDipMin, M.heroDipMax);
+      // (a spring kicked at this speed bottoms out at the dip we want)
+      else this.crouchVel += Math.min(M.landDipMax, impact * M.landDipPerSpeed) * M.kneeSpring * Math.E;
+    }
+    const dy = renderPos.y - this.lastY;
+    if (onFeet && wasOnFeet && Math.abs(dy) > 0.04 && Math.abs(dy) < 0.45) this.stepOffset -= dy;
+    this.stepOffset *= Math.exp(-M.stepSmooth * dt);
+    const n = Math.max(1, Math.ceil(dt * 120));
+    for (let i = 0; i < n; i++) {
+      const h = dt / n;
+      this.crouchVel += (-M.kneeSpring * M.kneeSpring * this.crouch - 2 * M.kneeSpring * this.crouchVel) * h;
+      this.crouch += this.crouchVel * h;
+    }
+    this.lastY = renderPos.y;
+    this.fallSpeed = -player.vel.y;
+    this.prevState = st;
+  }
+
+  /** How far the body is sunk right now: knees, the hero landing, the push-off. */
+  private crouchDepth(player: Player) {
+    const M = CONFIG.motion;
+    let d = this.crouch;
+    if (player.state === 'landing') {
+      // drop fast (not instantly), hold, then rise
+      const t = Math.min(1, player.stateTime / CONFIG.flight.heroLandingTime);
+      d += this.heroDip * smooth(Math.min(1, player.stateTime / 0.09)) * (t < 0.6 ? 1 : 1 - smooth((t - 0.6) / 0.4));
+      this.crouch = Math.min(this.crouch, 0.05);
+    }
+    if (player.tookOff && player.stateTime < M.takeoffTime) d += M.takeoffDip * Math.sin((Math.PI * player.stateTime) / M.takeoffTime);
+    return d;
+  }
+
+  /** On foot the whole body leans into speeding up, stopping and turning. */
+  private leanBody(dt: number, player: Player) {
+    const M = CONFIG.motion;
+    if (dt > 0) {
+      _v.subVectors(player.vel, this.prevVel).divideScalar(dt).setY(0);
+      if (_v.lengthSq() > 120 * 120) _v.setLength(120);
+      this.accel.lerp(_v, 1 - Math.exp(-14 * dt));
+    }
+    this.prevVel.copy(player.vel);
+    _v.set(0, 0, 0);
+    if (player.state === 'grounded') {
+      _v.copy(this.accel).multiplyScalar(M.leanPerAccel);
+      const hs = Math.hypot(player.vel.x, player.vel.z);
+      if (hs > 0.1) {
+        const run = clamp((hs - 7) / 9, 0, 1);
+        _v.x += (player.vel.x / hs) * M.sprintLean * run;
+        _v.z += (player.vel.z / hs) * M.sprintLean * run;
+      }
+      if (_v.length() > M.leanMax) _v.setLength(M.leanMax);
+    }
+    this.lean.lerp(_v, 1 - Math.exp(-M.leanRate * dt));
+    const a = this.lean.length();
+    if (a > 1e-4) _leanQ.setFromAxisAngle(_local.crossVectors(UP_Y, this.lean).normalize(), a);
+    else _leanQ.identity();
+    this.root.quaternion.multiplyQuaternions(_leanQ, this.baseQ);
+  }
+
+  /**
+   * Where each boot is. A planted boot is pinned to the spot on the ground; the cycle
+   * moves with the distance covered, so the other one arrives just as this one lifts.
+   * Standing, the boots step (one at a time) to wherever the body has turned or drifted.
+   */
+  private updateFeet(dt: number, player: Player, at: THREE.Vector3) {
+    const M = CONFIG.motion;
+    const moved = Math.hypot(at.x - this.prevFeetAt.x, at.z - this.prevFeetAt.z);
+    this.prevFeetAt.copy(at);
+    // shooting on the move: the hips turn to run the way you're going while the chest
+    // stays on the target (backwards: back-pedal)
+    let twist = 0;
+    if (player.state === 'grounded' && player.aimTime > 0 && Math.hypot(player.vel.x, player.vel.z) > 0.6) {
+      _v.set(player.vel.x, 0, player.vel.z).applyQuaternion(_q.copy(this.baseQ).invert());
+      twist = Math.atan2(_v.x, _v.z);
+      if (Math.abs(twist) > Math.PI * 0.55) twist -= Math.sign(twist) * Math.PI;
+      twist = clamp(twist, -M.hipTwist, M.hipTwist);
+    }
+    this.hipYaw += (twist - this.hipYaw) * (1 - Math.exp(-12 * dt));
+    // the hips' right, on the flat
+    _right.set(1, 0, 0).applyAxisAngle(UP_Y, this.hipYaw).applyQuaternion(this.baseQ).setY(0).normalize();
+
+    if (player.state !== 'grounded') {
+      // follow along under the body, ready for the next touchdown
+      for (const f of this.feet) {
+        f.pos.set(at.x + _right.x * f.side * M.footApart, at.y, at.z + _right.z * f.side * M.footApart);
+        f.floor = at.y;
+        f.lift = 0;
+        f.planted = true;
+        f.t = 1;
+      }
+      this.legIK = 0;
+      this.walking = false;
+      this.hipDrop = 0;
+      return;
+    }
+    this.legIK = Math.min(1, this.legIK + dt / M.legBlendTime);
+
+    const hs = Math.hypot(player.vel.x, player.vel.z);
+    const run = clamp((hs - 7) / 9, 0, 1);
+    const walking = hs > 0.6 && moved < 2;
+    const dx = walking ? player.vel.x / hs : 0;
+    const dz = walking ? player.vel.z / hs : 0;
+    let apart = M.footApart;
+    if (walking) {
+      const cadence =
+        hs < 7 ? THREE.MathUtils.lerp(M.cadenceWalk, M.cadenceRun, hs / 7) : THREE.MathUtils.lerp(M.cadenceRun, M.cadenceSprint, run);
+      const length = (2 * hs) / cadence;
+      // side-stepping: shorter, wider steps so one leg doesn't swing through the other
+      const sideways = (this.sideways = Math.abs(dx * _right.x + dz * _right.z));
+      apart += M.sideApart * sideways;
+      const down = Math.min(M.stanceShare, (M.stanceLength * (1 - M.sideShorten * sideways)) / length);
+      const under = down * length; // ground covered while a boot is down
+      this.stride.length = length;
+      this.stride.down = down;
+      this.stride.under = under;
+      if (!this.walking) {
+        // setting off: stand on the left, swing the right
+        this.cycle = down / 2;
+        const r = this.feet[1];
+        this.liftOff(r, this.cycle + 0.5, at, dx, dz, apart);
+        this.feet[0].planted = true;
+      }
+      this.cycle = (this.cycle + moved / length) % 1;
+      this.feet.forEach((f, i) => {
+        const q = (this.cycle + i * 0.5) % 1;
+        const homeX = at.x + _right.x * f.side * apart;
+        const homeZ = at.z + _right.z * f.side * apart;
+        // a boot in the air stays there until the cycle comes round, even as the speed changes
+        if (f.planted ? q < down : q < f.phase0) {
+          if (!f.planted) {
+            f.planted = true;
+            const along = under * (0.5 - q / down);
+            f.pos.x = homeX + dx * along;
+            f.pos.z = homeZ + dz * along;
+            if (hs > 2) this.strikeTimer = 0.045;
+          }
+          f.lift = 0;
+          f.t = 1;
+          // never let a pinned boot fall out of reach (hard turns)
+          const ox = f.pos.x - homeX;
+          const oz = f.pos.z - homeZ;
+          const o = Math.hypot(ox, oz);
+          if (o > 0.56) {
+            f.pos.x = homeX + (ox / o) * 0.56;
+            f.pos.z = homeZ + (oz / o) * 0.56;
+          }
+        } else {
+          if (f.planted) this.liftOff(f, q, at, dx, dz, apart);
+          const span = Math.max(0.05, 1 - f.phase0);
+          const t = clamp((q - f.phase0) / span, 0, 1);
+          f.t = t;
+          // relative to the body: leaves backwards, comes through, reaches ahead and pulls back
+          const reach = under / 2;
+          const slope = -Math.min(1.2, length * span * 0.3) * (1 - 0.85 * this.sideways);
+          const t2 = t * t;
+          const t3 = t2 * t;
+          const along = (2 * t3 - 3 * t2 + 1) * f.along0 + (t3 - 2 * t2 + t) * slope + (-2 * t3 + 3 * t2) * reach + (t3 - t2) * slope -
+            M.heelKick * run * Math.sin(Math.PI * 2 * t) * (1 - 0.3 * t);
+          const side = f.side0 * (1 - smooth(t));
+          f.pos.x = homeX + dx * along + _right.x * side;
+          f.pos.z = homeZ + dz * along + _right.z * side;
+          f.lift = THREE.MathUtils.lerp(M.liftWalk, M.liftSprint, run) * Math.min(1, hs / 2) * // up fast and down steeply, so the sole never skims the ground while still travelling
+            Math.sqrt(Math.sin(Math.PI * t)) * (1.15 - 0.35 * t);
+        }
+      });
+    } else {
+      let busy = false;
+      for (const f of this.feet) if (f.t < 1) busy = true;
+      if (this.walking) {
+        // stopping: boots in the air come down where they belong
+        for (const f of this.feet) if (!f.planted) this.startStep(f);
+        busy = true;
+      }
+      for (const f of this.feet) {
+        // standing ready: one boot a little ahead of the other
+        const ahead = -f.side * M.idleStagger;
+        const homeX = at.x + _right.x * f.side * M.footApart - _right.z * ahead;
+        const homeZ = at.z + _right.z * f.side * M.footApart + _right.x * ahead;
+        const off = Math.hypot(f.pos.x - homeX, f.pos.z - homeZ);
+        if (f.t >= 1) {
+          const other = this.feet[f.side < 0 ? 1 : 0];
+          const farther =
+            off >= Math.hypot(other.pos.x - (at.x - _right.x * f.side * M.footApart - _right.z * -ahead), other.pos.z - (at.z - _right.z * f.side * M.footApart + _right.x * -ahead));
+          if (off > M.stepTrigger && ((!busy && farther) || off > 0.45)) {
+            this.startStep(f);
+            busy = true;
+          }
+        }
+        if (f.t < 1) {
+          f.t = Math.min(1, f.t + dt / M.stepTime);
+          const e = smooth(f.t);
+          f.pos.x = THREE.MathUtils.lerp(f.from.x, homeX, e);
+          f.pos.z = THREE.MathUtils.lerp(f.from.z, homeZ, e);
+          f.lift = f.from.y * (1 - e) + 0.08 * Math.sqrt(Math.max(0, Math.sin(Math.PI * f.t)));
+          f.planted = f.t >= 1;
+        }
+      }
+    }
+    this.walking = walking;
+
+    // ground under each boot, and how low the hips must go for both legs to reach
+    let need = walking ? run * M.runCrouch + M.stepBounce * Math.min(1, hs / 7) * (0.5 + 0.5 * Math.cos((this.cycle - this.stride.down / 2) * Math.PI * 4)) : 0;
+    for (const f of this.feet) {
+      const floor = player.floorAt(f.pos.x, f.pos.z, at.y + 0.45, 0.9) ?? at.y;
+      f.floor += (floor - f.floor) * (f.planted ? 1 : 1 - Math.exp(-30 * dt));
+      _v.set(f.side * RIG.hipX, RIG.hipY, 0).applyQuaternion(this.root.quaternion).add(this.root.position);
+      const h = Math.min(0.6, Math.hypot(f.pos.x - _v.x, f.pos.z - _v.z));
+      const v = _v.y - (f.floor + f.lift - RIG.soleY);
+      const reach = v - Math.sqrt(Math.max(0, LEG_REACH * LEG_REACH - h * h));
+      need = Math.max(need, reach * (f.planted ? 1 : f.t * f.t));
+    }
+    need = Math.min(need, 0.45);
+    this.hipDrop += (need - this.hipDrop) * (1 - Math.exp(-(need > this.hipDrop ? 45 : 14) * dt));
+    this.root.position.y -= this.hipDrop * this.legIK;
+  }
+
+  private liftOff(f: Foot, phase: number, at: THREE.Vector3, dx: number, dz: number, apart: number) {
+    const ox = f.pos.x - at.x - _right.x * f.side * apart;
+    const oz = f.pos.z - at.z - _right.z * f.side * apart;
+    f.planted = false;
+    f.phase0 = phase % 1;
+    f.along0 = clamp(ox * dx + oz * dz, -0.55, 0.55);
+    f.side0 = clamp(ox * _right.x + oz * _right.z, -0.25, 0.25);
+  }
+
+  private startStep(f: Foot) {
+    f.from.set(f.pos.x, f.lift, f.pos.z);
+    f.t = 0;
+    f.planted = false;
+  }
+
+  /** Two-bone reach from each hip to its boot (overrides the leg springs on foot). */
+  private placeLegs(player: Player) {
+    if (this.legIK <= 0 || player.state !== 'grounded' || this.getUp < CONFIG.motion.getUpTime * 0.7) return;
+    this.root.updateMatrixWorld(true);
+    const a = RIG.thigh;
+    const b = RIG.shin;
+    // how far the body tips forward, so the soles can stay flat
+    _v.set(0, 1, 0).applyQuaternion(this.root.quaternion);
+    _local.set(0, 0, 1).applyQuaternion(this.baseQ);
+    const tip = Math.asin(clamp(_v.dot(_local), -1, 1));
+    this.feet.forEach((f, i) => {
+      const hip = i === 0 ? this.hipL : this.hipR;
+      const knee = i === 0 ? this.kneeL : this.kneeR;
+      const ankle = i === 0 ? this.ankleL : this.ankleR;
+      _local.set(f.pos.x, f.floor + f.lift - RIG.soleY, f.pos.z);
+      this.pelvis.obj.worldToLocal(_local).sub(hip.obj.position);
+      const len = _local.length();
+      // (never quite straight: the knee angle jumps about near full stretch)
+      const D = clamp(len, Math.abs(a - b) + 0.12, a + b - 0.01);
+      const z = Math.asin(clamp(_local.x / len, -0.6, 0.6));
+      const x = Math.atan2(-_local.z, -_local.y) - Math.acos(clamp((a * a + D * D - b * b) / (2 * a * D), -1, 1));
+      const bend = Math.acos(clamp((D * D - a * a - b * b) / (2 * a * b), -1, 1));
+      // swinging: toe hangs after push-off
+      const toe = f.planted ? 0 : Math.min(1, f.lift * 5) * 0.7 * (1 - f.t);
+      const w = this.legIK;
+      hip.force(x, 0, z, w);
+      knee.force(bend, 0, 0, w);
+      ankle.force(-(x + bend) - tip - this.pelvis.angle.x + toe, 0, -z, w);
+    });
+  }
+
+  /** Take the pose the ragdoll was lying in, to rise from it. */
+  private startGetUp(player: Player) {
+    const p = player.ragdoll.p;
+    player.ragdoll.torsoRotation(this.lyingQ);
+    this.lyingPos.copy(p[J.pelvis]).sub(_v.set(0, -0.05, 0).applyQuaternion(this.lyingQ));
+    this.getUp = 0;
+    this.baseQ.copy(player.bodyRotation(_q));
+    this.lean.set(0, 0, 0);
+    this.accel.set(0, 0, 0);
+    this.crouch = this.crouchVel = this.stepOffset = 0;
+    _inv.copy(this.lyingQ).invert();
+    const dir = (a: number, b: number, out: THREE.Vector3) => out.subVectors(p[b], p[a]).applyQuaternion(_inv).normalize();
+    const limb = (top: Joint, mid: Joint, a: number, b: number, c: number, sign: number) => {
+      dir(a, b, _v);
+      dir(b, c, _local);
+      top.force(clamp(Math.atan2(-_v.z, -_v.y), -2.6, 2.6), 0, Math.asin(clamp(_v.x, -1, 1)), 1);
+      mid.force(sign * Math.min(2.3, _v.angleTo(_local)), 0, 0, 1);
+    };
+    limb(this.hipL, this.kneeL, J.hipL, J.knL, J.ftL, 1);
+    limb(this.hipR, this.kneeR, J.hipR, J.knR, J.ftR, 1);
+    limb(this.shoulderL, this.elbowL, J.shL, J.elL, J.haL, -1);
+    limb(this.shoulderR, this.elbowR, J.shR, J.elR, J.haR, -1);
+    this.pelvis.force(0, 0, 0, 1);
+    this.spine.force(0, 0, 0, 1);
+    dir(J.neck, J.head, _v);
+    this.neck.force(Math.atan2(_v.z, _v.y), 0, -Math.asin(clamp(_v.x, -1, 1)), 1);
+    this.ankleL.force(0, 0, 0, 1);
+    this.ankleR.force(0, 0, 0, 1);
+  }
+
+  private risingFromRagdoll() {
+    const T = CONFIG.motion.getUpTime;
+    if (this.getUp >= T) return;
+    const t = this.getUp / T;
+    // roll over first, then stand
+    _q.copy(this.root.quaternion);
+    this.root.quaternion.slerpQuaternions(this.lyingQ, _q, smooth(Math.min(1, t / 0.8)));
+    _v.copy(this.root.position);
+    this.root.position.lerpVectors(this.lyingPos, _v, smooth(t));
   }
 
   /** Fingers close toward each hand's curl amount. */
@@ -1027,8 +1433,11 @@ export class PlayerVisual {
     const buffet = ab * Math.min(1, player.speed / 80) + (player.stalling ? 0.6 : 0);
     for (const b of this.airbrakes) {
       const target = ab * b.flap.max + Math.sin(this.time * 41 + b.seed) * 0.025 * buffet + Math.sin(this.time * 23 + b.seed * 2) * 0.02 * buffet;
-      b.vel += (420 * (target - b.angle) - 2 * Math.sqrt(420) * 0.75 * b.vel) * dt;
-      b.angle = Math.max(0, b.angle + b.vel * dt);
+      const n = Math.max(1, Math.ceil(dt * 120));
+      for (let i = 0; i < n; i++) {
+        b.vel += (420 * (target - b.angle) - 2 * Math.sqrt(420) * 0.75 * b.vel) * (dt / n);
+        b.angle = Math.max(0, b.angle + b.vel * (dt / n));
+      }
       b.flap.pivot.quaternion.setFromAxisAngle(b.flap.axis, b.angle);
     }
     // calf flaps open with them (and sit slightly open while hovering)

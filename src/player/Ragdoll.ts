@@ -90,6 +90,17 @@ const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _c = new THREE.Vector3();
 const _m = new THREE.Matrix4();
+const _right = new THREE.Vector3();
+const _d = new THREE.Vector3();
+const _f = new THREE.Vector3();
+
+/** Hinges [start, middle, end, side]: knees point forward of the body, elbows back. */
+const HINGES: [number, number, number, number][] = [
+  [J.hipL, J.knL, J.ftL, 1],
+  [J.hipR, J.knR, J.ftR, 1],
+  [J.shL, J.elL, J.haL, -1],
+  [J.shR, J.elR, J.haR, -1],
+];
 
 export class Ragdoll {
   readonly p = LOCAL.map(() => new THREE.Vector3());
@@ -129,10 +140,40 @@ export class Ragdoll {
 
   step(dt: number, world: World) {
     const R = CONFIG.ragdoll;
-    const g = CONFIG.gravity * dt * dt;
     this.time += dt;
-    this.maxSpeed = 0;
     this.impact = 0;
+    // lying still for a while: asleep, so it can't creep or shiver
+    if (this.stillTime > R.sleepAfter) {
+      this.stillTime += dt;
+      this.maxSpeed = 0;
+      for (let i = 0; i < this.p.length; i++) this.prev[i].copy(this.p[i]);
+      return;
+    }
+
+    // fast throws are cut into pieces so no joint skips through a wall
+    let fastest = 0;
+    for (let i = 0; i < this.p.length; i++) fastest = Math.max(fastest, this.p[i].distanceTo(this.prev[i]));
+    const n = Math.min(8, Math.max(1, Math.ceil(fastest / R.maxMoveStep)));
+    if (n > 1) this.scaleStep(1 / n);
+    for (let k = 0; k < n; k++) this.substep(dt / n, world, n > 1 ? Math.max(3, Math.ceil(R.iterations / n)) : R.iterations);
+    if (n > 1) this.scaleStep(n);
+
+    // nearly still: bleed off the last shiver
+    if (this.maxSpeed < R.settleSpeed) for (let i = 0; i < this.p.length; i++) this.prev[i].lerp(this.p[i], R.restDamping);
+
+    if (this.maxSpeed < R.settleSpeed) this.stillTime += dt;
+    else this.stillTime = 0;
+  }
+
+  /** Stretches the implied velocity (current - previous) to a longer or shorter step. */
+  private scaleStep(k: number) {
+    for (let i = 0; i < this.p.length; i++) this.prev[i].lerpVectors(this.p[i], this.prev[i], k);
+  }
+
+  private substep(dt: number, world: World, iterations: number) {
+    const R = CONFIG.ragdoll;
+    const g = CONFIG.gravity * dt * dt;
+    this.maxSpeed = 0;
 
     // integrate (Verlet: velocity is implied by current - previous position)
     for (let i = 0; i < this.p.length; i++) {
@@ -146,7 +187,8 @@ export class Ragdoll {
       this.hit[i] = false;
     }
 
-    for (let iter = 0; iter < R.iterations; iter++) {
+    for (let iter = 0; iter < iterations; iter++) {
+      this.bendRightWay();
       for (let s = 0; s < STICKS.length; s++) {
         const [ia, ib] = STICKS[s];
         this.satisfy(ia, ib, this.rest[s], false);
@@ -179,9 +221,29 @@ export class Ragdoll {
       }
       this.maxSpeed = Math.max(this.maxSpeed, _v.length() / dt);
     }
+  }
 
-    if (this.maxSpeed < R.settleSpeed) this.stillTime += dt;
-    else this.stillTime = 0;
+  /** Knees and elbows only fold the way a body's do. */
+  private bendRightWay() {
+    _right.subVectors(this.p[J.shR], this.p[J.shL]).normalize();
+    for (let h = 0; h < HINGES.length; h++) {
+      const [ia, ib, ic, side] = HINGES[h];
+      const a = this.p[ia];
+      const b = this.p[ib];
+      const c = this.p[ic];
+      _d.subVectors(c, a).normalize();
+      _f.crossVectors(_d, _right);
+      const len = _f.length();
+      if (len < 0.3) continue; // limb pointing sideways: no clear front
+      _f.multiplyScalar(side / len);
+      _r.subVectors(b, a);
+      const bend = _r.addScaledVector(_d, -_r.dot(_d)).dot(_f);
+      if (bend >= 0) continue;
+      const push = -bend * CONFIG.ragdoll.hinge * Math.min(1, len * 1.5);
+      b.addScaledVector(_f, push * 0.66);
+      a.addScaledVector(_f, -push * 0.17);
+      c.addScaledVector(_f, -push * 0.17);
+    }
   }
 
   /** Move two joints toward (or, for minOnly, away from) the given distance. */
