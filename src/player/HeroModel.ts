@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makeArmorTextures } from './ArmorTextures';
+import { PAINTERLY } from '../style/Style';
 
 /**
  * The armored hero (our own suit design: candy-red shell, gold plates, white-blue
@@ -27,6 +28,13 @@ export interface HeroMaterials {
   pulse: THREE.MeshStandardMaterial;
   /** metal around the thrusters: glows orange when it gets hot */
   heat: THREE.MeshPhysicalMaterial;
+  // painterly fine detail (see "fine detail" below)
+  /** vent slots and engraved panel lines */
+  groove: THREE.MeshStandardMaterial;
+  /** fasteners, in the trim colour */
+  stud: THREE.MeshPhysicalMaterial;
+  /** softly lit seams at the joints and thrusters */
+  seam: THREE.MeshStandardMaterial;
 }
 
 export function makeHeroMaterials(): HeroMaterials {
@@ -52,7 +60,14 @@ export function makeHeroMaterials(): HeroMaterials {
       emissive: 0xff5a14,
       emissiveIntensity: 0,
     }),
+    groove: new THREE.MeshStandardMaterial({ color: 0x0e0c12, roughness: 0.9, side: THREE.DoubleSide }),
+    stud: new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: 0.28 }),
+    seam: new THREE.MeshStandardMaterial({ color: 0x14333d, emissive: 0x6fd6f2, emissiveIntensity: 0.55, side: THREE.DoubleSide }),
   };
+  // fasteners take the Garage's trim colour: the same colour object, so paint reaches them
+  M.stud.color = M.accent.color;
+  fallWithPlates(M.groove, 'hero-groove');
+  fallWithPlates(M.stud, 'hero-stud');
 
   // armor plates are single surfaces: draw both sides
   for (const m of [M.under, M.armor, M.plate, M.accent, M.visor, M.core]) m.side = THREE.DoubleSide;
@@ -61,7 +76,7 @@ export function makeHeroMaterials(): HeroMaterials {
   const T = makeArmorTextures();
   if (T) {
     M.armor.normalMap = T.panelNormal;
-    M.armor.normalScale.set(0.18, 0.18);
+    M.armor.normalScale.setScalar(PAINTERLY ? 0.12 : 0.18);
     M.plate.normalMap = T.plateNormal;
     M.plate.normalScale.set(0.25, 0.25);
     M.accent.normalMap = T.plateNormal;
@@ -120,8 +135,17 @@ function addFinish(mat: THREE.MeshPhysicalMaterial) {
         `#include <metalnessmap_fragment>
         float brushed = fNoise(vFinUv * vec2(6.0, 260.0)) * 0.6 + fNoise(vFinUv * vec2(3.0, 90.0)) * 0.4;
         roughnessFactor = clamp(roughnessFactor + (vPvar - 0.5) * 0.1 + (brushed - 0.5) * 0.07, 0.05, 1.0);
-        float seam = smoothstep(0.7, 1.0, vWear);
-        diffuseColor.rgb *= (0.96 + 0.08 * vPvar) * (1.0 - seam * 0.22);
+        ${
+          PAINTERLY
+            ? `// a light line on each plate's bevelled edge, a dark one just inside it
+        float bevel = step(1.5, vWear);
+        float seam = smoothstep(0.72, 0.95, vWear) * (1.0 - bevel);
+        diffuseColor.rgb *= (0.95 + 0.1 * vPvar) * (1.0 - seam * 0.3);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.55 + 0.07, bevel);
+        roughnessFactor = mix(roughnessFactor, 0.12, bevel);`
+            : `float seam = smoothstep(0.7, 1.0, vWear);
+        diffuseColor.rgb *= (0.96 + 0.08 * vPvar) * (1.0 - seam * 0.22);`
+        }
         // --- battle damage, in layers as it builds up
         float dm = vDmg;
         vec2 dmgUv = vDmgP.xy + vDmgP.zz * 0.7;
@@ -386,7 +410,7 @@ export function plate(secs: Section[], opts: { a0?: number; a1?: number; off?: n
   const segs = opts.segs ?? Math.max(4, Math.round((28 * (a1 - a0)) / (Math.PI * 2)));
   const mid = asc[Math.floor(asc.length / 2)];
   const radius = (mid.w + mid.d) / 2 + off;
-  const ch = Math.min(0.006, (y1 - y0) * 0.2); // chamfer size
+  const ch = Math.min(PAINTERLY ? 0.0075 : 0.006, (y1 - y0) * 0.2); // chamfer size
   const cha = closed ? 0 : Math.min(ch / radius, (a1 - a0) * 0.2);
   const R = asc.length;
   const C = segs + 1;
@@ -465,13 +489,13 @@ export function plate(secs: Section[], opts: { a0?: number; a1?: number; off?: n
     for (let r = R - 2; r >= 0; r--) l.push([r, 0]);
     loops.push(l);
   }
-  const strip = (A: Float32Array, B: Float32Array) => {
+  const strip = (A: Float32Array, B: Float32Array, edge = 1) => {
     const parts: THREE.BufferGeometry[] = [];
     for (const loop of loops) {
       const n = loop.length;
       const pos = new Float32Array(n * 2 * 3);
       const uv = new Float32Array(n * 2 * 2);
-      const wear = new Float32Array(n * 2).fill(1);
+      const wear = new Float32Array(n * 2).fill(edge);
       let u = 0;
       loop.forEach(([r, c], i) => {
         const k = (r * C + c) * 3;
@@ -502,7 +526,7 @@ export function plate(secs: Section[], opts: { a0?: number; a1?: number; off?: n
   const merged = mergeGeometries([
     surface(outer, faceWear),
     surface(inner, () => 0.5),
-    ...strip(outer, rim), // chamfer
+    ...strip(outer, rim, PAINTERLY ? 2 : 1), // chamfer
     ...strip(rim, inner), // side wall
   ])!;
   merged.setAttribute('pvar', new THREE.BufferAttribute(new Float32Array(merged.attributes.position.count).fill(Math.random()), 1));
@@ -699,6 +723,95 @@ export const RIG = {
   headY: 0.22, // neck joint -> head center
 };
 
+// ------------------------------------------------------------------ fine detail
+/*
+ * Painterly only: slots, engraved lines, fasteners and lit seams laid over the plates.
+ * One mesh per material per body part, so the finer suit costs few draw calls.
+ */
+class Detail {
+  readonly groove: THREE.BufferGeometry[] = [];
+  readonly stud: THREE.BufferGeometry[] = [];
+  readonly seam: THREE.BufferGeometry[] = [];
+  constructor(private M: HeroMaterials) {}
+
+  /** a narrow strip on the surface from (angle a0, height y0) to (a1, y1) */
+  line(secs: Section[], a0: number, y0: number, a1: number, y1: number, off: number, width = 0.0035) {
+    const asc = secs[0].y < secs[secs.length - 1].y ? secs : [...secs].reverse();
+    const mid = sectionAtY(asc, (y0 + y1) / 2);
+    const radius = (mid.w + mid.d) / 2 + off;
+    // square to the line, measured in metres on the surface
+    const len = Math.hypot((a1 - a0) * radius, y1 - y0) || 1;
+    const da = ((-(y1 - y0) / len) * (width / 2)) / radius;
+    const dy = (((a1 - a0) * radius) / len) * (width / 2);
+    const STEPS = 8;
+    const p = new THREE.Vector3();
+    const pos: number[] = [];
+    const idx: number[] = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS;
+      const a = a0 + (a1 - a0) * t;
+      const y = y0 + (y1 - y0) * t;
+      for (const k of [-1, 1]) pos.push(...surfacePoint(sectionAtY(asc, y + dy * k), a + da * k, off, p).toArray());
+      if (i < STEPS) idx.push(i * 2, i * 2 + 2, i * 2 + 1, i * 2 + 2, i * 2 + 3, i * 2 + 1);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    this.groove.push(g);
+  }
+
+  /** hex-headed fasteners at [angle, height], sitting square on the surface */
+  studs(secs: Section[], off: number, at: [number, number][]) {
+    const asc = secs[0].y < secs[secs.length - 1].y ? secs : [...secs].reverse();
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const [a, y] of at) {
+      const s = sectionAtY(asc, y);
+      const out = new THREE.Vector3(Math.sin(a) / s.w, 0, Math.cos(a) / s.d).normalize();
+      const p = surfacePoint(s, a, off, new THREE.Vector3());
+      const g = new THREE.CylinderGeometry(0.0046, 0.0056, 0.004, 6);
+      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, out));
+      this.stud.push(g.translate(p.x, p.y, p.z));
+    }
+  }
+
+  /** a lit band right round the undersuit, where a joint shows between plates */
+  ring(secs: Section[], y: number, height = 0.0055, off = 0.0035) {
+    this.seam.push(loft(slice(secs, y, y + height), { off, segs: 20 }));
+  }
+
+  addTo(parent: THREE.Object3D) {
+    for (const [list, mat] of [
+      [this.groove, this.M.groove],
+      [this.stud, this.M.stud],
+      [this.seam, this.M.seam],
+    ] as const) {
+      if (!list.length) continue;
+      // same attributes all round, or they can't be merged
+      const flat = list.map((g) => {
+        const n = g.index ? g.toNonIndexed() : g;
+        for (const name of Object.keys(n.attributes)) if (name !== 'position' && name !== 'normal') n.deleteAttribute(name);
+        n.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 2), 2));
+        return n;
+      });
+      const m = part(mergeGeometries(flat)!, mat);
+      m.castShadow = false; // too fine to cast anything you could see
+      parent.add(m);
+    }
+  }
+}
+
+/** Detail sitting on a plate goes when the zone is damaged enough to shed plates. */
+function fallWithPlates(mat: THREE.Material, key: string) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uDmg = DAMAGE;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float dzone;\nuniform float uDmg[8];')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nif (uDmg[int(dzone + 0.5)] > 0.8) transformed = vec3(0.0);');
+  };
+  mat.customProgramCacheKey = () => key;
+}
+
 // ------------------------------------------------------------------ parts
 function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) {
   if (!geo.attributes.wear) geo.setAttribute('wear', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count), 1));
@@ -785,6 +898,16 @@ export function buildPelvis(M: HeroMaterials): THREE.Group {
   }
   g.add(part(plate(slice(PELVIS, -0.165, -0.05), { a0: Math.PI - 0.85, a1: Math.PI + 0.85, off: 0.012 }), M.armor));
   g.add(part(hex(0.024, 0.012), M.accent, 0, -0.012, 0.126)); // buckle
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.ring(PELVIS, 0.027);
+    for (const sd of [-1, 1]) {
+      d.line(PELVIS, sd * 0.2, -0.158, sd * 0.44, -0.075, 0.0195);
+      d.studs(PELVIS, 0.022, [[sd * 1.15, -0.072], [sd * 1.82, -0.072], [sd * 0.4, -0.07]]);
+      for (const y of [-0.13, -0.112, -0.094]) d.line(PELVIS, sd * (Math.PI - 0.55), y, sd * (Math.PI - 0.22), y, 0.02, 0.0035);
+    }
+    d.addTo(g);
+  }
   return g;
 }
 
@@ -828,7 +951,7 @@ export function buildTorso(M: HeroMaterials): TorsoHandles {
   c.add(part(plate(slice(TORSO, 0.06, 0.42), { a0: Math.PI - 0.09, a1: Math.PI + 0.09, off: 0.021 }), M.plate));
   c.add(part(plate(slice(TORSO, -0.02, 0.1), { a0: Math.PI - 0.7, a1: Math.PI + 0.7, off: 0.016 }), M.armor));
   // collar ring
-  c.add(part(plate(slice(TORSO, 0.43, 0.485), { off: 0.011 }), M.plate));
+  c.add(part(plate(slice(TORSO, 0.43, 0.485), { off: PAINTERLY ? 0.0155 : 0.011 }), M.plate)); // (painterly: clear of the back plate)
 
   // reactor: hex core of light in a dark well, two thin concentric rings over it, framed
   // by a raised gold hex ring with bolts
@@ -852,6 +975,23 @@ export function buildTorso(M: HeroMaterials): TorsoHandles {
     const [a0, a1] = s > 0 ? [Math.PI - 1.2, Math.PI - 0.55] : [Math.PI + 0.55, Math.PI + 1.2];
     airbrakes.push(hingedFlap(g, TORSO, 0.17, 0.39, a0, a1, 0.024, M.armor, 1.0, M.plate));
   }
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    for (const sd of [-1, 1]) {
+      // chest: a seam across each pectoral, fasteners at its corners
+      d.line(TORSO, sd * 0.46, 0.405, sd * 0.8, 0.3, 0.022);
+      d.line(TORSO, sd * 0.8, 0.3, sd * 1.3, 0.29, 0.022);
+      d.studs(TORSO, 0.022, [[sd * 0.5, 0.2], [sd * 1.2, 0.2], [sd * 1.2, 0.405]]);
+      // cooling slots over the ribs and high on the back
+      for (const y of [0.15, 0.175, 0.2]) d.line(TORSO, sd * 1.52, y, sd * 1.98, y + 0.022, 0.021, 0.007);
+      for (const y of [0.335, 0.36, 0.385]) d.line(TORSO, Math.PI + sd * 0.2, y, Math.PI + sd * 0.46, y + 0.012, 0.022, 0.0065);
+      d.line(TORSO, Math.PI + sd * 0.5, 0.07, Math.PI + sd * 0.34, 0.3, 0.022);
+      d.line(TORSO, Math.PI + sd * 0.34, 0.3, Math.PI + sd * 0.72, 0.42, 0.022);
+      d.studs(TORSO, 0.022, [[Math.PI + sd * 0.8, 0.075], [Math.PI + sd * 0.82, 0.415]]);
+    }
+    d.ring(TORSO, -0.026, 0.006);
+    d.addTo(c);
+  }
   return { group: g, chest: c, fins: [], chestCore: core, airbrakes };
 }
 
@@ -861,6 +1001,11 @@ export function buildNeck(M: HeroMaterials): THREE.Group {
   // segmented neck rings
   g.add(part(plate(slice(NECK, 0.02, 0.05), { off: 0.006 }), M.armor));
   g.add(part(plate(slice(NECK, 0.065, 0.095), { off: 0.005 }), M.armor));
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.ring(NECK, 0.054, 0.004);
+    d.addTo(g);
+  }
   return g;
 }
 
@@ -919,6 +1064,21 @@ export function buildHead(M: HeroMaterials): THREE.Group {
     h.add(part(new THREE.CylinderGeometry(0.03, 0.034, 0.01, 28).rotateZ(Math.PI / 2), M.plate, s * 0.101, -0.004, -0.008));
     h.add(part(new THREE.CylinderGeometry(0.018, 0.018, 0.012, 24).rotateZ(Math.PI / 2), M.accent, s * 0.104, -0.004, -0.008));
   }
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    for (const sd of [-1, 1]) {
+      // where the shell's panels meet: over the crown, round the back, along the jaw
+      d.line(HEAD, sd * 0.38, 0.108, sd * 0.62, 0.146, 0.001, 0.004);
+      d.line(HEAD, sd * 1.3, 0.09, sd * 2.5, 0.06, 0.001, 0.004);
+      d.line(HEAD, sd * 2.5, 0.06, sd * 2.7, -0.07, 0.001, 0.004);
+      d.line(HEAD, sd * 1.14, -0.105, sd * 1.9, -0.045, 0.001, 0.004);
+      // vents beside the mouth and behind the ears
+      for (const y of [-0.098, -0.084]) d.line(HEAD, sd * 0.56, y, sd * 0.86, y + 0.012, 0.0148, 0.005);
+      for (const y of [-0.048, -0.033]) d.line(HEAD, sd * 2.0, y, sd * 2.34, y, 0.001, 0.0055);
+      d.studs(HEAD, 0.019, [[sd * 0.95, 0.082], [sd * 0.93, -0.03]]);
+    }
+    d.addTo(h);
+  }
   return g;
 }
 
@@ -933,6 +1093,13 @@ export function buildUpperArm(M: HeroMaterials, side: number): THREE.Group {
   g.add(part(plate(slice(secs, -0.128, -0.113), { off: 0.036, t: 0.004 }), M.plate)); // gold edge
   g.add(part(plate(slice(secs, -0.235, -0.135), { off: 0.011 }), M.armor)); // bicep band
   g.add(part(plate(slice(secs, -0.305, -0.245), { a0: Math.PI - 0.95, a1: Math.PI + 0.95, off: 0.011 }), M.plate)); // elbow guard
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.ring(secs, -0.245);
+    d.studs(secs, 0.022, [[side * 1.2, -0.01], [side * 2.0, -0.01]]);
+    for (const y of [-0.205, -0.188, -0.171]) d.line(secs, side * 1.2, y, side * 1.9, y, 0.019, 0.0045);
+    d.addTo(g);
+  }
   return g;
 }
 
@@ -949,6 +1116,15 @@ export function buildForearm(M: HeroMaterials, side: number): THREE.Group {
   g.add(part(plate(slice(FOREARM, -0.035, 0.012), { off: 0.013 }), M.armor));
   g.add(part(plate(slice(FOREARM, -0.255, -0.2), { off: 0.012 }), M.armor));
   g.add(part(plate(slice(FOREARM, -0.215, -0.202), { off: 0.016, t: 0.004 }), M.plate));
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.ring(FOREARM, -0.264);
+    d.ring(FOREARM, 0.014, 0.004);
+    for (const a of [1.05, 1.4, 1.75]) d.line(FOREARM, side * a, -0.178, side * a, -0.13, 0.025, 0.007);
+    d.line(FOREARM, side * 0.45, -0.085, side * 0.85, -0.17, 0.025);
+    d.studs(FOREARM, 0.024, [[side * 0.55, -0.05], [side * 2.15, -0.05], [side * 0.55, -0.175], [side * 2.15, -0.175]]);
+    d.addTo(g);
+  }
   return g;
 }
 
@@ -1000,7 +1176,11 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
       const j = new THREE.Group();
       j.position.set(0, y, k === 0 ? z : 0);
       parent.add(j);
-      j.add(part(new THREE.CapsuleGeometry(r * (1 - k * 0.06), len - r, 3, 8).translate(0, -len / 2, 0), k === 0 ? M.armor : M.armor));
+      const rr = r * (1 - k * 0.06);
+      const segment = PAINTERLY
+        ? new RoundedBoxGeometry(rr * 1.95, len * 0.94, rr * 1.8, 2, rr * 0.55).translate(0, -len / 2, 0)
+        : new THREE.CapsuleGeometry(rr, len - r, 3, 8).translate(0, -len / 2, 0);
+      j.add(part(segment, M.armor));
       if (k === 0) j.add(part(rbox(0.012, 0.014, 0.017, 0.004), M.plate, side * 0.006, -0.012, 0)); // knuckle cap
       chain.push(j);
       parent = j;
@@ -1021,6 +1201,13 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
   t1.add(part(new THREE.CapsuleGeometry(0.0105, 0.016, 3, 8).translate(0, -0.013, 0), M.armor));
   thumb.push(t0, t1);
   fingers.push(thumb);
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.stud.push(new RoundedBoxGeometry(0.008, 0.013, 0.078, 1, 0.003).translate(side * 0.026, -0.074, 0.001));
+    for (const z of [-0.013, 0.013]) d.groove.push(new THREE.BoxGeometry(0.002, 0.034, 0.005).translate(side * 0.0275, -0.04, z));
+    d.seam.push(new THREE.BoxGeometry(0.002, 0.004, 0.05).translate(side * 0.0275, -0.018, 0));
+    d.addTo(g);
+  }
   return { group: g, fingers, palm };
 }
 
@@ -1038,6 +1225,16 @@ export function buildThigh(M: HeroMaterials, side: number): { group: THREE.Group
   g.add(part(plate(slice(THIGH, -0.27, -0.08), { a0: i0, a1: i1, off: 0.012 }), M.armor));
   // air brake over the hamstring plate
   const airbrake = hingedFlap(g, THIGH, -0.28, -0.1, Math.PI - 0.55, Math.PI + 0.55, 0.022, M.armor, 0.85, M.plate);
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.ring(THIGH, -0.39);
+    d.line(THIGH, side * 0.25, -0.05, side * 0.25, -0.2, 0.021);
+    d.line(THIGH, side * 0.25, -0.2, side * 0.8, -0.27, 0.021);
+    d.line(THIGH, side * -0.5, -0.11, side * 0.25, -0.13, 0.021);
+    d.studs(THIGH, 0.02, [[side * -0.5, -0.05], [side * 0.9, -0.05], [side * -0.5, -0.305], [side * 0.9, -0.305]]);
+    d.studs(THIGH, 0.025, [[-0.65, -0.39], [0.65, -0.39]]);
+    d.addTo(g);
+  }
   return { group: g, airbrake };
 }
 
@@ -1060,6 +1257,18 @@ export function buildShin(M: HeroMaterials): ShinHandles {
   const f = part(rbox(0.07, 0.15, 0.014, 0.006, 0.8), M.armor, 0, -0.075, -0.004);
   flap.add(f);
   g.add(flap);
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    d.ring(SHIN, 0.0);
+    d.line(SHIN, 0, -0.04, 0, -0.17, 0.024, 0.005);
+    for (const sd of [-1, 1]) {
+      d.line(SHIN, sd * 0.95, -0.03, sd * 0.45, -0.17, 0.024);
+      for (const y of [-0.27, -0.25, -0.23]) d.line(SHIN, sd * 0.35, y, sd * 0.85, y + 0.012, 0.021, 0.0055);
+      d.studs(SHIN, 0.023, [[sd * 1.1, -0.04], [sd * 0.95, -0.185]]);
+    }
+    d.ring(SHIN, -0.306, 0.004, 0.012);
+    d.addTo(g);
+  }
   return { group: g, flap };
 }
 
@@ -1081,6 +1290,16 @@ export function buildBoot(M: HeroMaterials): BootHandles {
   const sole = new THREE.Object3D();
   sole.position.set(0, -0.094, 0.01);
   g.add(sole);
+  if (PAINTERLY) {
+    const d = new Detail(M);
+    // the thruster's own light spills round its rim
+    d.seam.push(new THREE.TorusGeometry(0.041, 0.0028, 4, 20).rotateX(Math.PI / 2).translate(0, -0.091, 0.01));
+    for (const sd of [-1, 1]) {
+      d.seam.push(new THREE.BoxGeometry(0.003, 0.006, 0.12).translate(sd * 0.046, -0.076, 0.05));
+      d.stud.push(new THREE.CylinderGeometry(0.014, 0.014, 0.008, 8).rotateZ(Math.PI / 2).translate(sd * 0.052, -0.028, -0.005));
+    }
+    d.addTo(g);
+  }
   return { group: g, sole };
 }
 
