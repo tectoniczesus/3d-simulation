@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CONFIG } from '../config';
 import type { CityLayout, Rect } from './City';
 import type { World } from './Collision';
+import { rnd } from '../style/districts';
 
 /**
  * People on the streets. They walk loops around the blocks on the sidewalks, cross
@@ -162,9 +163,661 @@ function bodyMaterial() {
   return mat;
 }
 
+// ------------------------------------------------------------------ painterly people
+/*
+ * Up close each person is one of five body types (instanced), with hair, hats and bags
+ * switched on per person; further off everyone is one very cheap figure. The vertex
+ * shader poses the limbs (knees, elbows, head) from the walk phase and a gesture.
+ */
+
+/** optional parts: a vertex tagged with one of these is only there if the person has it */
+export const enum Opt {
+  Short = 1,
+  Long = 2,
+  Pony = 4,
+  Bun = 8,
+  Curly = 16,
+  Hat = 32,
+  Bag = 64,
+  Pack = 128,
+  Extra = 256,
+  Skirt = 512,
+  Bare = 1024,
+  Trousers = 2048,
+  Phone = 4096,
+}
+/** what a person is doing with their arms and head */
+export const enum Pose {
+  None,
+  Phone,
+  Look,
+  Panic,
+  Wave,
+  Point,
+  Flail,
+  Film,
+}
+/** colour slots */
+const enum Mat {
+  Top,
+  Bottom,
+  Skin,
+  Hair,
+  Shoe,
+  Acc,
+  Light,
+  Dark,
+  Lips,
+  Trim,
+  Sole,
+}
+/** which bone a vertex follows: type * 4 + lower segment * 2 + right side */
+const BODY = 0;
+const LEG = 4;
+const SHIN_ = 6;
+const ARM = 8;
+const FORE = 10;
+const HEAD = 12;
+const TAIL = 16; // coat tails and skirts, pushed about by the legs
+
+type Ring = [y: number, rx: number, rz: number, z?: number, x?: number];
+
+/** Smooth closed surface through horizontal ellipses, listed bottom to top. */
+function tube(rings: Ring[], segs: number, capBottom = true, capTop = true) {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const [y, rx, rz, z = 0, x = 0] of rings)
+    for (let c = 0; c < segs; c++) {
+      const a = (c / segs) * Math.PI * 2;
+      pos.push(x + rx * Math.sin(a), y, z + rz * Math.cos(a));
+    }
+  for (let r = 0; r < rings.length - 1; r++)
+    for (let c = 0; c < segs; c++) {
+      const a = r * segs + c;
+      const b = r * segs + ((c + 1) % segs);
+      idx.push(a, b, a + segs, b, b + segs, a + segs);
+    }
+  const cap = (r: number, top: boolean) => {
+    const [y, , , z = 0, x = 0] = rings[r];
+    const centre = pos.length / 3;
+    pos.push(x, y, z);
+    for (let c = 0; c < segs; c++) {
+      const a = r * segs + c;
+      const b = r * segs + ((c + 1) % segs);
+      if (top) idx.push(centre, a, b);
+      else idx.push(centre, b, a);
+    }
+  };
+  if (capBottom) cap(0, false);
+  if (capTop) cap(rings.length - 1, true);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+const ball = (r: number, w: number, h: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) =>
+  new THREE.SphereGeometry(r, w, h).scale(sx, sy, sz).translate(x, y, z);
+
+type Add = (g: THREE.BufferGeometry, part: number, mat: Mat, opt?: number) => void;
+
+function assemble(build: (add: Add) => void) {
+  const parts: THREE.BufferGeometry[] = [];
+  build((g, part, mat, opt = 0) => {
+    const n = g.getAttribute('position').count;
+    const info = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) info.set([part, mat, opt], i * 3);
+    g.setAttribute('aInfo', new THREE.BufferAttribute(info, 3));
+    if (g.getAttribute('uv')) g.deleteAttribute('uv');
+    parts.push(g);
+  });
+  return mergeGeometries(parts)!;
+}
+
+/** head, face and every hair style a body type can wear */
+function addHead(add: Add, hairs: number) {
+  add(tube([[1.44, 0.047, 0.047], [1.55, 0.043, 0.044, 0.005]], 8, false, false), BODY, Mat.Skin);
+  // skull and jaw: narrower at the chin than at the temples
+  add(
+    tube(
+      [
+        [1.515, 0.03, 0.03, 0.045],
+        [1.535, 0.066, 0.068, 0.025],
+        [1.575, 0.092, 0.098, 0.01],
+        [1.63, 0.107, 0.112],
+        [1.685, 0.108, 0.113],
+        [1.735, 0.092, 0.097, -0.004],
+        [1.768, 0.056, 0.06, -0.008],
+        [1.778, 0.012, 0.012, -0.008],
+      ],
+      12,
+    ),
+    HEAD,
+    Mat.Skin,
+  );
+  for (const s of [-1, 1]) {
+    add(box(0.028, 0.02, 0.012, s * 0.038, 1.645, 0.108), HEAD, Mat.Dark); // eyes
+    add(box(0.044, 0.01, 0.012, s * 0.04, 1.675, 0.109).rotateZ(0), HEAD, Mat.Hair); // brows
+    add(ball(0.022, 5, 3, 0.5, 1.2, 0.8, s * 0.108, 1.63, -0.005), HEAD, Mat.Skin); // ears
+  }
+  add(new THREE.ConeGeometry(0.018, 0.05, 4).translate(0, 1.618, 0.114), HEAD, Mat.Skin); // nose
+  add(box(0.046, 0.011, 0.012, 0, 1.573, 0.101), HEAD, Mat.Lips);
+
+  // hair: a cap over the skull with the hairline higher at the face, plus its style
+  const cap = (grow: number, hairline: number, back: number) => {
+    const g = new THREE.SphereGeometry(1, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.62);
+    g.scale(0.121 + grow, 0.128 + grow, 0.128 + grow);
+    g.translate(0, 1.668, -0.006);
+    const p = g.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      // lift the front to the forehead, let the back come down to the neck
+      const front = THREE.MathUtils.smoothstep(p.getZ(i), -0.02, 0.09);
+      const low = THREE.MathUtils.lerp(back, hairline, front);
+      if (p.getY(i) < low) p.setY(i, low);
+    }
+    g.computeVertexNormals();
+    return g;
+  };
+  if (hairs & Opt.Short) add(cap(0, 1.712, 1.6), HEAD, Mat.Hair, Opt.Short);
+  if (hairs & Opt.Long) {
+    add(cap(0.006, 1.7, 1.6), HEAD, Mat.Hair, Opt.Long);
+    add(tube([[1.44, 0.11, 0.035, -0.085], [1.52, 0.128, 0.05, -0.075], [1.64, 0.122, 0.07, -0.05], [1.7, 0.1, 0.07, -0.04]], 8), HEAD, Mat.Hair, Opt.Long);
+    for (const s of [-1, 1]) add(tube([[1.5, 0.014, 0.03, 0, s * 0.114], [1.66, 0.022, 0.055, -0.01, s * 0.108]], 6), HEAD, Mat.Hair, Opt.Long);
+  }
+  if (hairs & Opt.Pony) {
+    add(cap(0.004, 1.71, 1.61), HEAD, Mat.Hair, Opt.Pony);
+    add(tube([[1.47, 0.012, 0.012, -0.175], [1.56, 0.04, 0.036, -0.175], [1.65, 0.042, 0.04, -0.15], [1.7, 0.028, 0.028, -0.118]], 6), HEAD, Mat.Hair, Opt.Pony);
+    add(ball(0.03, 6, 3, 1, 0.6, 0.8, 0, 1.69, -0.128), HEAD, Mat.Acc, Opt.Pony);
+  }
+  if (hairs & Opt.Bun) {
+    add(cap(0.003, 1.712, 1.61), HEAD, Mat.Hair, Opt.Bun);
+    add(ball(0.056, 8, 5, 1, 0.9, 0.9, 0, 1.75, -0.1), HEAD, Mat.Hair, Opt.Bun);
+  }
+  if (hairs & Opt.Curly) {
+    add(cap(0.014, 1.71, 1.6), HEAD, Mat.Hair, Opt.Curly);
+    for (const [x, y, z] of [[0, 1.792, 0.02], [0.075, 1.765, 0.035], [-0.075, 1.765, 0.035], [0.11, 1.7, -0.02], [-0.11, 1.7, -0.02], [0, 1.73, -0.095]])
+      add(ball(0.043, 5, 3, 1, 1, 1, x, y, z), HEAD, Mat.Hair, Opt.Curly);
+  }
+}
+
+/** a baseball cap, or a hat with a brim */
+function addHat(add: Add, kind: 'cap' | 'brim') {
+  if (kind === 'cap') {
+    add(new THREE.SphereGeometry(1, 10, 3, 0, Math.PI * 2, 0, Math.PI / 2).scale(0.13, 0.092, 0.136).translate(0, 1.712, -0.006), HEAD, Mat.Acc, Opt.Hat);
+    add(box(0.13, 0.014, 0.085, 0, 1.718, 0.162), HEAD, Mat.Acc, Opt.Hat);
+  } else {
+    add(tube([[1.722, 0.2, 0.21], [1.734, 0.19, 0.2]], 12), HEAD, Mat.Acc, Opt.Hat);
+    add(tube([[1.73, 0.128, 0.134], [1.765, 0.122, 0.128]], 12, false, false), HEAD, Mat.Dark, Opt.Hat);
+    add(tube([[1.763, 0.122, 0.128], [1.822, 0.108, 0.114], [1.838, 0.05, 0.052]], 12, false, true), HEAD, Mat.Acc, Opt.Hat);
+  }
+}
+
+interface Style {
+  /** shoulder, waist and hip half widths */
+  shoulder: number;
+  waist: number;
+  hip: number;
+  sleeve: 'long' | 'short';
+  legs: 'trousers' | 'shorts' | 'bare';
+  shoe: Mat;
+}
+
+/** torso, arms, hands, legs and shoes */
+function addFigure(add: Add, st: Style) {
+  const { shoulder: sh, waist: w, hip } = st;
+  add(
+    tube(
+      [
+        [0.99, w, 0.096],
+        [1.09, w * 0.97, 0.092],
+        [1.22, (w + sh) * 0.5, 0.108, 0.006],
+        [1.34, sh * 0.95, 0.112, 0.008],
+        [1.42, sh, 0.098],
+        [1.465, sh * 0.72, 0.074],
+        [1.49, 0.056, 0.054],
+      ],
+      12,
+      false,
+    ),
+    BODY,
+    Mat.Top,
+  );
+  // hips and seat
+  add(tube([[0.84, hip * 0.62, 0.07], [0.9, hip, 0.108, -0.006], [0.97, hip * 0.97, 0.104], [1.02, w * 1.02, 0.099]], 12), BODY, Mat.Bottom);
+  const thighMat = st.legs === 'bare' ? Mat.Skin : Mat.Bottom;
+  const shinMat = st.legs === 'trousers' ? Mat.Bottom : Mat.Skin;
+  for (const s of [-1, 1]) {
+    const side = s > 0 ? 1 : 0;
+    const x = s * 0.09;
+    add(tube([[0.475, 0.056, 0.058, 0, x], [0.58, 0.062, 0.066, 0, x], [0.76, 0.076, 0.082, 0, x], [0.92, 0.082, 0.088, 0, x]], 7), LEG + side, thighMat);
+    if (st.legs === 'shorts') add(tube([[0.56, 0.072, 0.076, 0, x], [0.74, 0.085, 0.09, 0, x], [0.93, 0.089, 0.094, 0, x]], 7), LEG + side, Mat.Bottom);
+    add(tube([[0.09, 0.04, 0.044, 0, x], [0.2, 0.044, 0.048, -0.004, x], [0.35, 0.059, 0.065, -0.012, x], [0.48, 0.055, 0.058, 0, x], [0.515, 0.036, 0.04, 0, x]], 7), SHIN_ + side, shinMat);
+    // shoe: upper and sole
+    add(tube([[0.02, 0.058, 0.125, 0.042, x], [0.062, 0.056, 0.118, 0.038, x], [0.1, 0.048, 0.072, 0.008, x], [0.128, 0.042, 0.052, 0, x]], 8), SHIN_ + side, st.shoe);
+    add(tube([[0, 0.059, 0.128, 0.042, x], [0.022, 0.062, 0.132, 0.042, x]], 8), SHIN_ + side, st.shoe === Mat.Sole ? Mat.Dark : Mat.Sole);
+
+    const ax = s * (sh + 0.028);
+    const sleeve = st.sleeve === 'long' ? Mat.Top : Mat.Skin;
+    add(tube([[1.11, 0.04, 0.042, 0, ax + s * 0.016], [1.25, 0.047, 0.05, 0, ax + s * 0.008], [1.37, 0.056, 0.06, 0, ax], [1.43, 0.045, 0.048, 0, ax - s * 0.012]], 7), ARM + side, sleeve);
+    add(ball(0.056, 7, 4, 1, 0.9, 1.05, ax - s * 0.006, 1.405, 0), ARM + side, st.sleeve === 'short' ? Mat.Top : sleeve);
+    if (st.sleeve === 'short') add(tube([[1.27, 0.057, 0.06, 0, ax + s * 0.008], [1.37, 0.064, 0.067, 0, ax], [1.425, 0.056, 0.06, 0, ax - s * 0.008]], 7), ARM + side, Mat.Top);
+    const fx = ax + s * 0.02;
+    add(tube([[0.875, 0.028, 0.03, 0.012, fx + s * 0.006], [1.02, 0.037, 0.04, 0.004, fx], [1.12, 0.042, 0.044, 0, ax + s * 0.016], [1.145, 0.028, 0.03, 0, ax + s * 0.016]], 6), FORE + side, sleeve);
+    if (st.sleeve === 'long') add(tube([[0.87, 0.033, 0.035, 0.012, fx + s * 0.006], [0.905, 0.035, 0.037, 0.01, fx + s * 0.005]], 6, false, false), FORE + side, Mat.Trim);
+    // hand: palm and thumb
+    const hx = fx + s * 0.008;
+    add(tube([[0.775, 0.012, 0.022, 0.018, hx], [0.8, 0.018, 0.038, 0.018, hx], [0.85, 0.021, 0.036, 0.014, hx], [0.885, 0.02, 0.024, 0.012, hx]], 6), FORE + side, Mat.Skin);
+    add(tube([[0.81, 0.008, 0.009, 0.064, hx - s * 0.012], [0.868, 0.014, 0.015, 0.032, hx - s * 0.006]], 6), FORE + side, Mat.Skin);
+  }
+  // the phone, in the right hand when they're on it
+  add(box(0.018, 0.13, 0.066, sh + 0.03, 0.78, 0.04), FORE + 1, Mat.Dark, Opt.Phone);
+  add(box(0.004, 0.11, 0.054, sh + 0.017, 0.78, 0.04), FORE + 1, Mat.Light, Opt.Phone);
+}
+
+function addBackpack(add: Add) {
+  add(tube([[1.04, 0.1, 0.045, -0.16], [1.1, 0.13, 0.072, -0.17], [1.3, 0.125, 0.07, -0.17], [1.4, 0.08, 0.045, -0.145]], 8), BODY, Mat.Acc, Opt.Pack);
+  add(box(0.15, 0.11, 0.03, 0, 1.15, -0.245), BODY, Mat.Trim, Opt.Pack);
+  for (const s of [-1, 1]) add(box(0.03, 0.3, 0.012, s * 0.095, 1.29, 0.113), BODY, Mat.Dark, Opt.Pack); // straps
+}
+/** a bag on a strap across the chest, resting on the left hip */
+function addShoulderBag(add: Add, hip: number) {
+  add(tube([[0.82, 0.04, 0.1, 0, -hip - 0.075], [0.86, 0.055, 0.125, 0, -hip - 0.078], [1.02, 0.045, 0.11, 0, -hip - 0.06]], 8), BODY, Mat.Acc, Opt.Bag);
+  for (const z of [0.119, -0.114]) add(new THREE.BoxGeometry(0.028, 0.52, 0.012).rotateZ(-0.52).translate(-0.045, 1.21, z), BODY, Mat.Trim, Opt.Bag);
+}
+function addBriefcase(add: Add, x: number) {
+  add(box(0.07, 0.22, 0.3, x, 0.66, 0.015), FORE, Mat.Acc, Opt.Bag);
+  add(box(0.02, 0.05, 0.1, x, 0.79, 0.015), FORE, Mat.Dark, Opt.Bag);
+}
+
+/** The five body types near the camera. */
+export const BODIES: { hairs: number; extras: number; geometry: () => THREE.BufferGeometry }[] = [
+  {
+    // jacket over a light shirt
+    hairs: Opt.Short | Opt.Curly,
+    extras: Opt.Hat | Opt.Bag | Opt.Pack,
+    geometry: () =>
+      assemble((add) => {
+        addFigure(add, { shoulder: 0.205, waist: 0.14, hip: 0.148, sleeve: 'long', legs: 'trousers', shoe: Mat.Shoe });
+        // jacket hem, open collar with the shirt showing
+        add(tube([[0.9, 0.16, 0.118], [1.03, 0.146, 0.104]], 12, false, false), BODY, Mat.Top);
+        add(tube([[1.25, 0.012, 0.008, 0.117], [1.36, 0.042, 0.01, 0.118], [1.45, 0.056, 0.012, 0.086]], 6), BODY, Mat.Light);
+        for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.03, 0.15, 0.012).rotateZ(-s * 0.3).translate(s * 0.052, 1.385, 0.114), BODY, Mat.Trim); // lapels
+        add(box(0.014, 0.014, 0.012, 0.01, 1.14, 0.098), BODY, Mat.Dark);
+        addHead(add, Opt.Short | Opt.Curly);
+        addHat(add, 'cap');
+        addBriefcase(add, -0.262);
+        addBackpack(add);
+      }),
+  },
+  {
+    // long belted coat
+    hairs: Opt.Short | Opt.Long | Opt.Bun,
+    extras: Opt.Hat | Opt.Bag | Opt.Extra,
+    geometry: () =>
+      assemble((add) => {
+        addFigure(add, { shoulder: 0.198, waist: 0.14, hip: 0.15, sleeve: 'long', legs: 'trousers', shoe: Mat.Shoe });
+        add(tube([[0.52, 0.215, 0.16], [0.75, 0.2, 0.146], [0.92, 0.18, 0.132], [1.04, 0.148, 0.108]], 12, false, false), TAIL, Mat.Top);
+        add(tube([[1.015, 0.156, 0.114], [1.07, 0.152, 0.11]], 10, false, false), BODY, Mat.Trim); // belt
+        for (let i = 0; i < 3; i++) add(box(0.02, 0.02, 0.012, 0.028, 1.14 + i * 0.09, 0.113 + (i ? 0.01 : 0)), BODY, Mat.Dark); // buttons
+        // scarf
+        add(tube([[1.44, 0.088, 0.086, 0.008], [1.5, 0.064, 0.064, 0.004], [1.52, 0.05, 0.05]], 10, false, false), BODY, Mat.Acc, Opt.Extra);
+        add(box(0.06, 0.24, 0.02, 0.045, 1.32, 0.122), BODY, Mat.Acc, Opt.Extra);
+        addHead(add, Opt.Short | Opt.Long | Opt.Bun);
+        addHat(add, 'brim');
+        addShoulderBag(add, 0.17);
+      }),
+  },
+  {
+    // dress
+    hairs: Opt.Long | Opt.Pony | Opt.Bun,
+    extras: Opt.Hat | Opt.Bag,
+    geometry: () =>
+      assemble((add) => {
+        addFigure(add, { shoulder: 0.172, waist: 0.112, hip: 0.146, sleeve: 'short', legs: 'bare', shoe: Mat.Acc });
+        add(tube([[0.54, 0.245, 0.2], [0.72, 0.215, 0.168], [0.9, 0.18, 0.134], [0.97, 0.152, 0.118], [1.02, 0.12, 0.104]], 12, false, false), TAIL, Mat.Top);
+        add(tube([[0.985, 0.122, 0.104], [1.035, 0.122, 0.102]], 10, false, false), BODY, Mat.Light); // sash
+        add(tube([[1.385, 0.012, 0.006, 0.108], [1.43, 0.04, 0.01, 0.1], [1.47, 0.052, 0.014, 0.072]], 6), BODY, Mat.Skin); // neckline
+        addHead(add, Opt.Long | Opt.Pony | Opt.Bun);
+        addHat(add, 'brim');
+        addShoulderBag(add, 0.2);
+      }),
+  },
+  {
+    // sweater and slim trousers
+    hairs: Opt.Pony | Opt.Long | Opt.Curly | Opt.Bun,
+    extras: Opt.Pack | Opt.Bag | Opt.Extra,
+    geometry: () =>
+      assemble((add) => {
+        addFigure(add, { shoulder: 0.176, waist: 0.12, hip: 0.146, sleeve: 'long', legs: 'trousers', shoe: Mat.Sole });
+        add(tube([[0.975, 0.14, 0.114], [1.04, 0.128, 0.103]], 10, false, false), BODY, Mat.Trim); // ribbed hem
+        add(tube([[1.46, 0.068, 0.066], [1.515, 0.05, 0.05]], 10, false, false), BODY, Mat.Trim); // collar
+        add(tube([[1.215, 0.153, 0.111, 0.006], [1.27, 0.164, 0.115, 0.007]], 10, false, false), BODY, Mat.Light, Opt.Extra); // chest stripe
+        addHead(add, Opt.Pony | Opt.Long | Opt.Curly | Opt.Bun);
+        addShoulderBag(add, 0.17);
+        addBackpack(add);
+      }),
+  },
+  {
+    // t-shirt and shorts
+    hairs: Opt.Short | Opt.Curly | Opt.Pony,
+    extras: Opt.Hat | Opt.Pack | Opt.Extra,
+    geometry: () =>
+      assemble((add) => {
+        addFigure(add, { shoulder: 0.198, waist: 0.132, hip: 0.146, sleeve: 'short', legs: 'shorts', shoe: Mat.Sole });
+        add(tube([[0.955, 0.156, 0.114], [1.05, 0.14, 0.102]], 12, false, false), BODY, Mat.Top);
+        add(box(0.13, 0.09, 0.012, 0, 1.28, 0.117), BODY, Mat.Light); // a plain printed patch
+        for (const s of [-1, 1]) add(tube([[0.1, 0.047, 0.05, 0, s * 0.09], [0.17, 0.05, 0.053, 0, s * 0.09]], 7, false, false), SHIN_ + (s > 0 ? 1 : 0), Mat.Light); // socks
+        addHead(add, Opt.Short | Opt.Curly | Opt.Pony);
+        addHat(add, 'cap');
+        addBackpack(add);
+        // headphones
+        for (const s of [-1, 1]) add(ball(0.04, 6, 4, 0.6, 1.1, 1, s * 0.122, 1.635, -0.004), HEAD, Mat.Dark, Opt.Extra);
+        add(new THREE.TorusGeometry(0.128, 0.012, 3, 8, Math.PI).translate(0, 1.66, -0.004), HEAD, Mat.Dark, Opt.Extra);
+      }),
+  },
+];
+
+/** Everyone further away: a few boxes with the same colours and movement. */
+export function farGeometry() {
+  return assemble((add) => {
+    const limb = (rt: number, rb: number, y0: number, y1: number, x: number) =>
+      tube([[y0, rb, rb, 0, x], [y1, rt, rt, 0, x]], 4, true, false);
+    for (const s of [-1, 1]) {
+      const side = s > 0 ? 1 : 0;
+      add(limb(0.095, 0.072, 0.48, 0.94, s * 0.095), LEG + side, Mat.Bottom);
+      add(limb(0.072, 0.064, 0, 0.5, s * 0.095), SHIN_ + side, Mat.Bottom, Opt.Trousers);
+      add(limb(0.064, 0.052, 0, 0.5, s * 0.095), SHIN_ + side, Mat.Skin, Opt.Bare);
+      add(limb(0.07, 0.055, 1.12, 1.44, s * 0.235), ARM + side, Mat.Top);
+      add(limb(0.052, 0.04, 0.8, 1.13, s * 0.25), FORE + side, Mat.Skin);
+    }
+    add(tube([[0.9, 0.17, 0.11], [1.1, 0.15, 0.1], [1.4, 0.23, 0.13], [1.5, 0.08, 0.07]], 6), BODY, Mat.Top);
+    add(tube([[0.54, 0.23, 0.18], [1.03, 0.15, 0.11]], 6, false, false), TAIL, Mat.Top, Opt.Skirt);
+    add(ball(0.112, 6, 4, 1, 1.1, 1, 0, 1.64, 0), HEAD, Mat.Skin);
+    add(new THREE.SphereGeometry(0.13, 6, 3, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 1.67, -0.02), HEAD, Mat.Hair, Opt.Short);
+    add(box(0.26, 0.34, 0.13, 0, 1.22, -0.17), BODY, Mat.Acc, Opt.Pack);
+  });
+}
+
+const POSE_DECL = /* glsl */ `
+attribute vec3 aInfo;
+attribute vec4 aAnim;
+attribute vec4 aAcc;
+uniform float uPTime;
+vec3 pRotX(vec3 v, float a) { float c = cos(a); float s = sin(a); return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }
+vec3 pRotY(vec3 v, float a) { float c = cos(a); float s = sin(a); return vec3(c * v.x + s * v.z, v.y, c * v.z - s * v.x); }
+vec3 pRotZ(vec3 v, float a) { float c = cos(a); float s = sin(a); return vec3(c * v.x - s * v.y, s * v.x + c * v.y, v.z); }
+`;
+
+/**
+ * Poses one vertex p (with normal n). Angles about X: positive swings a hanging limb
+ * backward; about Z: positive swings it toward +X.
+ */
+const POSE = /* glsl */ `
+{
+  float part = aInfo.x;
+  int type = int(part / 4.0 + 0.01);
+  float lower = mod(floor(part / 2.0), 2.0);
+  float right = mod(part, 2.0);
+  float sx = right * 2.0 - 1.0;
+  float phase = aAnim.x;
+  float amp = aAnim.y;
+  float kind = floor(aAnim.z + 0.5);
+  float w = aAnim.w;
+  float run = smoothstep(0.55, 0.8, amp);
+  float t = uPTime + phase;
+  // the leg on this side
+  float leg = phase + right * 3.14159;
+  float swing = amp * sin(leg);
+  if (type == 1) {
+    if (lower > 0.5) {
+      // the knee folds as the leg comes through, and gives a little on landing
+      float knee = amp * (max(0.0, -cos(leg)) * (1.5 + run * 0.7) + 0.12 * max(0.0, sin(leg)));
+      p = vec3(p.x, 0.5, 0.0) + pRotX(p - vec3(p.x, 0.5, 0.0), knee);
+      n = pRotX(n, knee);
+    }
+    p = vec3(p.x, 0.92, 0.0) + pRotX(p - vec3(p.x, 0.92, 0.0), swing);
+    n = pRotX(n, swing);
+  }
+  if (type == 4) {
+    // coats and skirts follow the legs, more toward the hem
+    float both = mix(sin(phase), sin(phase + 3.14159), smoothstep(-0.12, 0.12, p.x)) * amp;
+    p = vec3(p.x, 0.98, 0.0) + pRotX(p - vec3(p.x, 0.98, 0.0), both * 0.75 * clamp((0.98 - p.y) / 0.35, 0.0, 1.0));
+  }
+  if (type == 2) {
+    float out1 = 0.04 * sx; // arms hang just clear of the body
+    float fwd = -0.8 * swing + 0.02 * sin(t * 1.3);
+    float bend = -(0.16 + amp * 0.45 + run * 0.9 + max(0.0, -sin(leg)) * -amp * 0.3);
+    float bendZ = 0.0;
+    float f = fwd; float o = out1; float b = bend;
+    if (kind == 1.0) { // phone
+      if (right > 0.5) { f = -0.35; b = -1.55; o = -0.08; } else { f = 0.0; b = -0.15; }
+    } else if (kind == 3.0) { // running for it, hands in the air
+      f = -2.55 + 0.35 * sin(t * 2.0 + right * 3.0);
+      o = sx * (0.35 + 0.15 * sin(t * 3.0));
+      b = -0.55 - 0.3 * sin(t * 4.0 + right * 2.0);
+    } else if (kind == 4.0 && right > 0.5) { // waving
+      f = -0.25; o = 2.3; b = -0.15; bendZ = 0.45 + 0.5 * sin(uPTime * 8.0 + phase);
+    } else if (kind == 5.0 && right > 0.5) { // pointing up at him
+      f = -2.05 + 0.04 * sin(t * 2.0); o = -0.12; b = -0.08;
+    } else if (kind == 6.0) { // thrown: flailing
+      f = -1.4 + 1.2 * sin(phase + right * 2.0);
+      o = sx * (1.2 + 0.6 * cos(phase * 0.7));
+      b = -0.6;
+    } else if (kind == 7.0) { // filming him
+      f = right > 0.5 ? -1.2 : -1.05; o = -sx * 0.2; b = -1.05;
+    }
+    f = mix(fwd, f, w); o = mix(out1, o, w); b = mix(bend, b, w); bendZ *= w;
+    if (lower > 0.5) {
+      vec3 el = vec3(sx * abs(p.x), 1.125, 0.0);
+      el.x = p.x;
+      p = el + pRotZ(pRotX(p - el, b), bendZ);
+      n = pRotZ(pRotX(n, b), bendZ);
+    }
+    vec3 sh = vec3(sx * 0.2, 1.4, 0.0);
+    p = sh + pRotZ(pRotX(p - sh, f), o);
+    n = pRotZ(pRotX(n, f), o);
+  }
+  if (type == 3) {
+    float yaw = 0.06 * sin(t * 0.7);
+    float nod = 0.0;
+    if (kind == 1.0) nod = 0.42 * w;
+    else if (kind == 2.0) yaw += w * 0.95 * sin(uPTime * 0.9 + phase);
+    else if (kind == 3.0) yaw += w * 0.8 * max(0.0, sin(uPTime * 2.3 + phase));
+    else if (kind >= 4.0 && kind != 6.0) nod = -0.28 * w; // looking up at him
+    vec3 neck = vec3(0.0, 1.5, 0.0);
+    p = neck + pRotY(pRotX(p - neck, nod), yaw);
+    n = pRotY(pRotX(n, nod), yaw);
+  }
+  // the upper body leans into a walk or a run
+  if (type != 1 && type != 4 && p.y > 0.9) {
+    float lean = amp * 0.05 + run * 0.14;
+    vec3 hips = vec3(0.0, 0.95, 0.0);
+    p = hips + pRotX(p - hips, lean);
+    n = pRotX(n, lean);
+  }
+  // parts this person hasn't got collapse to nothing
+  if (aInfo.z > 0.5 && mod(floor(aAcc.w / aInfo.z), 2.0) < 0.5) p = vec3(0.0);
+}
+`;
+
+const pTime = { value: 0 };
+
+function poseVertices(shader: Parameters<THREE.Material['onBeforeCompile']>[0], colours: boolean) {
+  shader.uniforms.uPTime = pTime;
+  let v = shader.vertexShader.replace(
+    '#include <common>',
+    `#include <common>
+    ${POSE_DECL}
+    ${colours ? 'attribute vec3 aShirt;\nattribute vec3 aPants;\nattribute vec3 aSkin;\nattribute vec3 aHair;\nvarying vec3 vPCol;' : ''}`,
+  );
+  if (colours) {
+    v = v.replace(
+      '#include <beginnormal_vertex>',
+      `#include <beginnormal_vertex>
+      vec3 pPos = vec3(position);
+      {
+        vec3 p = pPos; vec3 n = objectNormal;
+        ${POSE}
+        pPos = p; objectNormal = n;
+      }
+      float m = floor(aInfo.y + 0.5);
+      vPCol = m == 0.0 ? aShirt : m == 1.0 ? aPants : m == 2.0 ? aSkin : m == 3.0 ? aHair : m == 4.0 ? vec3(0.035, 0.028, 0.026)
+        : m == 5.0 ? aAcc.rgb : m == 6.0 ? vec3(0.78, 0.74, 0.68) : m == 7.0 ? vec3(0.018, 0.012, 0.02)
+        : m == 8.0 ? aSkin * vec3(0.72, 0.38, 0.38) : m == 9.0 ? aShirt * 0.55 : vec3(0.62, 0.6, 0.58);`,
+    ).replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = pPos;');
+  } else {
+    v = v.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      {
+        vec3 p = transformed; vec3 n = vec3(0.0, 1.0, 0.0);
+        ${POSE}
+        transformed = p;
+      }`,
+    );
+  }
+  shader.vertexShader = v;
+}
+
+function crowdMaterials() {
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
+  mat.onBeforeCompile = (shader) => {
+    poseVertices(shader, true);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPCol;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vPCol;');
+  };
+  mat.customProgramCacheKey = () => 'crowd';
+  // the shadow has to walk too
+  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  depth.onBeforeCompile = (shader) => poseVertices(shader, false);
+  depth.customProgramCacheKey = () => 'crowd-depth';
+  return { mat, depth };
+}
+
+/** closer than this a person gets a full body */
+const NEAR = 42;
+const MAX_NEAR = 60;
+const ACCENTS = [0x7a2e2a, 0x23405f, 0x3f4a2e, 0xc9a24a, 0x2b2b30, 0x8b6a4a, 0xd8d0c0, 0x5a3a6a, 0x1f5f66];
+
+/** How one person looks: fixed for them, picked from their number. */
+export function lookOf(i: number) {
+  const r = (salt: number) => rnd(i, salt, 17);
+  const body = Math.floor(r(1) * BODIES.length);
+  const b = BODIES[body];
+  const hairs = [Opt.Short, Opt.Long, Opt.Pony, Opt.Bun, Opt.Curly].filter((h) => b.hairs & h);
+  let hair = hairs[Math.floor(r(2) * hairs.length)];
+  const hat = b.extras & Opt.Hat && r(3) < 0.3;
+  if (hat && (hair === Opt.Bun || hair === Opt.Curly)) hair = hairs[0]; // nothing pokes through a hat
+  let show = hair as number;
+  if (hat) show |= Opt.Hat;
+  if (b.extras & Opt.Pack && r(4) < 0.3) show |= Opt.Pack;
+  else if (b.extras & Opt.Bag && r(5) < 0.45) show |= Opt.Bag;
+  if (b.extras & Opt.Extra && r(6) < 0.4) show |= Opt.Extra;
+  // the far figure: skirt or coat, bare or covered shins, hair, backpack
+  const far = Opt.Short | (show & Opt.Pack) | (body === 1 || body === 2 ? Opt.Skirt : 0) | (body === 2 || body === 4 ? Opt.Bare : Opt.Trousers);
+  return {
+    body,
+    show,
+    far,
+    height: 0.93 + r(7) * 0.12,
+    width: 0.9 + r(8) * 0.22,
+    acc: new THREE.Color(ACCENTS[Math.floor(r(9) * ACCENTS.length)]),
+    /** what they tend to do when standing about, and when he's there to look at */
+    idle: [Pose.Phone, Pose.Look, Pose.None][Math.floor(r(10) * 3)],
+    watch: [Pose.Wave, Pose.Point, Pose.Film, Pose.None][Math.floor(r(11) * 4)],
+    panics: r(12) < 0.55,
+    pose: Pose.None as Pose,
+    weight: 0,
+  };
+}
+
+type Looks = ReturnType<typeof lookOf>;
+
+interface Batch {
+  mesh: THREE.InstancedMesh;
+  attrs: THREE.InstancedBufferAttribute[];
+  count: number;
+}
+
+/** Draws the painterly people: five near body types and one far one. */
+class Crowd {
+  readonly batches: Batch[];
+  private mats = crowdMaterials();
+
+  constructor(scene: THREE.Scene) {
+    this.batches = [...BODIES.map((b) => this.batch(scene, b.geometry(), MAX_NEAR, true)), this.batch(scene, farGeometry(), MAX_DRAWN, false)];
+  }
+
+  private batch(scene: THREE.Scene, geo: THREE.BufferGeometry, max: number, near: boolean): Batch {
+    const attrs = (
+      [
+        ['aShirt', 3],
+        ['aPants', 3],
+        ['aSkin', 3],
+        ['aHair', 3],
+        ['aAcc', 4],
+        ['aAnim', 4],
+      ] as const
+    ).map(([name, size]) => {
+      const a = new THREE.InstancedBufferAttribute(new Float32Array(max * size), size);
+      a.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute(name, a);
+      return a;
+    });
+    const mesh = new THREE.InstancedMesh(geo, this.mats.mat, max);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    mesh.castShadow = near;
+    mesh.receiveShadow = true;
+    mesh.customDepthMaterial = this.mats.depth;
+    scene.add(mesh);
+    return { mesh, attrs, count: 0 };
+  }
+
+  begin(dt: number) {
+    pTime.value = (pTime.value + dt) % 3600;
+    for (const b of this.batches) b.count = 0;
+  }
+
+  add(p: Person, look: Looks, m: THREE.Matrix4, dist2: number, amp: number) {
+    let b = dist2 < NEAR * NEAR ? this.batches[look.body] : this.batches[BODIES.length];
+    if (b.count >= b.mesh.instanceMatrix.count) b = this.batches[BODIES.length];
+    const i = b.count++;
+    const far = b === this.batches[BODIES.length];
+    b.mesh.setMatrixAt(i, m);
+    const [shirt, pants, skin, hair, acc, anim] = b.attrs;
+    p.shirt.toArray(shirt.array, i * 3);
+    p.pants.toArray(pants.array, i * 3);
+    p.skin.toArray(skin.array, i * 3);
+    p.hair.toArray(hair.array, i * 3);
+    look.acc.toArray(acc.array, i * 4);
+    const phone = look.weight > 0.4 && (look.pose === Pose.Phone || look.pose === Pose.Film) ? Opt.Phone : 0;
+    acc.array[i * 4 + 3] = (far ? look.far : look.show) | phone;
+    anim.setXYZW(i, p.phase, amp, look.pose, look.weight);
+  }
+
+  end() {
+    for (const b of this.batches) {
+      b.mesh.count = b.count;
+      b.mesh.visible = b.count > 0;
+      if (!b.count) continue;
+      b.mesh.instanceMatrix.needsUpdate = true;
+      for (const a of b.attrs) a.needsUpdate = true;
+    }
+  }
+}
+
 export class Pedestrians {
   readonly people: Person[] = [];
-  readonly mesh: THREE.InstancedMesh;
+  /** the realistic look's one mesh */
+  readonly mesh!: THREE.InstancedMesh;
+  /** the painterly look's bodies, and how each person looks */
+  readonly crowd: Crowd | null = null;
+  readonly looks: Looks[] = [];
   private rects: Rect[];
   private grid = new Map<string, number>();
   private pitch: number;
@@ -231,6 +884,13 @@ export class Pedestrians {
         this.people.push(p);
       }
     });
+
+    if (PAINTERLY) {
+      this.crowd = new Crowd(scene);
+      for (let i = 0; i < this.people.length; i++) this.looks.push(lookOf(i));
+      this.attrs = {} as Pedestrians['attrs'];
+      return;
+    }
 
     const geo = bodyGeometry();
     const mk = (size: number) => {
@@ -493,6 +1153,7 @@ export class Pedestrians {
     const range2 = DRAW_RANGE * DRAW_RANGE;
     const outer = dt;
     this.tick = (this.tick + 1) % 4;
+    this.crowd?.begin(outer);
     for (let pi = 0; pi < this.people.length; pi++) {
       const p = this.people[pi];
       // people far from the camera (and the hero) aren't drawn: step them every 4th frame
@@ -617,8 +1278,10 @@ export class Pedestrians {
       const cz = p.z - camPos.z;
       if (drawn >= MAX_DRAWN || cx * cx + cz * cz > range2) continue;
       const i = drawn++;
+      const look = this.looks[pi];
       const bob = amp > 0 && !p.body ? Math.abs(Math.sin(p.phase)) * (amp > 0.6 ? 0.06 : 0.025) : 0;
       this.sc.setScalar(p.scale);
+      if (look) this.sc.set(p.scale * look.width, p.scale * look.height, p.scale * look.width);
       if (p.body) {
         // body frame: centre of mass at b.pos, feet COM below it along the body axis
         this.m.compose(p.body.pos, p.body.rot, this.sc);
@@ -628,6 +1291,11 @@ export class Pedestrians {
         this.v.set(p.x, p.y + bob, p.z);
         this.m.compose(this.v, this.q, this.sc);
       }
+      if (this.crowd) {
+        this.gesture(p, look, outer);
+        this.crowd.add(p, look, this.m, cx * cx + cz * cz + (p.y - camPos.y) ** 2, amp);
+        continue;
+      }
       this.mesh.setMatrixAt(i, this.m);
       p.shirt.toArray(this.attrs.aShirt.array, i * 3);
       p.pants.toArray(this.attrs.aPants.array, i * 3);
@@ -635,9 +1303,29 @@ export class Pedestrians {
       p.hair.toArray(this.attrs.aHair.array, i * 3);
       this.attrs.aAnim.setXY(i, p.phase, amp);
     }
+    if (this.crowd) {
+      this.crowd.end();
+      return;
+    }
     this.mesh.count = drawn;
     this.mesh.instanceMatrix.needsUpdate = true;
     for (const a of Object.values(this.attrs)) a.needsUpdate = true;
+  }
+
+  /** Arms and head to match what they're doing; eases out of one gesture before the next. */
+  private gesture(p: Person, look: Looks, dt: number) {
+    let want = Pose.None;
+    if (p.state === S.Down) want = p.body?.airborne ? Pose.Flail : Pose.None;
+    else if (p.state === S.Watch) want = look.watch;
+    else if (p.state === S.Idle) want = look.idle;
+    else if (p.flee > 0 && look.panics) want = Pose.Panic;
+    if (want !== look.pose) {
+      look.weight -= dt * 6;
+      if (look.weight <= 0) {
+        look.weight = 0;
+        look.pose = want;
+      }
+    } else look.weight = Math.min(1, look.weight + dt * 4);
   }
 
   /** At a corner: walk straight on (the way we came along the side) across the street to the next block. */

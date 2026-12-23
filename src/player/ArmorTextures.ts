@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import { PAINTERLY } from '../style/Style';
+
 /**
  * Procedural surface detail for the armor, painted on canvases at startup (no image
  * files): height maps of panel seams, rivets and vents are turned into normal maps,
@@ -143,7 +145,8 @@ function paintPanels(size: number, minPanel: number, seed: number, rivets: boole
     }
   }
   // fine scratches: shallow in the height map, smoother (polished) in roughness
-  for (let i = 0; i < 70; i++) {
+  // (painterly: none; scratches and speckle turn to muddy patches in flat bands)
+  for (let i = 0; i < (PAINTERLY ? 0 : 70); i++) {
     const x = rand() * size;
     const y = rand() * size;
     const a = rand() * Math.PI;
@@ -208,7 +211,8 @@ let cached: ArmorTextures | null | undefined;
 export function makeArmorTextures(): ArmorTextures | null {
   if (cached !== undefined) return cached;
   if (typeof document === 'undefined') return (cached = null);
-  const red = paintPanels(512, 52, 7, true, true);
+  // painterly: fewer, bigger panels; its slots and fasteners are real geometry
+  const red = paintPanels(512, PAINTERLY ? 120 : 52, 7, !PAINTERLY, !PAINTERLY);
   const gold = paintPanels(512, 110, 21, false, false);
   return (cached = {
     panelNormal: heightToNormal(red.height, 6),
