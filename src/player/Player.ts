@@ -171,6 +171,8 @@ export class Player {
   onSonicBoom: () => void = () => {};
   /** other fighters a shot can hit (set by combat/Combat.ts) */
   findBody: (from: THREE.Vector3, dir: THREE.Vector3, range: number) => BodyHit | null = () => null;
+  /** another weapon is in hand: the repulsor doesn't fire */
+  disarmed = false;
   /** a faster engine: speed times this, in hover and flight (not at full boost) */
   quick = 1;
   /** aim assist: the middle of whoever is close enough to the crosshair to be meant */
@@ -735,6 +737,11 @@ export class Player {
     const R = CONFIG.repulsor;
     this.repulsorCooldown -= dt;
     this.aimTime -= dt;
+    if (this.disarmed) {
+      this.charging = false;
+      this.charge = 0;
+      return;
+    }
     if (input.wasPressed('Mouse0')) {
       this.charging = true;
       this.charge = 0;
@@ -745,7 +752,7 @@ export class Player {
       // charging: the right hand aims at the crosshair
       this.aimHand = 1;
       this.aimTime = 0.3;
-      this.crosshairTarget(view, this.aimTarget);
+      this.aimPoint(view, this.aimTarget);
     }
     if (!input.isDown('Mouse0') && this.repulsorCooldown <= 0) {
       this.charging = false;
@@ -755,7 +762,7 @@ export class Player {
   }
 
   /** The point under the crosshair (or far away along it). */
-  private crosshairTarget(view: View, out: THREE.Vector3) {
+  aimPoint(view: View, out: THREE.Vector3) {
     const range = CONFIG.repulsor.range;
     const wall = this.world.shoot(view.position, view.forward, range, _hit) ? _hit.dist : Infinity;
     const body = this.findBody(view.position, view.forward, Math.min(wall, range));
@@ -778,7 +785,7 @@ export class Player {
       this.pos.y + 1.35,
       this.pos.z - Math.sin(view.yaw) * hand * 0.45,
     );
-    const target = this.crosshairTarget(view, new THREE.Vector3());
+    const target = this.aimPoint(view, new THREE.Vector3());
     const dir = target.sub(origin).normalize();
     let end: THREE.Vector3;
     let normal: THREE.Vector3 | null = null;

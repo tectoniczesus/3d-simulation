@@ -325,6 +325,8 @@ export class SuitMesh {
   gone = false;
   /** drawn this much bigger than life (the joints are scaled already; the limp body and loose pieces are done here) */
   size = 1;
+  /** share of the shards that become real pieces when plates tear off (the rest are lost in the blast) */
+  keep = 1;
   /** per plate: still bolted on? */
   readonly plateOn: boolean[];
   private state: Uint8Array;
@@ -409,7 +411,7 @@ export class SuitMesh {
     joint.decompose(_v, _q, _s);
     const rot = _q.clone();
     for (const s of p.shards) {
-      if (!worn) {
+      if (!worn || Math.random() > this.keep) {
         this.state[s.entry] = GONE;
         continue;
       }

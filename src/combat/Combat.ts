@@ -7,6 +7,7 @@ import { DEFAULT_LOADOUT } from '../player/Loadout';
 import { PlayerVisual, type Livery } from '../player/PlayerVisual';
 import { SuitDamage } from '../player/SuitDamage';
 import { makeRayHit, type World } from '../world/Collision';
+import { Arms, BEAM, CANNON, Guns } from './Arms';
 import { Bot } from './Bot';
 import { chest, rayMeets, type Fighter } from './Fighter';
 import { Flares } from './Flares';
@@ -15,6 +16,7 @@ import { Weapons } from './Weapons';
 
 export { level, LEVELS } from './Bot';
 export type { Fighter } from './Fighter';
+export { ARMS, BEAM, CANNON, REPULSOR, SHOCK } from './Arms';
 
 /** the drones' own paint: dark, with hot eyes, so you can tell them from yourself */
 const LIVERY: Livery[] = [
@@ -52,6 +54,7 @@ export class Combat {
   readonly fighters: Fighter[] = [];
   readonly flares: Flares;
   readonly rockets: Rockets;
+  readonly guns: Guns;
   /** drones destroyed */
   kills = 0;
   /** B turns the drones on and off */
@@ -59,6 +62,11 @@ export class Combat {
   private readonly trail: Fireballs | null;
 
   onBlast: (at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number) => void = () => {};
+  /** you took up another weapon */
+  onPick: (kind: number) => void = () => {};
+  /** a cannon round or beam hits something */
+  onStrike: (kind: number, by: Fighter, at: THREE.Vector3, normal: THREE.Vector3, box: number) => void = () => {};
+  onShock: (at: THREE.Vector3, by: Fighter) => void = () => {};
   onLaunch: (at: THREE.Vector3, dir: THREE.Vector3, by: Fighter) => void = () => {};
   onFlares: (at: THREE.Vector3, by: Fighter) => void = () => {};
   /** a drone's repulsor went off */
@@ -84,13 +92,21 @@ export class Combat {
     this.trail = smoke ? new Fireballs(scene, 1400) : null;
     this.flares = new Flares(scene, world, this.trail);
     this.rockets = new Rockets(scene, world, this.flares, this.trail);
+    this.guns = new Guns(scene, world, this.trail);
+    this.guns.onStrike = (kind, by, at, dir, n, box, victim) => {
+      this.onStrike(kind, by, at, n, box);
+      if (victim) this.struck(kind, by, at, dir, victim);
+    };
+    this.guns.onShock = (at, by) => this.shock(at.clone(), by);
     this.rockets.onBlast = (at, n, owner, _hitWho, box) => this.explode(at.clone(), n.clone(), owner, box);
     this.hero = this.enlist({ ...hero, name: 'YOU', hero: true, health: B.health, alive: true, knockRest: 0, size: 1 });
     for (let i = 0; i < count; i++) this.build(scene, i);
   }
 
-  private enlist<T extends Omit<Fighter, 'weapons'>>(f: T): T & { weapons: Weapons } {
-    const me = f as T & { weapons: Weapons };
+  private enlist<T extends Omit<Fighter, 'weapons' | 'arms' | 'stun'>>(f: T): T & Fighter {
+    const me = f as T & Fighter;
+    me.arms = new Arms();
+    me.stun = 0;
     me.weapons = new Weapons(() => me, this.world, this.rockets, this.flares);
     me.weapons.onLaunch = (at, dir) => this.onLaunch(at, dir, me);
     me.weapons.onFlares = (at) => this.onFlares(at, me);
@@ -176,6 +192,8 @@ export class Combat {
     at.y = Math.max(top + 30, p.y + 25 + Math.random() * 40);
     d.damage.repairAll();
     d.weapons.reset();
+    d.arms.reset();
+    d.stun = 0;
     d.visual.suit.gone = false;
     d.visual.reset();
     d.health = B.health;
@@ -207,7 +225,15 @@ export class Combat {
       said.empty = !said.fired && !this.hero.weapons.loaded;
     }
     if (up && input.wasPressed('KeyE')) this.hero.weapons.drop();
-    for (const f of this.fighters) f.knockRest -= dt;
+    const arms = this.hero.arms;
+    for (let i = 0; i < 4; i++) if (input.wasPressed(`Digit${i + 1}`)) this.pick(i);
+    if (input.wasPressed('WheelDown')) this.pick((arms.kind + 1) % 4);
+    if (input.wasPressed('WheelUp')) this.pick((arms.kind + 3) % 4);
+    this.guns.operate(this.hero, input, view, dt);
+    for (const f of this.fighters) {
+      f.knockRest -= dt;
+      f.stun -= dt;
+    }
     this.hero.weapons.step(dt, view, this.fighters);
     for (const d of this.drones) {
       if (!d.alive) {
@@ -224,12 +250,20 @@ export class Combat {
       d.player.step(dt, d.pilot, d.pilot.view);
       if (d.alive) {
         d.weapons.step(dt, d.pilot.view, this.fighters);
+        this.guns.operate(d, d.pilot, d.pilot.view, dt);
         this.ram(d, dt);
       }
     }
     this.flares.step(dt);
+    this.guns.step(dt, this.fighters);
     this.rockets.step(dt, this.fighters);
     return said;
+  }
+
+  private pick(kind: number) {
+    if (this.hero.arms.kind === kind) return;
+    this.hero.arms.kind = kind;
+    this.onPick(kind);
   }
 
   /** You and a drone fly into each other. */
@@ -269,9 +303,49 @@ export class Combat {
     const dir = _d.subVectors(shot.end, shot.origin).normalize().clone();
     const power = shot.power * THREE.MathUtils.mapLinear(THREE.MathUtils.clamp(shot.end.distanceTo(shot.origin), B.shotRange[0], B.shotRange[1]), B.shotRange[0], B.shotRange[1], 1, 0.25);
     f.player.blow(_a.copy(dir).multiplyScalar(power * 9), !f.hero && power > 0.95);
-    f.damage.strike(shot.end, dir, (f.hero ? 0.55 : 0.9) * power, 0.35 + power * 0.45, f.player.vel);
+    f.damage.strike(shot.end, dir, (f.hero ? B.fury : 0.9) * power, 0.35 + power * 0.45, f.player.vel);
     if (f.hero) this.hurtYou(power * 0.5, shot.origin);
     else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : 0.4), shot.end, dir);
+  }
+
+  /** A cannon round or the beam found someone. */
+  private struck(kind: number, by: Fighter, at: THREE.Vector3, dir: THREE.Vector3, f: Fighter) {
+    if (!f.alive) return;
+    const C = CONFIG.arms.cannon;
+    const L = CONFIG.arms.beam;
+    const far = THREE.MathUtils.clamp((at.distanceTo(by.player.pos) - C.fade[0]) / (C.fade[1] - C.fade[0]), 0, 1);
+    const amount = kind === CANNON ? C.damage * (1 - far * 0.67) : L.damage * L.tick;
+    // (health points to armor: what kills a drone strips a good part of its plates)
+    f.damage.strike(at, dir, (amount / 26) * (f.hero ? B.fury : 1), kind === BEAM ? 0.45 : 0.3, f.player.vel);
+    f.player.vel.addScaledVector(dir, amount * 0.06);
+    if (f.hero) this.hurtYou(amount * 0.03, by.player.pos);
+    else this.hurt(f as Drone, amount * (by.hero ? 1 : 0.4), at, dir);
+  }
+
+  /** A shock grenade goes off: everyone near drops out of the sky for a while. */
+  private shock(at: THREE.Vector3, by: Fighter) {
+    const S = CONFIG.arms.shock;
+    this.onShock(at, by);
+    for (const f of this.fighters) {
+      chest(f, _c);
+      f.visual.suit.shove(at, S.radius, 7);
+      const d = _c.distanceTo(at);
+      if (d > S.radius || !f.alive || f === by) continue;
+      const near = 1 - d / S.radius;
+      const dir = _d.subVectors(_c, at).normalize().clone();
+      const push = _a.copy(dir).multiplyScalar(8 * near);
+      if (f.hero) {
+        const out = near > 0.6 && f.knockRest <= 0;
+        if (out) f.knockRest = R.knockRest;
+        f.damage.strike(_c, dir, 0.25 * near, 1, f.player.vel);
+        f.player.blow(push, out);
+        this.hurtYou(0.3 + near * 0.5, at);
+      } else {
+        if (by.hero) f.stun = S.stun;
+        f.player.blow(push, by.hero);
+        this.hurt(f as Drone, S.damage * (0.5 + near * 0.5) * (by.hero ? 1 : 0.4), _b.copy(_c).addScaledVector(dir, -0.45), dir);
+      }
+    }
   }
 
   /** A rocket goes off. */
@@ -294,7 +368,7 @@ export class Combat {
       const force = Math.min(1, near * 1.3) * (f === owner ? 0.5 : 1);
       const out = force > R.knockOut && f.knockRest <= 0;
       if (out) f.knockRest = R.knockRest;
-      f.damage.strike(_b.copy(_c).addScaledVector(dir, -0.45), dir, (f.hero ? 0.6 : 0.85) * force, 0.5 + force * 1.1, f.player.vel);
+      f.damage.strike(_b.copy(_c).addScaledVector(dir, -0.45), dir, (f.hero ? B.fury : 0.85) * force, 0.5 + force * 1.1, f.player.vel);
       f.player.blow(push, out);
       if (f.hero) this.hurtYou(force, at);
       else this.hurt(f as Drone, B.rocketDamage * force * (owner.hero ? 1 : 0.4), at, dir);
@@ -333,6 +407,8 @@ export class Combat {
     for (const d of this.drones) {
       const parked = this.parked(d);
       d.visual.suit.group.visible = !parked || d.visual.suit.looseCount > 0;
+      // (nothing to pose while it waits its turn)
+      d.visual.root.matrixWorldAutoUpdate = !parked;
       if (parked) {
         d.visual.root.visible = false;
         d.damage.update(dt, d.player);
@@ -350,14 +426,16 @@ export class Combat {
       d.damage.update(dt, d.player);
       // from far away the finest parts can't be seen, and the shadow is a dot
       const far = this.spot.distanceTo(camera);
+      d.visual.suit.keep = far < 50 ? 0.6 : far < 120 ? 0.4 : 0.2;
       for (const m of d.visual.suit.meshes) {
         const n = m.name;
         m.visible = far < 900 && (far < 60 || (n !== 'suit-groove' && n !== 'suit-stud' && n !== 'suit-seam' && n !== 'suit-heat'));
-        m.castShadow = far < 130 && (n === 'suit-armor' || n === 'suit-plate' || n === 'suit-under');
+        m.castShadow = far < 60 && (n === 'suit-armor' || n === 'suit-plate' || n === 'suit-under');
       }
     }
     this.flares.draw();
     this.rockets.draw();
+    this.guns.draw(dt, this.fighters);
     this.trail?.update(dt);
   }
 

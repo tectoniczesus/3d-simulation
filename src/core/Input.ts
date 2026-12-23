@@ -36,6 +36,8 @@ export class Input implements Controls {
       this.mouseDX += e.movementX;
       this.mouseDY += e.movementY;
     });
+    // a turn of the wheel counts as a key press
+    el.addEventListener('wheel', (e) => this.locked && this.pressed.add(e.deltaY > 0 ? 'WheelDown' : 'WheelUp'), { passive: true });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => this.down.clear());
     document.addEventListener('pointerlockchange', () => {

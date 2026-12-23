@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Combat, Fighter } from '../combat/Combat';
+import { ARMS, type Combat, type Fighter } from '../combat/Combat';
 import { CONFIG } from '../config';
 import type { View } from '../player/Player';
 
@@ -34,7 +34,7 @@ export class CombatHud {
   private H = 0;
 
   hit(force: number, from: THREE.Vector3) {
-    this.hurt = Math.min(1, Math.max(this.hurt, 0.35 + force * 0.65));
+    this.hurt = Math.min(1, Math.max(this.hurt, force < 0.2 ? Math.min(0.5, this.hurt * 0.9 + 0.12) : 0.35 + force * 0.65));
     this.hurtFrom.copy(from);
   }
 
@@ -267,6 +267,26 @@ export class CombatHud {
       c.fillStyle = `rgba(${v >= 1 ? INK : AMBER},0.95)`;
       c.fillRect(px - 20, y + 4, 44 * v, 14);
     }
+    // the hand weapons: 1-4
+    const arms = fight.hero.arms;
+    const w4 = 98;
+    ARMS.forEach((name, i) => {
+      const px = x - 2 * w4 + i * w4 - 2;
+      const py = y - 66;
+      const on = arms.kind === i;
+      const stuck = arms.blocked(i);
+      this.path([px, py, px + w4 - 14, py, px + w4 - 5, py + 9, px + w4 - 5, py + 28, px, py + 28], true);
+      c.fillStyle = on ? 'rgba(236,242,255,0.26)' : 'rgba(30,20,52,0.36)';
+      c.fill();
+      if (on) this.line(INK, 0.9, 1.6);
+      this.text(`${i + 1}`, px + 6, py + 16, 13, ICE, on ? 1 : 0.7);
+      this.text(name, px + 18, py + 16, 13, stuck ? RED : INK, on ? 1 : 0.7);
+      const v = arms.left(i);
+      c.fillStyle = `rgba(${INK},0.2)`;
+      c.fillRect(px + 6, py + 21, w4 - 18, 3);
+      c.fillStyle = `rgba(${stuck ? RED : v < 0.35 ? AMBER : INK},${on ? 1 : 0.7})`;
+      c.fillRect(px + 6, py + 21, (w4 - 18) * v, 3);
+    });
     const up = fight.drones.filter((d) => d.alive).length;
     this.text(fight.active ? `DESTROYED ${fight.kills}   IN THE AIR ${up}` : 'DRONES OFF (B)', x, y + 52, 14, INK, 0.85, 'center');
   }

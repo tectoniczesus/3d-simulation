@@ -3,6 +3,7 @@ import type { Player } from '../player/Player';
 import { BODY_CENTER } from '../player/Player';
 import type { PlayerVisual } from '../player/PlayerVisual';
 import type { SuitDamage } from '../player/SuitDamage';
+import type { Arms } from './Arms';
 import type { Weapons } from './Weapons';
 
 /** Anyone in the fight: you, or a drone. The same suit, engine and weapons for all. */
@@ -12,7 +13,12 @@ export interface Fighter {
   player: Player;
   visual: PlayerVisual;
   damage: SuitDamage;
+  /** rockets and flares */
   weapons: Weapons;
+  /** what is in its hands */
+  arms: Arms;
+  /** seconds a shock blast still keeps it down */
+  stun: number;
   /** 0..CONFIG.bots.health. The hero's never drops: only his armor suffers. */
   health: number;
   alive: boolean;

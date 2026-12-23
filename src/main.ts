@@ -32,7 +32,7 @@ import { Traffic } from './world/Traffic';
 import { Wreckage } from './physics/Wreckage';
 import { prepareNext, SIGNAL } from './physics/models';
 import { Shards, Streaks } from './fx/Shards';
-import { Combat, level } from './combat/Combat';
+import { ARMS, BEAM, CANNON, Combat, level, SHOCK } from './combat/Combat';
 
 const app = document.getElementById('app')!;
 installPainterlyShaders(); // the DESIGN.md look: before anything renders
@@ -183,6 +183,8 @@ const streaks = new Streaks(scene);
 const smoke = new Particles(scene, 260, 3.4, 'smoke', 0.9, -2.2);
 const washRings = new DownwashRings(scene);
 const craters = new ImpactDecals(scene);
+/** small marks of cannon rounds and the beam */
+const scorches = new ImpactDecals(scene, 40);
 
 // --- the painted materials, then the sun's cascaded shadows over the whole city
 restyleCity(scene, layout, city);
@@ -400,7 +402,63 @@ fight.onBlast = (at, n, _by, box) => {
   if (Math.abs(n.y) < 0.5) glass.blast(_p, 11, _d.copy(n).negate(), 4);
   people.scare(at, 55, 7);
 };
-fight.onHurt = (force) => cam.shake(20 + force * 40);
+fight.onHurt = (force) => cam.shake(force < 0.2 ? 3 + force * 25 : 20 + force * 40);
+fight.onPick = (kind) => {
+  audio.pick();
+  hud.flash(ARMS[kind][0] + ARMS[kind].slice(1).toLowerCase());
+};
+fight.guns.onEmpty = (_kind, by) => by.hero && audio.hiss();
+fight.guns.onFire = (kind, by, at, dir) => {
+  const far = at.distanceTo(camera.position);
+  if (kind === CANNON) {
+    audio.round(far);
+    fireballs?.muzzle(at, dir, 0.12);
+    if (by.hero) cam.shake(2.2);
+  } else if (kind === BEAM) {
+    audio.beam(far, by.arms.energy);
+    if (by.hero) cam.shake(1.5);
+  } else audio.toss(far);
+};
+let chips = 0;
+fight.onStrike = (kind, _by, at, n, box) => {
+  const metal = metalAt(box);
+  const far = at.distanceTo(camera.position);
+  _v.copy(n).multiplyScalar(5).setY(n.y * 5 + 2);
+  if (kind === CANNON) {
+    streaks.emit(at, _v, 7, 11, 0.1, 0.35);
+    if (box === -3) audio.armorHit(0.15, far);
+    else if (!metal) {
+      dust.emit(at, _v.copy(n).multiplyScalar(2.5), 2, 2.5, 0.4, 1.0);
+      if (chips++ % 3 === 0) scorches.place(at, n, 0.7);
+      if (chips % 2 === 0) debris.burst(at, n, 1, 6);
+      // a burst through a window breaks it
+      if (chips % 4 === 0 && Math.abs(n.y) < 0.5) glass.blast(_p.copy(at).addScaledVector(n, 0.5), 2.2, _d.copy(n).negate(), 1);
+    }
+    if (chips % 3 === 0) wreckage.blast(at, _p.copy(at).addScaledVector(n, 2), 0.22);
+    people.scare(at, 25, 3);
+    return;
+  }
+  // the beam: a white-hot spot, molten spray, a burnt line across the wall
+  streaks.emit(at, _v, 5, 9, 0.15, 0.5);
+  if (chips++ % 2 === 0) fireballs?.muzzle(at, n, 0.15);
+  if (!metal && chips % 2 === 0) scorches.place(at, n, 0.95);
+  if (chips % 3 === 0) smoke.emit(at, _v.copy(n).multiplyScalar(1.5).setY(1.5), 1, 1, 0.6, 1.4);
+  if (chips % 4 === 0) {
+    wreckage.blast(at, _p.copy(at).addScaledVector(n, 2), 0.35);
+    people.scare(at, 25, 3);
+    if (!metal && Math.abs(n.y) < 0.5) glass.blast(_p.copy(at).addScaledVector(n, 0.5), 2, _d.copy(n).negate(), 1);
+  }
+};
+fight.guns.onBounce = (at, speed) => audio.clank(Math.min(12, speed), 3, at.distanceTo(camera.position));
+fight.onShock = (at) => {
+  const d = at.distanceTo(camera.position);
+  audio.shock(d);
+  cam.shake(30 / (1 + d / 20));
+  flashes.trigger(at, 0.8);
+  shockwaves.trigger(at, _d.set(0, 1, 0), CONFIG.arms.shock.radius, 0.45);
+  streaks.emit(at, _v.set(0, 3, 0), 70, 34, 0.2, 0.7);
+  people.scare(at, 45, 5);
+};
 fight.onRam = (at, speed) => {
   cam.shake(speed);
   audio.armorHit(Math.min(1, speed / 60), 0);
@@ -510,7 +568,7 @@ function frame(now: number) {
   cam.firstPerson = helmetView && player.state !== 'ragdoll' && !garage.open;
   // a drone within reach keeps the view narrow; holding fire swings it after the one you mean
   cam.fighting = fight.drones.some((d) => d.alive && d.player.pos.distanceToSquared(player.pos) < 350 * 350);
-  if (!paused && input.isDown('Mouse0') && player.state !== 'ragdoll') {
+  if (!paused && fight.hero.arms.kind !== SHOCK && input.isDown('Mouse0') && player.state !== 'ragdoll') {
     const meant = fight.meant(cam);
     const own = Math.min(1, Math.hypot(mx, my) / 60); // your own hand comes first
     if (meant) cam.pullTo(meant.at, (1 - Math.exp(-CONFIG.repulsor.assistPull * dt)) * (1 - own));
@@ -664,6 +722,7 @@ function frame(now: number) {
   debris.update(fdt);
   washRings.update(fdt);
   craters.update(fdt);
+  scorches.update(fdt);
   bridge.update(performance.now() / 1000);
 
   audio.update(dt, {

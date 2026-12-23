@@ -173,6 +173,37 @@ export const CONFIG = {
     knockOut: 0.8, // blasts this strong knock you out cold...
     knockRest: 9, // ...but not again for this long (s)
   },
+  // hand weapons besides the repulsor, picked with 1-4 or the mouse wheel (see combat/Arms.ts)
+  arms: {
+    cannon: {
+      rate: 12, // rounds per second
+      heatTime: 3.2, // firing this long overheats it...
+      coolTime: 2.4, // ...and it takes this long to cool right down
+      range: 300,
+      spread: 0.009, // rad
+      recoil: 0.25,
+      damage: 4, // drone health per round
+      fade: [70, 260], // full damage up to here, a third out here (m)
+    },
+    beam: {
+      lasts: 2.4, // seconds from full to empty...
+      fillTime: 6, // ...and back
+      range: 170,
+      tick: 0.06, // burns this often (s)
+      damage: 62, // drone health per second
+    },
+    shock: {
+      charges: 3,
+      reloadTime: 7,
+      speed: 80,
+      gravity: 16,
+      time: 2.4, // goes off by itself after this long...
+      fuse: 5, // ...or this close to an enemy (m)
+      radius: 17,
+      damage: 25,
+      stun: 2.6, // drones hit by it stay down this long (s)
+    },
+  },
   // "lighting rockets": burning decoys that lead rockets astray
   flares: {
     charges: 3,
@@ -186,10 +217,11 @@ export const CONFIG = {
 
   // enemy drones: empty suits that fly and fight like you do. Unlike you, they can be destroyed.
   bots: {
-    count: 3,
+    count: 4,
     /** 1 easy, 2 normal, 3 hard, 4 very hard, 5 ace (see LEVELS in combat/Bot.ts) */
-    level: 1,
+    level: 3,
     health: 100,
+    fury: 0.8, // how hard their hits are on your armor (1 = as hard as yours are on theirs)
     // drawn bigger than you, and bigger still far away, so you can see them (hits count at that size)
     size: 1.6,
     farSize: 6.5,

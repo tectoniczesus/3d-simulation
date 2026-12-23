@@ -329,6 +329,42 @@ export class GameAudio {
     setTimeout(() => this.tone('sawtooth', 860, 860, 0.07, 0.09), 75);
   }
 
+  /** one cannon round */
+  round(distance: number) {
+    const att = 1 / (1 + distance / 28);
+    this.burst('bandpass', 1900 + Math.random() * 400, 380, 0.07, 0.42 * att, 0.001);
+    this.tone('square', 190, 70, 0.05, 0.1 * att);
+  }
+  /** a slice of the beam's scream; they overlap into one */
+  beam(distance: number, energy: number) {
+    const att = 1 / (1 + distance / 28);
+    this.tone('sawtooth', 210 + energy * 160, 200 + energy * 150, 0.13, 0.05 * att);
+    this.tone('sine', 1250 + energy * 500, 1230 + energy * 480, 0.12, 0.03 * att);
+    this.burst('bandpass', 3400, 2900, 0.12, 0.1 * att, 0.02);
+  }
+  toss(distance: number) {
+    const att = 1 / (1 + distance / 25);
+    this.tone('triangle', 380, 760, 0.12, 0.16 * att);
+    this.burst('lowpass', 1100, 300, 0.1, 0.35 * att, 0.002);
+  }
+  /** a shock blast: a crack, then crackling */
+  shock(distance: number) {
+    const att = 1 / (1 + distance / 50);
+    this.tone('sawtooth', 2400, 60, 0.35, 0.3 * att);
+    this.tone('sine', 120, 32, 0.5, 0.6 * att);
+    this.burst('highpass', 4500, 1500, 0.25, 0.4 * att, 0.001);
+    for (let i = 0; i < 7; i++) setTimeout(() => this.burst('bandpass', 2600 + Math.random() * 3000, 900, 0.04, 0.25 * att, 0.001), 90 + i * 55 + Math.random() * 40);
+  }
+  /** overheated, or empty */
+  hiss() {
+    this.burst('highpass', 4200, 2200, 0.5, 0.2, 0.01);
+    this.tone('square', 240, 160, 0.09, 0.07);
+  }
+  pick() {
+    this.tone('triangle', 620, 880, 0.06, 0.12);
+    this.burst('highpass', 3200, 2400, 0.03, 0.12, 0.001);
+  }
+
   /** the launchers have nothing to fire */
   dryClick() {
     this.burst('highpass', 2500, 1800, 0.03, 0.15, 0.001);

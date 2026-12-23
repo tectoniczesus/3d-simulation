@@ -3,6 +3,7 @@ import { CONFIG } from '../config';
 import type { Controls } from '../core/Input';
 import type { View } from '../player/Player';
 import { makeRayHit, type World } from '../world/Collision';
+import { BEAM, CANNON, REPULSOR, SHOCK } from './Arms';
 import { chest, turnToward, type Fighter } from './Fighter';
 import type { Rockets } from './Rockets';
 
@@ -16,7 +17,7 @@ import type { Rockets } from './Rockets';
 export const LEVELS = [
   { name: 'EASY', aim: 0.06, lag: 3, gap: [1.5, 3.0], charge: 0.1, rockets: 26, flare: 0.35, react: 0.9, boost: 0.5, dodge: 0.3 },
   { name: 'NORMAL', aim: 0.038, lag: 4.5, gap: [0.9, 2.0], charge: 0.25, rockets: 15, flare: 0.6, react: 0.6, boost: 0.65, dodge: 0.55 },
-  { name: 'HARD', aim: 0.024, lag: 6.5, gap: [0.55, 1.4], charge: 0.35, rockets: 8, flare: 0.8, react: 0.4, boost: 0.8, dodge: 0.8 },
+  { name: 'HARD', aim: 0.024, lag: 6.5, gap: [0.4, 1.1], charge: 0.35, rockets: 9, flare: 0.8, react: 0.4, boost: 0.8, dodge: 0.8 },
   { name: 'VERY HARD', aim: 0.015, lag: 9, gap: [0.4, 1.0], charge: 0.45, rockets: 6, flare: 0.92, react: 0.28, boost: 0.9, dodge: 0.95 },
   { name: 'ACE', aim: 0.008, lag: 13, gap: [0.3, 0.7], charge: 0.5, rockets: 4.5, flare: 1, react: 0.18, boost: 1, dodge: 1 },
 ];
@@ -30,6 +31,7 @@ const _eye = new THREE.Vector3();
 const _hit = makeRayHit();
 const UP = new THREE.Vector3(0, 1, 0);
 
+/** pass: on his tail (or straight at him), guns out; away: breaking off; duel: circling in hover */
 type Plan = 'approach' | 'pass' | 'away' | 'duel';
 
 /** Flies a drone through the very same controls you use: keys, and where it looks. */
@@ -55,6 +57,8 @@ export class Bot implements Controls {
   private boost = false;
   private nod = Math.random() * 100;
   private helpless = 0;
+  /** how far behind him it likes to sit (m) */
+  private gap = 45;
   private push = 0;
 
   constructor(
@@ -102,6 +106,7 @@ export class Bot implements Controls {
     this.plan = plan;
     this.planTime = 0;
     this.boost = Math.random() < level().boost;
+    this.gap = 32 + Math.random() * 34;
   }
 
   /** Decides what to press for the next physics step. */
@@ -124,7 +129,7 @@ export class Bot implements Controls {
     if (p.state === 'ragdoll') {
       this.release();
       this.helpless += dt;
-      if (this.helpless > 1.2 + L.react) this.tap('Space');
+      if (this.helpless > 1.2 + L.react && this.me.stun <= 0) this.tap('Space');
       return;
     }
     this.helpless = 0;
@@ -156,9 +161,14 @@ export class Bot implements Controls {
   }
 
   private decide(dist: number, foe: Fighter) {
-    if (this.plan === 'approach' && dist < 95 && this.seesHim) this.go(Math.random() < 0.55 || foe.player.speed > 45 ? 'pass' : 'duel');
-    else if (this.plan === 'pass' && (dist < 24 || this.planTime > 7)) this.runTo(foe);
-    else if (this.plan === 'away' && (this.planTime > 4 || _eye.distanceTo(this.goal) < 25)) this.go('approach');
+    if (this.plan === 'approach' && dist < 110 && this.seesHim) this.go(foe.player.speed > 45 || Math.random() < 0.35 ? 'pass' : 'duel');
+    else if (this.plan === 'pass') {
+      // he has stopped: circle him. Too close, or long enough: break off and come again
+      if (foe.player.speed < 20 && dist < 70) this.go('duel');
+      else if (dist < 14 || this.planTime > 14) this.runTo(foe);
+      else if (dist > 190 || (!this.seesHim && this.planTime > 2)) this.go('approach');
+    }
+    else if (this.plan === 'away' && (this.planTime > 3 || _eye.distanceTo(this.goal) < 25)) this.go('approach');
     else if (this.plan === 'duel' && (dist > 115 || this.planTime > 9 || (!this.seesHim && this.planTime > 3))) this.go('approach');
   }
 
@@ -198,6 +208,7 @@ export class Bot implements Controls {
   }
 
   private hover(dt: number, dist: number, foe: Fighter, L: (typeof LEVELS)[number]) {
+    this.me.player.quick = CONFIG.bots.speed;
     this.key('KeyS', false);
     this.key('ShiftLeft', false);
     if (this.plan !== 'duel') {
@@ -251,6 +262,9 @@ export class Bot implements Controls {
     this.key('ShiftLeft', (far || this.plan === 'away' ? this.boost : false) || dist > 330);
     this.key('KeyW', true);
     this.key('KeyS', this.plan === 'duel');
+    // on his tail: as fast as it takes to stay there
+    const top = CONFIG.bots.speed;
+    p.quick = this.plan === 'pass' ? THREE.MathUtils.clamp((foe.player.speed + (dist - this.gap) * 0.9) / 64, 0.35, top) : top;
     this.avoiding -= dt;
     if (this.plan === 'pass' && this.seesHim && this.avoiding <= 0) {
       // straight at him, guns out
@@ -307,12 +321,28 @@ export class Bot implements Controls {
       this.key('Mouse0', this.holdShot > 0);
       return;
     }
-    if (on && this.shotTime <= 0 && dist < 190 && off < 0.2) {
+    if (on && this.shotTime <= 0 && dist < 190 && off < 0.2 && this.me.player.disarmed === (this.me.arms.kind !== REPULSOR)) {
       this.shotTime = THREE.MathUtils.lerp(L.gap[0], L.gap[1], Math.random());
-      this.holdShot = Math.random() < L.charge ? 0.5 + Math.random() * 0.5 : 0.03;
+      // whatever suits the distance
+      const arms = this.me.arms;
+      const r = Math.random();
+      const can = (kind: number) => !arms.blocked(kind) && arms.left(kind) > 0.4;
+      if (r < 0.42 && dist < 170 && can(CANNON)) {
+        arms.kind = CANNON;
+        this.holdShot = 0.5 + Math.random() * 0.9;
+      } else if (r < 0.7 && dist < 125 && can(BEAM)) {
+        arms.kind = BEAM;
+        this.holdShot = 0.5 + Math.random() * 0.7;
+      } else if (r < 0.8 && dist > 20 && dist < 110 && can(SHOCK)) {
+        arms.kind = SHOCK;
+        this.holdShot = 0.03;
+      } else {
+        arms.kind = REPULSOR;
+        this.holdShot = Math.random() < L.charge ? 0.5 + Math.random() * 0.5 : 0.03;
+      }
       this.key('Mouse0', true);
     }
-    if (on && w.locked && w.target === foe && this.rocketTime <= 0 && dist > 35) {
+    if (on && w.locked && w.target === foe && this.rocketTime <= 0 && dist > 35 && this.rockets.after(foe).length < 4) {
       this.rocketTime = L.rockets * (0.7 + Math.random() * 0.6);
       w.fire();
     }
