@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "sim": "tsx scripts/sim-test.ts",
-    "test": "tsx scripts/sim-test.ts && tsx scripts/movement-test.ts && tsx scripts/smoke-visual.ts && tsx scripts/features-test.ts && tsx scripts/painterly-test.ts && tsx scripts/traffic-test.ts && tsx scripts/people-test.ts && tsx scripts/harbor-test.ts"
+    "test": "tsx scripts/sim-test.ts && tsx scripts/movement-test.ts && tsx scripts/smoke-visual.ts && tsx scripts/features-test.ts && tsx scripts/painterly-test.ts && tsx scripts/traffic-test.ts && tsx scripts/people-test.ts && tsx scripts/harbor-test.ts && tsx scripts/impact-test.ts"
   },
   "dependencies": {
     "three": "^0.187.0"

@@ -118,7 +118,7 @@ for (let i = 0; i < 21 / dt; i++) {
   t += dt;
 }
 // a direct blast against the ground and a wall: exercise sparks / debris bouncing on the city
-player.onRepulsor!({ origin: new THREE.Vector3(0, 3, 0), end: new THREE.Vector3(0, 0, 0), normal: new THREE.Vector3(0, 1, 0), power: 1, hand: 1 });
+player.onRepulsor!({ origin: new THREE.Vector3(0, 3, 0), end: new THREE.Vector3(0, 0, 0), normal: new THREE.Vector3(0, 1, 0), power: 1, hand: 1, box: -1 });
 for (let i = 0; i < 4 / dt; i++) for (const fx of [sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
 console.log('states visited:', [...seen].join(', '), `| sonic booms: ${booms} | repulsor shots: ${shots} (${debrisHits} hit something)`);
 console.log(`cascaded shadows on ${csmMaterials} meshes`);

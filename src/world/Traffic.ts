@@ -8,7 +8,7 @@ import { CAR_DIMS, type PropMaterials } from './Props';
 /**
  * Moving traffic (painterly look only). Vehicles drive on the right, in two lanes each
  * way, stop at the lights, queue, turn at crossings and brake for the hero and for
- * people in the road. Visual only: no collision.
+ * people in the road. Wreckage.ts makes them solid.
  *
  * A vehicle's route is a chain of pieces: a LINK (the straight lane between two
  * crossings) and a JUNCTION (the path across a crossing). `u` is how far its front
@@ -142,6 +142,8 @@ export class Traffic {
   private t = 0;
   /** people standing or walking in the road near the camera, this frame (x, z pairs) */
   private road = new Float32Array(400);
+  /** wrecks lying about, to stop for (x, z, radius triples; see Wreckage.ts) */
+  readonly blocked: number[] = [];
   private roadCount = 0;
   private path = new Float32Array(2 * 48);
   private pt = { x: 0, z: 0 };
@@ -455,6 +457,7 @@ export class Traffic {
       }
     };
     if (hero.y < 4.5) check(hero.x, hero.z, v.wid / 2 + 1.1);
+    for (let i = 0; i < this.blocked.length; i += 3) check(this.blocked[i], this.blocked[i + 1], v.wid / 2 + this.blocked[i + 2]);
     for (let i = 0; i < this.roadCount; i++) check(this.road[i * 2], this.road[i * 2 + 1], v.wid / 2 + 0.55);
     return hit;
   }

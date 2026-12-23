@@ -112,6 +112,22 @@ export const CONFIG = {
     blastImpulse: 26,
   },
 
+  // things that break when you hit them (see physics/Wreckage.ts)
+  impact: {
+    heroMass: 200, // the suit and whoever is in it (kg)
+    carSpeed: 11, // running into a car faster than this wrecks it (m/s)
+    roofSpeed: 13, // ...or coming down on its roof
+    poleSpeed: 9, // running into a traffic light or a street lamp
+    poleMass: 125, // a pole gives way before all of it moves: it stops you like this much (kg)
+    tearForce: 13, // hits up to this only dent a car; harder ones tear pieces off, further and further round
+    blastForce: 62, // a full repulsor shot wrecks a car like a hit at this speed...
+    blastPush: 13000, // ...and shoves it this much (kg m/s)
+    maxPieces: 170, // more than this lying about: the oldest shrink away
+    liveWire: 7, // a broken light spits sparks this long (s)
+    mendAfter: 40, // broken things are mended after this long...
+    forgetDistance: 330, // ...once you are this far away
+  },
+
   ragdoll: {
     iterations: 8,
     friction: 0.25,

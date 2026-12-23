@@ -29,6 +29,9 @@ import { installPainterlyShaders, PainterlySky, PixelPipeline, restyleCity, rest
 import { restyleHero } from './style/hero';
 import { buildHarbor } from './style/Harbor';
 import { Traffic } from './world/Traffic';
+import { Wreckage } from './physics/Wreckage';
+import { prepareNext, SIGNAL } from './physics/models';
+import { Shards, Streaks } from './fx/Shards';
 
 const app = document.getElementById('app')!;
 installPainterlyShaders(); // the DESIGN.md look: before anything renders
@@ -87,6 +90,8 @@ const dressing = buildDressing(scene, layout, extras, city.props.mats);
 const bridge = buildBridge(scene, layout.landHalf);
 const harbor = buildHarbor(scene, layout.landHalf, city.props.mats);
 const traffic = new Traffic(scene, layout, city.props.mats);
+// cars and street lights break when something hits them hard enough
+const wreckage = new Wreckage(scene, world, layout, city.props, traffic);
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
 // people on the sidewalks
@@ -169,6 +174,9 @@ const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const fireballs = SMOOTH ? new Fireballs(scene) : null;
 const debris = new Debris(scene, world);
+const shards = new Shards(scene, world);
+const streaks = new Streaks(scene);
+const smoke = new Particles(scene, 260, 3.4, 'smoke', 0.9, -2.2);
 const washRings = new DownwashRings(scene);
 const craters = new ImpactDecals(scene);
 
@@ -199,19 +207,68 @@ player.onImpact = (speed) => {
   if (speed > 14) people.scare(player.pos, 10 + speed * 0.6, speed > 30 ? 3 : 0);
 };
 // --- suit damage: hits land on the parts that led into them, in layers
-player.onHit = (vel, speed) => {
+/** cars, lights and the like: metal, so no concrete chunks or cracked walls */
+const metalAt = (box: number) => box === -2 || world.propBox.has(box) || world.lampBox.has(box);
+player.onHit = (vel, speed, brokeThrough) => {
   suitDamage.hit(vel, speed, player);
   // a hard crash leaves a crater (cracked, scorched) in whatever it hit
-  if (speed > 30 && vel.lengthSq() > 1) {
+  if (!brokeThrough && speed > 30 && vel.lengthSq() > 1) {
     _center.set(player.pos.x, player.pos.y + BODY_CENTER, player.pos.z);
     _d.copy(vel).normalize();
-    if (world.raycast(_center.addScaledVector(_d, -1.5), _d, 6, _hit)) {
+    if (world.raycast(_center.addScaledVector(_d, -1.5), _d, 6, _hit) && !metalAt(_hit.box)) {
       craters.place(_hit.point, _hit.normal, Math.min(9, 1.5 + speed / 18));
       debris.burst(_hit.point, _hit.normal, Math.min(24, Math.round(speed / 5)), 6 + speed * 0.12);
       dust.emit(_hit.point, _v.copy(_hit.normal).multiplyScalar(4), Math.min(30, Math.round(speed / 3)), 9, 1.0, 2.6);
     }
   }
 };
+// --- real impacts: metal, glass, sparks and noise for whatever was smashed
+const GLASS_BIT = new THREE.Color(0xbfe0ee);
+const STEEL = new THREE.Color(0x4a4d58);
+wreckage.onSmash = ({ at, dir, force, kind, color, pieces }) => {
+  const d = at.distanceTo(camera.position);
+  const k = Math.min(1, force / 80);
+  const back = _d.copy(dir).multiplyScalar(-0.35).setY(0.5);
+  cam.shake((8 + force * 0.7) / (1 + d / 25));
+  streaks.emit(at, _v.copy(dir).multiplyScalar(6 + force * 0.12).setY(4), 25 + Math.round(k * 130), 16 + force * 0.4, 0.25, 1.0);
+  if (kind >= SIGNAL) {
+    audio.poleHit(k + 0.2, d);
+    shards.burst(at, dir, 5 + Math.round(k * 14), 6 + force * 0.18, STEEL, false, 0.25);
+    if (force > 14) shards.burst(at, dir, 14, 5 + force * 0.1, GLASS_BIT, true, 0.3);
+    return;
+  }
+  audio.carCrash(k, d);
+  if (force > 9) {
+    audio.glassShatter(0.12 + k * 0.4, d);
+    shards.burst(_center.copy(at).setY(Math.max(at.y, 1)), back, 20 + Math.round(k * 90), 4 + force * 0.12, GLASS_BIT, true, 0.9);
+  }
+  shards.burst(at, dir, Math.round(k * 46), 5 + force * 0.2, color, false, 0.7);
+  shards.burst(at, dir, Math.round(k * 24), 5 + force * 0.2, STEEL, false, 0.7);
+  dust.emit(at, _v.copy(dir).multiplyScalar(3), 4 + Math.round(k * 16), 8, 0.7, 1.8);
+  people.scare(at, 18 + force * 0.5, force > 40 ? 3.5 : 0);
+  // torn right open: the fuel goes up
+  if (force > 55 && pieces > 5) {
+    fireballs?.blast(_center.copy(at).setY(at.y + 0.4), _v.set(dir.x * 0.4, 1, dir.z * 0.4).normalize(), 0.55 + k * 0.45);
+    flashes.trigger(at, 0.9);
+    audio.blastHit(0.9, d);
+    for (let i = 0; i < 14; i++) smoke.emit(at, _v.set(0, 5, 0), 1, 7, 1.6, 3.4);
+  }
+};
+wreckage.onKnock = (speed, at, mass) => {
+  audio.clank(speed, mass, at.distanceTo(camera.position));
+  if (speed > 5 && mass > 12) streaks.emit(at, _v.set(0, 3, 0), Math.min(16, Math.round(speed)), 9, 0.12, 0.45);
+  if (speed > 6 && mass > 200) {
+    dust.emit(at, _v.set(0, 1.5, 0), 5, 6, 0.6, 1.4);
+    cam.shake((speed * 1.2) / (1 + at.distanceTo(camera.position) / 12));
+  }
+};
+wreckage.onGrind = (at, vel) => streaks.emit(at, _v.copy(vel).multiplyScalar(0.45).setY(2), 4, 6, 0.12, 0.45);
+wreckage.onSmoke = (at) => smoke.emit(at, _v.set(0, 2.6, 0), 1, 1.4, 1.4, 3.0);
+wreckage.onLiveWire = (at) => {
+  streaks.emit(at, _v.set(0, 3.5, 0), 12, 9, 0.15, 0.55);
+  if (at.distanceTo(camera.position) < 40) audio.spark();
+};
+wreckage.onSweep = (at, radius) => people.scare(at, 16, radius);
 player.onRespawn = () => suitDamage.repairAll();
 suitDamage.onSpark = (at, n) => {
   sparks.emit(at, _v.set(0, 2.5, 0), n, 10, 0.15, 0.55);
@@ -266,17 +323,19 @@ player.onRepulsor = (shot) => {
   visor.shot(shot.hand);
   cam.shake(6 + shot.power * 14);
   if (!shot.normal) return;
+  const metal = metalAt(shot.box);
   flashes.trigger(shot.end, shot.power);
   if (fireballs) {
     fireballs.blast(_v.copy(shot.end).addScaledVector(shot.normal, 0.4), shot.normal, shot.power);
-    craters.place(shot.end, shot.normal, 1.6 + shot.power * 3.4);
+    if (!metal) craters.place(shot.end, shot.normal, 1.6 + shot.power * 3.4);
   }
   shockwaves.trigger(_v.copy(shot.end).addScaledVector(shot.normal, 0.1), shot.normal, 4 + shot.power * 10, 0.4);
   // sparks fly off the surface, chunks get knocked loose, dust puffs out
+  wreckage.blast(shot.end, shot.origin, shot.power);
   for (let i = 0; i < 2; i++) {
     sparks.emit(shot.end, _d.copy(shot.normal).multiplyScalar(10 + shot.power * 10), 12 + shot.power * 30, 26, 0.3, 0.9);
   }
-  debris.burst(shot.end, shot.normal, Math.round(3 + shot.power * 12), 8 + shot.power * 10);
+  if (!metal) debris.burst(shot.end, shot.normal, Math.round(3 + shot.power * 12), 8 + shot.power * 10);
   dust.emit(shot.end, _d.copy(shot.normal).multiplyScalar(3), 6 + shot.power * 14, 8, 1.0, 2.2);
   audio.blastHit(shot.power, camera.position.distanceTo(shot.end));
   people.scare(shot.end, 25 + shot.power * 25, 2 + shot.power * 4);
@@ -483,6 +542,10 @@ function frame(now: number) {
   dressing.update(camera.position);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
   if (!paused) traffic.update(fdt, performance.now() / 1000, player.pos, people.people, camera.position);
+  if (!paused) {
+    wreckage.update(fdt, player.pos, player.vel, player.state === 'ragdoll', camera.position);
+    scrapeAlong(fdt);
+  }
   harbor.update(performance.now() / 1000, camera.position);
   exhaust.update(fdt, camera, viewRows());
   spray.update(fdt);
@@ -490,6 +553,9 @@ function frame(now: number) {
   spentGas.update(fdt, camera, viewRows());
   sparks.update(fdt);
   dust.update(fdt);
+  smoke.update(fdt);
+  shards.update(fdt);
+  streaks.update(fdt);
   shockwaves.update(fdt);
   beams.update(fdt);
   flashes.update(fdt);
@@ -508,6 +574,7 @@ function frame(now: number) {
     charging: player.charging && !paused,
     charge: player.charge,
     airbrake: paused ? 0 : player.airbrake,
+    scrape: paused ? 0 : player.scrape * Math.min(1, speed / 25),
   });
 
   sun.update(renderPos);
@@ -519,9 +586,49 @@ function frame(now: number) {
   renderer.info.reset(); // (after the line above has read the last frame's counts)
   hud.update(dt, player);
   skyDome.update(camera.position, performance.now() / 1000);
+  if (!warmed) warmUp();
   pixels.render(renderer, scene, camera);
+  // behind the start menu: cut the cars and lights into their pieces, ready for the first crash
+  if (paused && ++idle % 6 === 0) prepareNext();
+}
+let warmed = false;
+let idle = 0;
+/** Draws everything once, hidden effects too, so nothing has to be built in the middle of a crash. */
+function warmUp() {
+  warmed = true;
+  const was: [THREE.Object3D, boolean, boolean][] = [];
+  scene.traverse((o) => {
+    if ((o as THREE.Light).isLight) return;
+    was.push([o, o.visible, o.frustumCulled]);
+    o.visible = true;
+    o.frustumCulled = false;
+  });
+  pixels.render(renderer, scene, camera);
+  for (const [o, visible, culled] of was) {
+    o.visible = visible;
+    o.frustumCulled = culled;
+  }
 }
 requestAnimationFrame(frame);
+
+/** Armour grinding along a wall, a roof or the road: a shower of sparks and a trail of dust. */
+let grindLeft = 0;
+function scrapeAlong(dt: number) {
+  const s = player.scrape * Math.min(1, player.speed / 25);
+  if (s < 0.05) return;
+  const n = player.scrapeNormal;
+  // the point on the surface the suit is rubbing against
+  _center.set(player.pos.x, player.pos.y + (player.state === 'ragdoll' ? 0.6 : BODY_CENTER), player.pos.z);
+  if (!world.raycast(_center, _d.copy(n).negate(), 1.7, _hit)) return;
+  grindLeft += dt * (90 + s * 330);
+  const count = Math.min(24, Math.floor(grindLeft));
+  grindLeft -= count;
+  // thrown back off the wall, half carried along
+  _v.copy(player.vel).multiplyScalar(0.5).addScaledVector(n, 5 + s * 6);
+  streaks.emit(_hit.point, _v, count, 10 + s * 12, 0.2, 0.7, player.vel);
+  if (Math.random() < s * 0.8) dust.emit(_hit.point, _v.copy(player.vel).multiplyScalar(0.15).addScaledVector(n, 2.5), 1, 3, 0.5, 1.2);
+  cam.shake(3 + s * 6);
+}
 
 // Dev hooks so the game can be driven from the browser console / automated tests.
 if (import.meta.env.DEV) {
@@ -534,6 +641,7 @@ if (import.meta.env.DEV) {
     scene,
     dressing,
     traffic,
+    wreckage,
     people,
     visual,
     unpause() {

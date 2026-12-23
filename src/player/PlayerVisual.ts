@@ -492,8 +492,9 @@ export class PlayerVisual {
     [this.shoulderR, this.elbowR] = arm(1);
 
     this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
-    this.glowLight.position.y = -1.0;
-    this.root.add(this.glowLight);
+    // not inside root, which is hidden when he goes limp: a light coming or going makes every
+    // material in the game rebuild its shader, a freeze of seconds
+    scene.add(this.glowLight);
     scene.add(this.root);
 
     // ball of energy that grows in the palm while charging a repulsor blast
@@ -705,6 +706,7 @@ export class PlayerVisual {
       this.updateRagdoll(player);
       this.wasRagdoll = true;
       this.flameAmount = 0;
+      this.glowLight.intensity = 0;
       this.hasLastVel = false;
       // knocked out: the suit's lights stutter
       const flick = Math.sin(this.time * 23) + Math.sin(this.time * 7.3) > 0.9 ? 0.05 : 0.45 + Math.random() * 0.25;
@@ -1562,6 +1564,7 @@ export class PlayerVisual {
       n.plume.set(len, power, player.boosting ? 1 : 0, width, this.time);
     }
     // the jets light up the suit and the ground, flickering with them
+    this.glowLight.position.set(0, -1, 0).applyMatrix4(this.root.matrixWorld);
     this.glowLight.intensity = on ? (2 + a * 4) * (0.9 + Math.random() * 0.2) : 0;
   }
 

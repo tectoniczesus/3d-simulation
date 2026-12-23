@@ -449,7 +449,7 @@ const THICK = SMOOTH ? 1.4 : 1.9;
 /** with big pixels, things vanish into the haze much sooner */
 const REACH = SMOOTH ? 1 : 0.6;
 
-function signalGeometry() {
+export function signalGeometry() {
   const parts: THREE.BufferGeometry[] = [];
   const metal = 0x34373b;
   parts.push(part(cyl(0.2, 0.26, 0.4, 10, 0, 0.2, 0), metal, METAL));
@@ -475,7 +475,7 @@ function signalGeometry() {
   return merge(parts);
 }
 
-function lampGeometry() {
+export function lampGeometry() {
   const curb = CONFIG.city.curbHeight;
   const H = 6.6;
   const top = H + curb;
@@ -697,6 +697,8 @@ function propMaterial(time: { value: number }, wind = false) {
   return mat;
 }
 
+const NOWHERE = new THREE.Matrix4().makeScale(0, 0, 0);
+
 interface Chunk {
   x: number;
   z: number;
@@ -708,6 +710,8 @@ interface Chunk {
 /** Instances of one prop geometry, split into chunks for culling, with an optional far version. */
 export class ChunkedSet {
   private chunks: Chunk[] = [];
+  /** where each item went */
+  private slots: { chunk: Chunk; i: number; m: THREE.Matrix4 }[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -720,15 +724,15 @@ export class ChunkedSet {
     shadows: boolean,
     size = 160,
   ) {
-    const groups = new Map<string, { m: THREE.Matrix4; c: THREE.Color }[]>();
+    const groups = new Map<string, { m: THREE.Matrix4; c: THREE.Color; k?: number }[]>();
     const pos = new THREE.Vector3();
-    for (const it of items) {
+    items.forEach((it, k) => {
       pos.setFromMatrixPosition(it.m);
       const key = `${Math.floor(pos.x / size)},${Math.floor(pos.z / size)}`;
       let g = groups.get(key);
       if (!g) groups.set(key, (g = []));
-      g.push(it);
-    }
+      g.push({ ...it, k });
+    });
     for (const [key, list] of groups) {
       const [gx, gz] = key.split(',').map(Number);
       const make = (geo: THREE.BufferGeometry) => {
@@ -743,7 +747,19 @@ export class ChunkedSet {
         scene.add(mesh);
         return mesh;
       };
-      this.chunks.push({ x: (gx + 0.5) * size, z: (gz + 0.5) * size, half: size / 2, hi: make(hi), lo: lo ? make(lo) : null });
+      const chunk = { x: (gx + 0.5) * size, z: (gz + 0.5) * size, half: size / 2, hi: make(hi), lo: lo ? make(lo) : null };
+      this.chunks.push(chunk);
+      list.forEach((it, i) => (this.slots[it.k!] = { chunk, i, m: it.m }));
+    }
+  }
+
+  /** Take one item away (smashed), or put it back. */
+  show(k: number, on: boolean) {
+    const s = this.slots[k];
+    for (const mesh of [s.chunk.hi, s.chunk.lo]) {
+      if (!mesh) continue;
+      mesh.setMatrixAt(s.i, on ? s.m : NOWHERE);
+      mesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -774,6 +790,8 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
   const mat = propMaterial(time);
   const windMat = propMaterial(time, true);
   const sets: ChunkedSet[] = [];
+  /** prop -> the set that draws it, and its number there */
+  const drawn = new Map<Prop, { set: ChunkedSet; k: number }>();
   const by = new Map<string, Prop[]>();
   for (const p of layout.props) {
     const key = p.kind === 'car' ? `car${p.v}` : p.kind;
@@ -791,7 +809,10 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     }));
   const set = (key: string, hi: THREE.BufferGeometry, lo: THREE.BufferGeometry | null, hiR: number, loR: number, shadows: boolean, m = mat) => {
     const list = by.get(key);
-    if (list?.length) sets.push(new ChunkedSet(scene, hi, lo, m, items(list), hiR * REACH, loR * REACH, shadows));
+    if (!list?.length) return;
+    const s = new ChunkedSet(scene, hi, lo, m, items(list), hiR * REACH, loR * REACH, shadows);
+    sets.push(s);
+    list.forEach((p, k) => drawn.set(p, { set: s, k }));
   };
   for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), SMOOTH && t !== 'pine' ? 90 : 200, 1300, true, windMat);
   for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, paintedCar(v, false), paintedCar(v, true), 160, 650, true);
@@ -804,7 +825,8 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, SMOOTH ? 500 : 170, 0, true));
+  const lamps = new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, SMOOTH ? 500 : 170, 0, true);
+  sets.push(lamps);
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];
@@ -819,6 +841,8 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
 
   return {
     landmarks,
+    drawn,
+    lamps,
     mats: { still: mat, wind: windMat } as PropMaterials,
     update(t: number, cam: THREE.Vector3) {
       time.value = t;

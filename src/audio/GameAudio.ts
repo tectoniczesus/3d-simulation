@@ -14,6 +14,8 @@ export interface AudioState {
   charge: number;
   /** air brakes open, 0..1 */
   airbrake?: number;
+  /** armour grinding along a wall or the road, 0..1 */
+  scrape?: number;
 }
 
 export class GameAudio {
@@ -27,6 +29,9 @@ export class GameAudio {
   private rumbleGain!: GainNode;
   private rumbleFilter!: BiquadFilterNode;
   private hissGain!: GainNode;
+  private scrapeGain!: GainNode;
+  private scrapeFilter!: BiquadFilterNode;
+  private gritGain!: GainNode;
   private chargeGain!: GainNode;
   private chargeOsc!: OscillatorNode;
   private chargeOsc2!: OscillatorNode;
@@ -65,6 +70,10 @@ export class GameAudio {
     [this.rumbleFilter, this.rumbleGain] = this.noiseLoop('lowpass', 220, 1.2);
     const [, hiss] = this.noiseLoop('highpass', 3200, 0.7);
     this.hissGain = hiss;
+
+    // metal on stone: a screech whose pitch jumps about, over a coarse grinding
+    [this.scrapeFilter, this.scrapeGain] = this.noiseLoop('bandpass', 2600, 7);
+    [, this.gritGain] = this.noiseLoop('bandpass', 620, 1.1);
 
     // repulsor charge whine: two detuned saws
     this.chargeGain = ctx.createGain();
@@ -130,6 +139,12 @@ export class GameAudio {
     set(this.rumbleGain.gain, s.powered ? 0.25 + t * 0.22 : 0, 0.04);
     set(this.rumbleFilter.frequency, 150 + t * 140 + (s.boosting ? 350 : 0), 0.08);
     set(this.hissGain.gain, s.powered ? 0.02 + t * 0.025 : 0, 0.04);
+
+    const sc = s.scrape ?? 0;
+    const judder = 0.7 + 0.3 * Math.sin(this.time * 71) * Math.sin(this.time * 43);
+    set(this.scrapeGain.gain, sc * 1.1 * judder, 0.015);
+    set(this.scrapeFilter.frequency, 1900 + sc * 1500 + Math.sin(this.time * 37) * 420 + Math.random() * 300, 0.02);
+    set(this.gritGain.gain, sc * 0.75 * judder, 0.015);
 
     set(this.chargeGain.gain, s.charging ? 0.02 + s.charge * 0.06 : 0, 0.03);
     set(this.chargeOsc.frequency, 180 + s.charge * 700);
@@ -275,6 +290,49 @@ export class GameAudio {
   /** Soft click for menus. */
   click() {
     this.tone('sine', 1400, 900, 0.05, 0.06);
+  }
+
+  /** a set of ringing overtones, as a struck piece of metal gives */
+  private ring(base: number, parts: number[], dur: number, gain: number) {
+    parts.forEach((p, i) => this.tone(i % 2 ? 'triangle' : 'sine', base * p, base * p * 0.985, dur / (1 + i * 0.45), gain / (1 + i * 0.5)));
+  }
+
+  /** A car being smashed: the thump, sheet metal folding, and the crunch of bits after it. force 0..1 */
+  carCrash(force: number, distance: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const att = 1 / (1 + distance / 45);
+    const k = Math.min(1, force);
+    this.tone('sine', 75, 28, 0.4 + k * 0.4, (0.35 + k * 0.6) * att);
+    this.burst('lowpass', 1400, 120, 0.35 + k * 0.4, (0.4 + k * 0.6) * att, 0.002);
+    this.burst('bandpass', 2300, 700, 0.3 + k * 0.45, (0.3 + k * 0.45) * att, 0.004);
+    this.ring(180 + Math.random() * 60, [1, 1.61, 2.37, 3.9], 0.35 + k * 0.3, 0.16 * att);
+    for (let i = 0; i < 3 + k * 5; i++) {
+      setTimeout(() => this.burst('bandpass', 900 + Math.random() * 2600, 500, 0.08 + Math.random() * 0.1, (0.1 + Math.random() * 0.2) * att * (0.5 + k * 0.5), 0.002), 50 + Math.random() * (250 + k * 500));
+    }
+  }
+
+  /** A steel pole struck and snapped: a hard clang with a long ring. */
+  poleHit(force: number, distance: number) {
+    const att = 1 / (1 + distance / 45);
+    const k = Math.min(1, force);
+    this.burst('bandpass', 3200, 900, 0.16, (0.3 + k * 0.35) * att, 0.001);
+    this.tone('sine', 110, 45, 0.25, (0.25 + k * 0.4) * att);
+    this.ring(310 + Math.random() * 50, [1, 2.76, 5.4, 8.9], 1.1 + k * 0.6, 0.2 * att);
+  }
+
+  private lastClank = 0;
+  /** A piece of wreckage hitting the road: small bits tinkle, big ones thud. */
+  clank(speed: number, mass: number, distance: number) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.currentTime - this.lastClank < 0.035) return;
+    const v = Math.min(1, speed / 14) / (1 + distance / 28);
+    if (v < 0.03) return;
+    this.lastClank = ctx.currentTime;
+    const heavy = Math.min(1, mass / 500);
+    if (heavy > 0.25) this.burst('lowpass', 800, 100, 0.25, 0.55 * v, 0.003);
+    this.burst('bandpass', 2600 - heavy * 1500, 900, 0.09, 0.3 * v, 0.001);
+    this.ring((720 - heavy * 480) * (0.8 + Math.random() * 0.5), [1, 2.3, 4.1], 0.22, 0.09 * v);
   }
 
   impact(speed: number) {

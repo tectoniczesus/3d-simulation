@@ -9,6 +9,7 @@ const SOFT = SMOOTH;
 const BURST = [0xffe7b0, 0xff8a3d, 0xb5452e].map((h) => new THREE.Color(h));
 const burst = (t: number) => BURST[t > 0.6 ? 0 : t > 0.25 ? 1 : 2]; // t: 1 = new, 0 = dead
 const DUST = new THREE.Color(0xb7aec8);
+const SMOKE = new THREE.Color(0x3a3450);
 const FOAM = new THREE.Color(0xe8f1f7);
 
 const _v = new THREE.Vector3();
@@ -48,7 +49,7 @@ function glowMaterial(color: number, opacity: number, additive = true) {
 }
 
 // ------------------------------------------------------------------------------------------
-type ParticleMode = 'spark' | 'dust' | 'mist';
+type ParticleMode = 'spark' | 'dust' | 'mist' | 'smoke';
 
 /**
  * A pool of particles recycled in a ring: sparks step through the burst colours, dust and
@@ -142,9 +143,9 @@ export class Particles {
       this.pos[j + 1] += this.vel[j + 1] * dt;
       this.pos[j + 2] += this.vel[j + 2] * dt;
       // flat colours; the alpha becomes a dither pattern (see Painterly.ts)
-      const k = this.mode === 'dust' ? DUST : this.mode === 'mist' ? FOAM : burst(t);
+      const k = this.mode === 'dust' ? DUST : this.mode === 'mist' ? FOAM : this.mode === 'smoke' ? SMOKE : burst(t);
       k.toArray(this.col, c);
-      const puff = this.mode === 'dust' || this.mode === 'mist';
+      const puff = this.mode !== 'spark';
       if (SOFT && !puff) for (let e = 0; e < 3; e++) this.col[c + e] *= 1 + t * 1.5; // sparks bloom
       this.col[c + 3] = puff ? (SOFT ? 0.34 : 0.9) * Math.min(1, (1 - t) * 6) * t : Math.min(1, t * 4);
     }

@@ -232,6 +232,15 @@ function carFar(v: number, beam: number) {
   return b.geometry();
 }
 
+/** Where a vehicle's wheels are (types as in Traffic.ts: 5 cars, bus, truck). */
+export function wheelsOf(type: number) {
+  if (type === 5) return { x: BUS_DIMS.W / 2 - 0.18, r: 0.48, w: 0.32, z: [BUS_DIMS.L / 2 - 2.1, -BUS_DIMS.L / 2 + 2.6] };
+  if (type === 6) return { x: TRUCK_DIMS.W / 2 - 0.2, r: 0.46, w: 0.32, z: [TRUCK_DIMS.L / 2 - 1.15, -TRUCK_DIMS.L / 2 + 1.7] };
+  const { L, W } = CAR_DIMS[type];
+  const r = SPECS[type].r;
+  return { x: W / 2 - 0.14, r, w: 0.24, z: [L / 2 - r - 0.46, -L / 2 + r + (type === 3 ? 0.6 : 0.44)] };
+}
+
 /** A car, models 0..4 as in CAR_DIMS; low: the far version; driving: headlights on. */
 export function paintedCar(v: number, low: boolean, driving = false) {
   if (low) return carFar(v, driving ? LAMP : METAL);

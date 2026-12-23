@@ -26,6 +26,8 @@ export const BODY_CENTER = 0.95;
 
 /** A repulsor shot, for effects and sound. */
 export interface RepulsorShot {
+  /** what was hit: an index into the world's boxes, -1 for ground or nothing, -2 for something moving */
+  box: number;
   origin: THREE.Vector3;
   end: THREE.Vector3;
   /** surface normal at the hit, or null if it flew off into the sky */
@@ -149,7 +151,11 @@ export class Player {
   /** called with the impact speed (m/s) on hard landings / hits, for camera shake */
   onImpact: (speed: number) => void = () => {};
   /** a hit that can damage the suit: the velocity going into it (world space) and the impact speed */
-  onHit: (vel: THREE.Vector3, speed: number) => void = () => {};
+  onHit: (vel: THREE.Vector3, speed: number, brokeThrough?: boolean) => void = () => {};
+  /** grinding along a wall, a roof or the road: 0..1, fading out just after contact... */
+  scrape = 0;
+  /** ...and which way that surface faces */
+  readonly scrapeNormal = new THREE.Vector3(0, 1, 0);
   /** called on respawn */
   onRespawn: () => void = () => {};
   /** thruster output, 0..1 (damaged thrusters deliver less) */
@@ -202,6 +208,7 @@ export class Player {
 
   step(dt: number, input: Controls, view: View) {
     this.stateTime += dt;
+    this.scrape = Math.max(0, this.scrape - dt * 5);
     // the suit won't stand on the sea: touching down on water relights the thrusters
     // (standing on a pier is fine)
     if ((this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') && this.world.isWater(this.pos.x, this.pos.z) && this.pos.y < 0) {
@@ -584,6 +591,10 @@ export class Player {
       this.addContacts();
       // whatever velocity the collision took away is how hard we hit, and which way
       // the surface faces (works for edges and corners too)
+      if (_part.broke > 0) {
+        if (this.smashThrough(_part.broke, dt)) return true;
+        continue;
+      }
       _n.subVectors(this.vel, _before);
       const into = _n.length();
       if (into < 1e-6) continue;
@@ -599,6 +610,8 @@ export class Player {
       if (speed > F.scrapeSpeed) {
         const along = this.vel.length();
         if (along > 0) this.vel.multiplyScalar(Math.max(0, along - into * F.scrapeFriction) / along);
+        this.scrape = Math.max(this.scrape, Math.min(1, along / 90 + into / 40));
+        this.scrapeNormal.copy(_n);
       }
       // the body turns along the surface instead of grinding into it
       if (this.state === 'flight' && this.flightDir.dot(_n) < 0) {
@@ -614,6 +627,20 @@ export class Player {
     return false;
   }
 
+  /**
+   * Something broke against us and took `lost` m/s with it. A hard enough hit knocks the
+   * hero out too, still carrying whatever speed is left; else the suit pays for it and he
+   * flies on through. Returns true if he went limp.
+   */
+  private smashThrough(lost: number, dt: number): boolean {
+    this.onHit(_before, lost * 1.4, true);
+    this.onImpact(lost);
+    if (!CONFIG.fall.ragdollOnImpact || lost <= CONFIG.flight.crashSpeed) return false;
+    this.onMessage('Crash!');
+    this.startRagdoll(this.vel, dt);
+    return true;
+  }
+
   /** How many pieces to cut this step's movement into so nothing thin is skipped over. */
   private moveSteps(dt: number) {
     return Math.max(1, Math.ceil((this.vel.length() * dt) / CONFIG.player.maxMoveStep));
@@ -624,6 +651,7 @@ export class Player {
     c.ground = c.ceiling = c.wall = false;
     c.wallNormal.set(0, 0, 0);
     c.wallTop = -Infinity;
+    c.broke = c.carryX = c.carryZ = 0;
   }
 
   /** Folds one piece of a move's contacts into the step's. */
@@ -631,6 +659,8 @@ export class Player {
     const c = this.contacts;
     c.ground ||= _part.ground;
     c.ceiling ||= _part.ceiling;
+    c.carryX = _part.carryX;
+    c.carryZ = _part.carryZ;
     if (!_part.wall) return;
     c.wall = true;
     c.wallNormal.copy(_part.wallNormal);
@@ -700,7 +730,7 @@ export class Player {
 
   /** The point under the crosshair (or far away along it). */
   private crosshairTarget(view: View, out: THREE.Vector3) {
-    if (this.world.raycast(view.position, view.forward, CONFIG.repulsor.range, _hit)) return out.copy(_hit.point);
+    if (this.world.shoot(view.position, view.forward, CONFIG.repulsor.range, _hit)) return out.copy(_hit.point);
     return out.copy(view.position).addScaledVector(view.forward, CONFIG.repulsor.range);
   }
 
@@ -719,9 +749,11 @@ export class Player {
     const dir = target.sub(origin).normalize();
     let end: THREE.Vector3;
     let normal: THREE.Vector3 | null = null;
-    if (this.world.raycast(origin, dir, R.range, _hit)) {
+    let box = -1;
+    if (this.world.shoot(origin, dir, R.range, _hit)) {
       end = _hit.point.clone();
       normal = _hit.normal.clone();
+      box = _hit.box;
     } else {
       end = origin.clone().addScaledVector(dir, R.range);
     }
@@ -748,7 +780,7 @@ export class Player {
     this.aimTarget.copy(end);
     this.aimHand = hand;
     this.aimTime = 0.45;
-    this.onRepulsor({ origin, end, normal, power, hand });
+    this.onRepulsor({ origin, end, normal, power, hand, box });
   }
 
   // ---------------------------------------------------------------- on foot / unpowered falling
@@ -790,10 +822,15 @@ export class Player {
     const steps = this.moveSteps(dt);
     for (let i = 0; i < steps; i++) {
       this.pos.addScaledVector(this.vel, dt / steps);
+      _before.copy(this.vel);
       this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, _part);
       this.addContacts();
+      if (_part.broke > 0 && this.smashThrough(_part.broke, dt)) return;
     }
     const c = this.contacts;
+    // standing on a car: ride along with it
+    this.pos.x += c.carryX * dt;
+    this.pos.z += c.carryZ * dt;
 
     // running off a curb or a small step: stay on your feet instead of "falling" for a few frames
     if (!inAir && !c.ground && this.vel.y <= 0) {
@@ -932,6 +969,11 @@ export class Player {
     const pel = this.ragdoll.p[J.pelvis];
     this.pos.set(pel.x, pel.y - BODY_CENTER, pel.z);
     this.ragdoll.velocity(this.vel, dt);
+    // armour sliding along the road
+    if (this.speed > 9 && this.world.floorY(pel.x, pel.z, 0.05, pel.y, 0.45) !== null) {
+      this.scrape = Math.max(this.scrape, Math.min(0.8, this.speed / 60));
+      this.scrapeNormal.set(0, 1, 0);
+    }
     if (this.ragdoll.impact > 10) {
       this.onImpact(this.ragdoll.impact * 0.5);
       // tumbling: knocks land wherever (random direction)

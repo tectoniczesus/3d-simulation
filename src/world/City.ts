@@ -271,9 +271,11 @@ export function buildCityCollision(layout: CityLayout): World {
   for (const b of layout.buildings) world.addBox(b.box);
   // raised sidewalks (you step up the curb) and solid lamp posts
   for (const b of layout.blocks) world.addBox(curbBox(b));
-  for (const s of lampSpots(layout)) world.addBox(lampBox(s));
+  lampSpots(layout).forEach((s, i) => world.lampBox.set(world.addBox(lampBox(s)), i));
   // tree trunks, parked cars, traffic-light poles, tanks, spires, fountains, piers...
-  for (const p of layout.props) for (const b of propBoxes(p)) world.addBox(b);
+  layout.props.forEach((p, i) => {
+    for (const b of propBoxes(p)) world.propBox.set(world.addBox(b), i);
+  });
   return world;
 }
 
