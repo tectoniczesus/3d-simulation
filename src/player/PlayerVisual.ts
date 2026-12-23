@@ -625,15 +625,6 @@ export class PlayerVisual {
     this.ragdollGroup.visible = false;
   }
 
-  /** Reflections for the armor (a prefiltered sky; see makeSkyEnvironment). */
-  setEnvironment(env: THREE.Texture) {
-    for (const m of [this.M.under, this.M.armor, this.M.plate, this.M.accent, this.M.heat]) {
-      m.envMap = env;
-      m.envMapIntensity = 1.1;
-      m.needsUpdate = true;
-    }
-  }
-
   /** Soft additive glow around a light (fakes bloom just for the suit). */
   private addHalo(parent: THREE.Object3D, size: number, kind: 'thrust' | 'body', x: number, y: number, z: number) {
     const sprite = new THREE.Sprite(

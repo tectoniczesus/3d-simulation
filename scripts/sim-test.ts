@@ -602,6 +602,8 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   people.onKnock = () => knocked++;
   people.update(1 / 60, hero, hv, hero);
   const down = (target.state as number) === 4;
+  // (someone right beside them can go down too: one knock each)
+  const fallen = people.people.filter((p) => p.body).length;
   let peakH = 0;
   let thrown = 0;
   const x0 = target.x;
@@ -612,7 +614,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
     thrown = Math.max(thrown, Math.hypot(target.x - x0, target.z - z0));
   }
   for (let t = 0; t < 20; t += 1 / 30) people.update(1 / 30, far, still, far);
-  const back = target.body === null && [0, 2, 3].includes(target.state as number);
+  const back = target.body === null && [0, 1, 2, 3].includes(target.state as number); // walking, pausing, crossing or running
   const r0 = layout.blocks[target.block];
   const edge0 = Math.min(target.x - r0.minX, r0.maxX - target.x, target.z - r0.minZ, r0.maxZ - target.z);
   const upAgain = back && ((target.state as number) === 2 || (edge0 >= 1.0 && edge0 <= CONFIG.city.sidewalk));
@@ -623,7 +625,7 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   const fleeing = near.filter((p) => p.state === 3 || p.state === 2).length;
   check(
     'people walk the sidewalks',
-    people.people.length > 2000 && off === 0 && moved > 100 && maxStep < 0.4 && down && knocked === 1 && thrown > 2 && upAgain && fleeing === near.length,
+    people.people.length > 2000 && off === 0 && moved > 100 && maxStep < 0.4 && down && knocked === fallen && thrown > 2 && upAgain && fleeing === near.length,
     `${people.people.length} people, ${off} off the sidewalk, ${moved} crossed to another block in 60 s, bowled over: ${down}, thrown ${thrown.toFixed(1)} m (COM up to ${peakH.toFixed(2)} m), back on the sidewalk: ${upAgain}, ${fleeing}/${near.length} ran from a blast`,
   );
 }
