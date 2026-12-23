@@ -434,7 +434,7 @@ export class Combat {
       }
     }
     this.flares.draw();
-    this.rockets.draw();
+    this.rockets.draw(camera);
     this.guns.draw(dt, this.fighters);
     this.trail?.update(dt);
   }

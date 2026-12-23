@@ -50,8 +50,8 @@ export const CONFIG = {
     cruiseThrust: 22, // with no keys held (~50 m/s top speed)
     highThrust: 36, // holding W (~64 m/s)
     boostThrust: 140, // holding Shift (~126 m/s)
-    strafeAccel: 14, // A/D in flight
-    verticalAccel: 15, // Space / C in flight
+    strafeAccel: 20, // A/D in flight
+    verticalAccel: 20, // Space / C in flight
     gravityComp: 0.8, // part of gravity (across your path) that lift + thrusters cancel;
     gravityAlong: 0.6, // part of gravity felt ALONG your path: diving gains speed, climbing costs speed
     spoolTime: 0.3, // thrusters take this long to reach a new thrust level (feels weighty)
@@ -66,20 +66,20 @@ export const CONFIG = {
     brakeLeanMax: 1.15, // ...leaning back up to ~66 degrees at high speed, feet first...
     brakeLeanMin: 0.75, // ...easing to ~43 degrees as you slow (matches hover's lean, so the handoff is seamless)
     brakeBlendTime: 0.5, // seconds to swing from head-first flight into the flare
-    alignCoef: 0.12, // lift: how fast (rad/s per m/s) your velocity swings toward where the body points
-    alignMax: 6,
+    alignCoef: 0.145, // lift: how fast (rad/s per m/s) your velocity swings toward where the body points
+    alignMax: 7,
     inducedDrag: 1.5, // speed lost when flying at an angle to your motion (turning costs energy)
-    turnRateLow: 3.0, // rad/s the body can turn at low speed
-    turnRateHigh: 1.3, // ...and at top boost speed
+    turnRateLow: 3.5, // rad/s the body can turn at low speed
+    turnRateHigh: 1.6, // ...and at top boost speed
     yankFactor: 1.5, // above ~60 m/s, whipping the aim far off course (past yankAngle) turns the body
     yankAngle: 1.05, // faster than lift can follow: that's how you stall (~60 degrees)
     // banked turns: above bankSpeed, the turning force comes from lift tilted by your bank,
     // so you have to roll into a turn before it bites. Steeper bank = sharper turn.
     bankSpeed: 30, // below this you can turn flat (thruster vectoring)
     bankMax: 1.4, // ~80 degrees
-    rollRate: 4.0, // rad/s the heavy suit can roll
-    flatTurnG: 0.8, // sideways pull (in g) without banking
-    maxTurnG: 6, // most the suit (and pilot) can pull, in g; also caps pull-ups
+    rollRate: 5.2, // rad/s the heavy suit can roll
+    flatTurnG: 1.3, // sideways pull (in g) without banking
+    maxTurnG: 7.5, // most the suit (and pilot) can pull, in g; also caps pull-ups
     turnBleed: 0.02, // extra speed lost per g of turning, per second
     // air brakes: armor flaps that open into the airflow
     airbrakeDrag: 1.4, // extra drag when fully open (x drag)
@@ -92,8 +92,8 @@ export const CONFIG = {
     boomShatterRadius: 40, // a boom next to buildings blows out windows this far around
     shockSpeed: 140, // m/s: how fast the shock front spreads (windows break as it arrives)
     boomShatterNear: 18, // ...but only if a building is at most this close when it happens
-    crashSpeed: 40, // hitting something harder than this while powered = ragdoll...
-    crashGraze: 0.5, // ...if more than this share of your speed goes into it (0.5 = steeper than 30 degrees)...
+    crashSpeed: 48, // hitting something harder than this while powered = ragdoll...
+    crashGraze: 0.6, // ...if more than this share of your speed goes into it (0.6 = steeper than 37 degrees)...
     crashHardSpeed: 85, // ...or if it goes in this hard at any angle
     bounce: 0.35,
     scrapeFriction: 0.35, // speed along a surface lost per m/s pressed into it (grazes scrape)
@@ -145,7 +145,7 @@ export const CONFIG = {
   // rockets, the same for you and the drones (see combat/)
   rockets: {
     rack: 6, // tubes: three on each shoulder
-    reloadTime: 5, // seconds to make one new rocket
+    reloadTime: 3, // seconds to make one new rocket
     salvo: 2, // rockets per press, one from each shoulder
     salvoGap: 0.12,
     cooldown: 0.8,
@@ -157,16 +157,18 @@ export const CONFIG = {
     loseTime: 1.0, // out of sight this long: lock lost
     eject: 16, // m/s out of the tube, before the motor lights
     ignite: 0.14,
-    accel: 260,
-    speed: 155,
-    turnRate: 1.5, // rad/s: turn harder than this and it misses
+    accel: 150,
+    speed: 131, // just faster than you flat out (~126), so you see them fly beside you
+    settle: 14, // m/s^2: faster than that when fired, it slows down to it
+    turnRate: 1.3, // rad/s: turn harder than this and it misses
     wander: 0.065, // guidance error: metres off per m/s the target flies at...
     maxWander: 4.5, // ...up to this
     // between buildings the seeker takes a wall for its target:
-    cityMiss: [0.4, 0.8], // chance of that, hovering and at 30 m/s or more
+    cityMiss: [0.25, 0.8], // chance of that, hovering and at 30 m/s or more
+    coverMiss: 0.85, // ...and with a roof over the target too: inside a building
     cityLook: 110, // decided this close to the target (m)
     losesSight: 0.15, // hidden behind something this long (s): it has lost you
-    life: 6,
+    life: 7.5,
     fuse: 2.0, // goes off this close to its target (m)
     blastRadius: 8.5,
     push: 26, // m/s next to the blast
@@ -178,7 +180,7 @@ export const CONFIG = {
     cannon: {
       rate: 12, // rounds per second
       heatTime: 3.2, // firing this long overheats it...
-      coolTime: 2.4, // ...and it takes this long to cool right down
+      coolTime: 1.6, // ...and it takes this long to cool right down
       range: 300,
       spread: 0.009, // rad
       recoil: 0.25,
@@ -187,14 +189,14 @@ export const CONFIG = {
     },
     beam: {
       lasts: 2.4, // seconds from full to empty...
-      fillTime: 6, // ...and back
+      fillTime: 3.8, // ...and back
       range: 170,
       tick: 0.06, // burns this often (s)
       damage: 62, // drone health per second
     },
     shock: {
       charges: 3,
-      reloadTime: 7,
+      reloadTime: 4.5,
       speed: 80,
       gravity: 16,
       time: 2.4, // goes off by itself after this long...
@@ -207,7 +209,7 @@ export const CONFIG = {
   // "lighting rockets": burning decoys that lead rockets astray
   flares: {
     charges: 3,
-    reloadTime: 8, // seconds to make one new charge
+    reloadTime: 5, // seconds to make one new charge
     perCharge: 8,
     cooldown: 0.4,
     burn: 3.2,

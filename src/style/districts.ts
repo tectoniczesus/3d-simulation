@@ -38,8 +38,8 @@ export function districtAt(x: number, z: number, halfSize: number) {
 
 /** District and wall colour of a building. Boxes stacked on one lot share their colour. */
 export function styleBuilding(b: Building, layout: CityLayout) {
-  const cx = (b.box.minX + b.box.maxX) / 2;
-  const cz = (b.box.minZ + b.box.maxZ) / 2;
+  const cx = b.key ? b.key[0] : (b.box.minX + b.box.maxX) / 2;
+  const cz = b.key ? b.key[1] : (b.box.minZ + b.box.maxZ) / 2;
   const dist = districtAt(cx, cz, layout.halfSize);
   if (b.style > 2.5) return { dist, color: 0x8a84a0 };
   const set = b.style === 2 ? WALLS[dist].tower : WALLS[dist].masonry;

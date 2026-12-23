@@ -708,6 +708,11 @@ export class Visor {
     for (const r of this.layout.parks) rect(r, 'rgba(120,214,160,0.45)');
     // taller is brighter; the low parts first, so towers sit on top
     for (const b of [...this.layout.buildings].sort((p, q) => p.box.maxY - q.box.maxY)) rect(b.box, `rgba(${INK},${0.16 + 0.6 * clamp01(b.box.maxY / 180)})`);
+    // where you can fly through
+    for (const { box: b, axis } of this.layout.gates.openings) {
+      const k = (axis ? b.maxX - b.minX : b.maxZ - b.minZ) / 2 - 4;
+      rect(axis ? { ...b, minX: b.minX + k, maxX: b.maxX - k } : { ...b, minZ: b.minZ + k, maxZ: b.maxZ - k }, 'rgba(120,240,255,0.95)');
+    }
     return m;
   }
 

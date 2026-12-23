@@ -3,6 +3,7 @@
 // light bands, pixel grid and districts are checked against the design's numbers.
 import * as THREE from 'three';
 import { buildCityCollision, buildCityMeshes, generateCity } from '../src/world/City';
+import { makeRayHit } from '../src/world/Collision';
 import { buildBridge } from '../src/world/Bridge';
 import { Pedestrians } from '../src/world/Pedestrians';
 import { PlayerVisual } from '../src/player/PlayerVisual';
@@ -15,7 +16,7 @@ import { G_METAL } from '../src/style/metal';
 import { restyleHero } from '../src/style/hero';
 import { buildHarbor } from '../src/style/Harbor';
 import { Traffic } from '../src/world/Traffic';
-import { buildDressing, dressCity } from '../src/style/Dressing';
+import { addDressingCollision, buildDressing, dressCity } from '../src/style/Dressing';
 import { FIREBALL_FRAG } from '../src/fx/Fireball';
 import { compileGLSL } from './glsl-cpu';
 
@@ -132,6 +133,24 @@ for (const [name, o] of [['sky', sky.mesh], ['exhaust puffs', hot.points], ['thr
 const roofs = layout.buildings.filter((b) => b.style < 3).map((b) => b.box);
 const afloat = extras.items.filter((i) => !/^(blade|escape|cooler)/.test(i.kind) && !roofs.some((b) => Math.abs(b.maxY - i.y) < 0.01 && i.x > b.minX && i.x < b.maxX && i.z > b.minZ && i.z < b.maxZ));
 check('roof things stand on roofs', extras.items.length > 1000 && afloat.length === 0, `${extras.items.length} placed, ${extras.boxes.length} solid, ${afloat.length} afloat`);
+// ways through buildings: clear air inside, and really there
+{
+  const w = buildCityCollision(layout);
+  addDressingCollision(w, extras);
+  const O = layout.gates.openings;
+  const kinds = new Set(O.map((o) => o.kind));
+  const blocked = O.filter(({ box: b }) => w.boxes.some((q) => q.maxX > b.minX + 0.3 && q.minX < b.maxX - 0.3 && q.maxY > b.minY + 0.3 && q.minY < b.maxY - 0.3 && q.maxZ > b.minZ + 0.3 && q.minZ < b.maxZ - 0.3));
+  const near = O.filter(({ box: b }) => Math.hypot((b.minX + b.maxX) / 2 - layout.spawn.x, (b.minZ + b.maxZ) / 2 - layout.spawn.z) < 420);
+  // and nothing to crash into for a good way outside
+  const ahead = O.filter(({ box: b, axis }) =>
+    [-1, 1].some((s) => {
+      const from = new THREE.Vector3((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2);
+      return w.raycast(from, new THREE.Vector3(axis ? 0 : s, 0, axis ? s : 0), 95, makeRayHit());
+    }),
+  );
+  check('the ways out are clear', ahead.length <= O.length * 0.05, `${ahead.length} of ${O.length} face something: ${ahead.map((o) => o.kind)}`);
+  check('buildings to fly through, all clear inside', kinds.size === 6 && O.length > 60 && blocked.length === 0 && near.length >= 8, `${O.length} ways through (${[...kinds].join(', ')}), ${near.length} near the start, ${blocked.length} blocked ${blocked.slice(0, 5).map((o) => o.kind)}`);
+}
 const inWay = extras.boxes.filter((b) => b.minY < layout.spawn.y + 3 && b.maxY > layout.spawn.y - 1 && Math.abs((b.minX + b.maxX) / 2 - layout.spawn.x) < 5 && Math.abs((b.minZ + b.maxZ) / 2 - layout.spawn.z) < 5);
 check('the start is clear', inWay.length === 0);
 check('the same roofs every run', JSON.stringify(dressCity(generateCity()).boxes) === JSON.stringify(extras.boxes));

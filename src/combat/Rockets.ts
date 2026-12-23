@@ -22,6 +22,8 @@ export interface Rocket {
   look: number;
   /** has it been decided whether the buildings fool it? */
   judged: boolean;
+  /** ...and whether the roof its target hides under does? */
+  foiled: boolean;
   /** already had its chance to fall for the flares */
   tested: Set<Flare>;
 }
@@ -40,6 +42,7 @@ const _u = new THREE.Vector3();
 const _c = new THREE.Vector3();
 const _hit = makeRayHit();
 const Z = new THREE.Vector3(0, 0, 1);
+const UP = new THREE.Vector3(0, 1, 0);
 
 /** Guided rockets: kicked out of the tube, then the motor lights and they steer for the target. */
 export class Rockets {
@@ -92,7 +95,7 @@ export class Rockets {
   launch(owner: Fighter, at: THREE.Vector3, dir: THREE.Vector3, target: Fighter | THREE.Vector3 | null, phase: number) {
     if (this.live.length >= MAX) return;
     const vel = owner.player.vel.clone().addScaledVector(dir, R.eject);
-    this.live.push({ pos: at.clone(), vel, dir: dir.clone(), owner, target, age: 0, speed: 0, phase, smoke: 0, blind: 0, look: 0, judged: false, tested: new Set() });
+    this.live.push({ pos: at.clone(), vel, dir: dir.clone(), owner, target, age: 0, speed: 0, phase, smoke: 0, blind: 0, look: 0, judged: false, foiled: false, tested: new Set() });
   }
 
   /** rockets after this fighter, nearest first */
@@ -131,8 +134,12 @@ export class Rockets {
       r.target = null; // flown past: no second try
       return;
     }
-    if (r.judged || d > R.cityLook) return;
+    if (d > R.cityLook) return;
+    // inside a building (see world/Gates.ts) it has walls all round it to choose from
+    const under = !r.foiled && this.world.raycast(_c, UP, 40, _hit);
+    if (r.judged && !under) return;
     r.judged = true;
+    if (under) r.foiled = true;
     const walls: THREE.Vector3[] = [];
     let near = 0;
     for (let i = 0; i < 12; i++) {
@@ -146,7 +153,7 @@ export class Rockets {
     }
     if (near < 2 || !walls.length) return;
     const quick = Math.min(1, t.player.speed / 30);
-    if (Math.random() < R.cityMiss[0] + (R.cityMiss[1] - R.cityMiss[0]) * quick) r.target = walls[Math.floor(Math.random() * walls.length)];
+    if (Math.random() < (under ? R.coverMiss : 0) || Math.random() < R.cityMiss[0] + (R.cityMiss[1] - R.cityMiss[0]) * quick) r.target = walls[Math.floor(Math.random() * walls.length)];
   }
 
   /** Where it is steering for. */
@@ -215,7 +222,8 @@ export class Rockets {
       }
       this.tempt(r);
       this.seek(r, dt);
-      r.speed = Math.min(Math.max(R.speed, r.speed), r.speed + R.accel * dt);
+      // thrown forward by a fast suit, it settles back to its own speed
+      r.speed = r.speed > R.speed ? Math.max(R.speed, r.speed - R.settle * dt) : Math.min(R.speed, r.speed + R.accel * dt);
       if (this.aim(r, _c)) {
         _v.subVectors(_c, r.pos);
         const d = _v.length();
@@ -273,13 +281,15 @@ export class Rockets {
     return false;
   }
 
-  draw() {
+  /** eye: where the camera is */
+  draw(eye: THREE.Vector3) {
     const n = this.live.length;
     this.body.visible = this.flame.visible = n > 0;
     this.body.count = this.flame.count = n;
     this.live.forEach((r, i) => {
       _q.setFromUnitVectors(Z, r.dir);
-      const k = 1 + Math.min(1, r.age * 5) * 1.3; // (easier to see in the air than in the tube)
+      // easier to see in the air than in the tube, and bigger the further off it is
+      const k = 1 + Math.min(1, r.age * 3) * THREE.MathUtils.clamp(r.pos.distanceTo(eye) / 5 - 1, 2, 9);
       this.body.setMatrixAt(i, _m.compose(r.pos, _q, _s.setScalar(k)));
       const lit = r.age > R.ignite ? 1 : 0;
       _v.copy(r.dir).multiplyScalar(-0.21 * k).add(r.pos);
