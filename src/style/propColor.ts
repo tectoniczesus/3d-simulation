@@ -8,6 +8,7 @@ export const PROP_DECL = /* glsl */ `
 varying float vKind;
 varying vec3 vLeafP;
 varying vec3 vInst;
+varying float vBrake;
 uniform float uTime;
 `;
 export const PROP_COLOR = /* glsl */ `
@@ -41,13 +42,22 @@ if (pk == 5) {
   // lit signs: a little unevenness between them, and now and then one flickers
   glow = diffuseColor.rgb * 0.72;
   diffuseColor.rgb *= 0.25;
+} else if (pk == 11) {
+  // the second colour of a vehicle: dark over light paint, cream over dark
+  float lum = dot(vInst, vec3(0.21, 0.72, 0.07));
+  diffuseColor.rgb = mix(vInst, lum > 0.25 ? ${col(PAL.ink)} : ${col(0xf2e2c4)}, 0.74);
+  shine = 0.45;
+} else if (pk == 12) {
+  // tail lights: a low glow, much hotter while braking
+  glow = ${col(PAL.red)} * (0.75 + 1.8 * vBrake);
+  diffuseColor.rgb = vec3(0.0);
 } else {
   diffuseColor.rgb = max(diffuseColor.rgb, ${col(PAL.ink)}); // nothing is black
   shine = pk == 0 ? 0.5 : pk == 4 ? 0.55 : 0.0;
 }
 `;
 
-const CAR_COLORS = [0xe9ecf2, 0xe8c9b5, 0xc8402e, 0x4d5a7c, 0x7482a4, 0xe8b84a, 0x7fb8e0, 0x5fa56a, 0xb7aec8, 0x8b4a2e];
+export const CAR_COLORS = [0xe9ecf2, 0xe8c9b5, 0xc8402e, 0x4d5a7c, 0x7482a4, 0xe8b84a, 0x7fb8e0, 0x5fa56a, 0xb7aec8, 0x8b4a2e];
 
 /** paint of a parked car; r: 0..1, fixed for this car */
 export function vehicleColor(p: Prop, r: number) {

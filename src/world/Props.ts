@@ -6,6 +6,7 @@ import { CONFIG } from '../config';
 import type { AABB } from './Collision';
 import type { CityLayout } from './City';
 import { lampSpots } from './Streets';
+import { paintedCar } from './Cars';
 
 /**
  * Everything in the city that isn't a building or a road: street trees and park
@@ -67,6 +68,10 @@ const SIG_GREEN = 8;
 export const BEACON = 9;
 /** lit signs, in their own colours (painterly look only) */
 export const NEON = 10;
+/** a vehicle's second colour, worked out from its paint (painterly look only) */
+export const TRIM = 11;
+/** tail lights, brighter while braking (painterly look only) */
+export const TAIL = 12;
 
 /** car models: length, width, height (for collision) */
 export const CAR_DIMS = [
@@ -319,6 +324,7 @@ export const cyl = (r0: number, r1: number, h: number, seg: number, x: number, y
   new THREE.CylinderGeometry(r0, r1, h, seg).translate(x, y, z);
 
 function carGeometry(v: number, low: boolean) {
+  if (PAINTERLY) return paintedCar(v, low);
   const S = [
     { b0: 0.3, b1: 0.92, c1: 1.42, cl: 2.4, cz: -0.15, ct: 0.6, r: 0.33 },
     { b0: 0.42, b1: 1.15, c1: 1.82, cl: 2.9, cz: -0.3, ct: 0.82, r: 0.38 },
@@ -701,7 +707,8 @@ function propMaterial(time: { value: number }, wind = false) {
         varying float vKind;
         varying vec3 vInst;
         uniform float uTime;
-        uniform vec4 uWash;`,
+        uniform vec4 uWash;
+        ${PAINTERLY ? 'attribute float aBrake;\n        varying float vBrake;' : ''}`,
       )
       .replace(
         '#include <color_vertex>',
@@ -710,6 +717,7 @@ function propMaterial(time: { value: number }, wind = false) {
           vColor.rgb = color.rgb;
         #endif
         vKind = aKind;
+        ${PAINTERLY ? 'vBrake = aBrake; // (0 where a mesh has none: parked cars)' : ''}
         vInst = vec3(1.0);
         #ifdef USE_INSTANCING_COLOR
           vInst = instanceColor.rgb;
