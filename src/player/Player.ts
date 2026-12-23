@@ -171,6 +171,8 @@ export class Player {
   onSonicBoom: () => void = () => {};
   /** other fighters a shot can hit (set by combat/Combat.ts) */
   findBody: (from: THREE.Vector3, dir: THREE.Vector3, range: number) => BodyHit | null = () => null;
+  /** a faster engine: speed times this, in hover and flight (not at full boost) */
+  quick = 1;
   /** aim assist: the middle of whoever is close enough to the crosshair to be meant */
   assist: (view: View) => THREE.Vector3 | null = () => null;
 
@@ -426,10 +428,10 @@ export class Player {
 
     // the thrusters steer toward a target velocity (with limited force = momentum)
     const vy = input.isDown('Space') ? F.hoverClimb : input.isDown('KeyC') ? -F.hoverDescend : 0;
-    _acc.set(wish.x * F.hoverSpeed - this.vel.x, vy - this.vel.y, wish.z * F.hoverSpeed - this.vel.z);
+    _acc.set(wish.x * F.hoverSpeed * this.quick - this.vel.x, vy * this.quick - this.vel.y, wish.z * F.hoverSpeed * this.quick - this.vel.z);
     _acc.multiplyScalar(F.hoverGain);
     // thrusters spool up after ignition, so the catch isn't instant
-    const maxAccel = F.hoverMaxAccel * (0.25 + 0.75 * this.spool) * (0.6 + 0.4 * this.power);
+    const maxAccel = F.hoverMaxAccel * this.quick * (0.25 + 0.75 * this.spool) * (0.6 + 0.4 * this.power);
     if (_acc.length() > maxAccel) _acc.setLength(maxAccel);
     this.hoverAccel.lerp(_acc, Math.min(1, dt * 6));
     this.thrust = Math.min(3, _tmp.copy(_acc).setY(_acc.y + g).length() / g);
@@ -511,7 +513,7 @@ export class Player {
     // rest into braking, g*tan(lean) - exactly what a body leaning that far can push
     const reverse = g / Math.cos(this.brakeLean);
     this.thrust = THREE.MathUtils.lerp(Math.min(3, thrust / F.cruiseThrust), reverse / g, bb);
-    _acc.copy(this.flightDir).multiplyScalar(thrust * (1 - bb) * this.power);
+    _acc.copy(this.flightDir).multiplyScalar(thrust * (1 - bb) * this.power * (this.boosting ? 1 : this.quick * this.quick)); // (drag grows with speed squared)
     if (bb > 0 && sp > 0.5) {
       _tmp.copy(this.vel).divideScalar(sp);
       _acc.addScaledVector(_tmp, -g * Math.tan(this.brakeLean) * bb);

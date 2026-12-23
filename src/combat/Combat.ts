@@ -129,6 +129,7 @@ export class Combat {
 
   private build(scene: THREE.Scene, i: number) {
     const player = new Player(this.world, new THREE.Vector3(0, 300, 0));
+    player.quick = B.speed;
     const visual = new PlayerVisual(scene, false);
     visual.applyLoadout({ ...DEFAULT_LOADOUT, armor: i % 2 ? 'standard' : 'heavy', pack: 'booster', wings: i % 2 === 1 });
     visual.applyLivery(LIVERY[i % LIVERY.length]);
@@ -339,7 +340,7 @@ export class Combat {
       }
       this.spot.lerpVectors(d.player.prevPos, d.player.pos, alpha);
       // the further off, the bigger, so it never shrinks to a dot (a wreck stays as it was)
-      if (d.alive) d.size = THREE.MathUtils.clamp(B.size * Math.pow(this.spot.distanceTo(camera) / 32, 0.75), B.size, B.farSize);
+      if (d.alive) d.size = THREE.MathUtils.clamp(B.size * Math.pow(this.spot.distanceTo(camera) / 28, 0.78), B.size, B.farSize);
       d.visual.suit.size = d.size;
       d.visual.root.scale.setScalar(d.size);
       if (d.player.state !== 'ragdoll') d.visual.root.visible = true;

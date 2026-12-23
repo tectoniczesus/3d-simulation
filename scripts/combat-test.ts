@@ -254,8 +254,8 @@ if (part('assist')) {
     for (let i = 0; i < 30; i++) a.step(aim);
     return d.health < CONFIG.bots.health;
   };
-  const deg = [0, 4, 8, 14, 25].map((g) => tries((g * Math.PI) / 180));
-  check('shots near a drone go for it, wild ones do not', deg.join() === 'true,true,true,false,false', `0, 4, 8, 14, 25 degrees off: ${deg.map((h) => (h ? 'hit' : 'miss')).join(', ')}`);
+  const deg = [0, 3, 7, 14, 25].map((g) => tries((g * Math.PI) / 180));
+  check('shots near a drone go for it, wild ones do not', deg.join() === 'true,true,false,false,false', `0, 3, 7, 14, 25 degrees off: ${deg.map((h) => (h ? 'hit' : 'miss')).join(', ')}`);
 }
 
 // ---------------------------------------------------------------- 4. repulsors hit drones
@@ -296,6 +296,7 @@ if (part('guns')) {
     let far = 0;
     let n = 0;
     let respawned = 0;
+    let pace = 0;
     let stuck = 0;
     a.fight.onShot = () => shots++;
     a.fight.onLaunch = (_at, _d, by) => !by.hero && rockets++;
@@ -320,12 +321,13 @@ if (part('guns')) {
         const p = d.player.pos;
         if (!Number.isFinite(p.x + p.y + p.z + d.player.vel.x)) nan++;
         n++;
+        pace += d.player.speed;
         if (p.distanceTo(a.player.pos) > 450) far++;
         if (d.player.state === 'ragdoll' && d.player.stateTime > 8) stuck++;
       }
     }
     const name = LEVELS[lv - 1].name;
-    check(`${name}: drones fly, hover, shoot and fire rockets`, seen.has('flight') && shots > 10 && rockets >= 3, `states ${[...seen].join('/')}, ${shots} shots, ${rockets} rockets, ${flares} flares, you were hit ${hurt} times`);
+    check(`${name}: drones fly, hover, shoot and fire rockets`, seen.has('flight') && shots > 10 && rockets >= 3, `states ${[...seen].join('/')}, ${shots} shots, ${rockets} rockets, ${flares} flares, ${(pace / n).toFixed(0)} m/s on average, you were hit ${hurt} times`);
     check(`${name}: they stay in the fight`, nan === 0 && far / n < 0.15 && stuck === 0, `${((far / n) * 100).toFixed(1)}% of the time more than 450 m away, ${nan} NaN, ${stuck} stuck`);
     check(`${name}: they don't fly themselves to bits`, crashes <= 6, `${crashes} destroyed in 90 s (${a.fight.drones.length} drones, ${respawned} sent in)`);
   }

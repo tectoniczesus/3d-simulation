@@ -111,9 +111,9 @@ export const CONFIG = {
     blastRadius: 7, // blasts this close to you push you away (repulsor jumps!)
     blastImpulse: 26,
     // aim assist: a shot this near a drone (rad off the crosshair) goes for it...
-    assistCone: 0.15,
-    assistRange: 260,
-    assistPull: 5, // ...and while you hold the button the view swings after it this fast (1/s)
+    assistCone: 0.055,
+    assistRange: 200,
+    assistPull: 1.3, // ...and while you hold the button the view swings after it this fast (1/s)
   },
 
   // things that break when you hit them (see physics/Wreckage.ts)
@@ -192,7 +192,8 @@ export const CONFIG = {
     health: 100,
     // drawn bigger than you, and bigger still far away, so you can see them (hits count at that size)
     size: 1.6,
-    farSize: 5.5,
+    farSize: 6.5,
+    speed: 1.45, // this much faster than you, except at full boost (the same for both)
     respawn: 12, // a new one flies in this long after one is destroyed (s)
     spawnDistance: 330,
     // what takes how much of that health
@@ -262,10 +263,10 @@ export const CONFIG = {
     targetHeight: 1.9,
     shoulderOffset: 0.9,
     // (a wide view makes everything far away tiny)
-    fov: 64,
-    fovPerSpeed: 0.25,
-    maxFov: 88,
-    fightFov: 68, // never wider than this with a drone about, so you can see it
+    fov: 74,
+    fovPerSpeed: 0.3,
+    maxFov: 100,
+    fightFov: 84, // never wider than this with a drone about, so you can see it
     sensitivity: 0.0022,
     follow: 30, // how tightly the camera follows you (1/s)
     stepEase: 12, // how quickly a sudden step up or down is smoothed out (1/s)

@@ -14,10 +14,10 @@ import type { Rockets } from './Rockets';
  *   boost: how often they come in at full boost; dodge: how often they break away from a rocket
  */
 export const LEVELS = [
-  { name: 'EASY', aim: 0.06, lag: 3, gap: [1.5, 3.0], charge: 0.1, rockets: 26, flare: 0.35, react: 0.9, boost: 0.25, dodge: 0.3 },
-  { name: 'NORMAL', aim: 0.038, lag: 4.5, gap: [0.9, 2.0], charge: 0.25, rockets: 15, flare: 0.6, react: 0.6, boost: 0.5, dodge: 0.55 },
-  { name: 'HARD', aim: 0.024, lag: 6.5, gap: [0.55, 1.4], charge: 0.35, rockets: 8, flare: 0.8, react: 0.4, boost: 0.7, dodge: 0.8 },
-  { name: 'VERY HARD', aim: 0.015, lag: 9, gap: [0.4, 1.0], charge: 0.45, rockets: 6, flare: 0.92, react: 0.28, boost: 0.85, dodge: 0.95 },
+  { name: 'EASY', aim: 0.06, lag: 3, gap: [1.5, 3.0], charge: 0.1, rockets: 26, flare: 0.35, react: 0.9, boost: 0.5, dodge: 0.3 },
+  { name: 'NORMAL', aim: 0.038, lag: 4.5, gap: [0.9, 2.0], charge: 0.25, rockets: 15, flare: 0.6, react: 0.6, boost: 0.65, dodge: 0.55 },
+  { name: 'HARD', aim: 0.024, lag: 6.5, gap: [0.55, 1.4], charge: 0.35, rockets: 8, flare: 0.8, react: 0.4, boost: 0.8, dodge: 0.8 },
+  { name: 'VERY HARD', aim: 0.015, lag: 9, gap: [0.4, 1.0], charge: 0.45, rockets: 6, flare: 0.92, react: 0.28, boost: 0.9, dodge: 0.95 },
   { name: 'ACE', aim: 0.008, lag: 13, gap: [0.3, 0.7], charge: 0.5, rockets: 4.5, flare: 1, react: 0.18, boost: 1, dodge: 1 },
 ];
 export const level = () => LEVELS[THREE.MathUtils.clamp(Math.round(CONFIG.bots.level), 1, LEVELS.length) - 1];
@@ -247,7 +247,7 @@ export class Bot implements Controls {
   private fly(dt: number, dist: number, foe: Fighter, L: (typeof LEVELS)[number]) {
     const p = this.me.player;
     for (const k of ['KeyA', 'KeyD', 'Space', 'KeyC']) this.key(k, false);
-    const far = this.plan === 'approach' && dist > 170;
+    const far = this.plan === 'approach' && dist > 120;
     this.key('ShiftLeft', (far || this.plan === 'away' ? this.boost : false) || dist > 330);
     this.key('KeyW', true);
     this.key('KeyS', this.plan === 'duel');
