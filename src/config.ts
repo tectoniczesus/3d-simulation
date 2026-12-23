@@ -128,6 +128,68 @@ export const CONFIG = {
     forgetDistance: 330, // ...once you are this far away
   },
 
+  // plates torn off the armor (see player/SuitDamage.ts)
+  armor: {
+    plateHealth: 0.4, // about this much damage (1 = a crash at ~80 m/s) tears a plate off
+    maxLoose: 200, // more shards than this about: the oldest vanish
+    repairStill: 0.09, // damage mended per second standing still...
+    repairMoving: 0.008, // ...on the move...
+    repairCalm: 0.03, // ...and on the move once nothing has hit you for calmAfter seconds
+    calmAfter: 8,
+  },
+
+  // rockets, the same for you and the drones (see combat/)
+  rockets: {
+    rack: 6, // tubes: three on each shoulder
+    reloadTime: 5, // seconds to make one new rocket
+    salvo: 2, // rockets per press, one from each shoulder
+    salvoGap: 0.12,
+    cooldown: 0.8,
+    deployTime: 0.22, // the launchers swing up this fast
+    lockRange: 260,
+    lockCone: 0.32, // rad off the crosshair within which a target is picked up...
+    keepCone: 0.75, // ...and kept
+    lockTime: 0.9, // seconds to lock
+    loseTime: 1.0, // out of sight this long: lock lost
+    eject: 16, // m/s out of the tube, before the motor lights
+    ignite: 0.14,
+    accel: 260,
+    speed: 155,
+    turnRate: 2.5, // rad/s: turn harder than this and it misses
+    life: 6,
+    fuse: 2.0, // goes off this close to its target (m)
+    blastRadius: 8.5,
+    push: 26, // m/s next to the blast
+    knockOut: 0.8, // blasts this strong knock you out cold...
+    knockRest: 9, // ...but not again for this long (s)
+  },
+  // "lighting rockets": burning decoys that lead rockets astray
+  flares: {
+    charges: 3,
+    reloadTime: 8, // seconds to make one new charge
+    perCharge: 8,
+    cooldown: 0.4,
+    burn: 3.2,
+    range: 240, // rockets this close to them are drawn off...
+    chance: 0.9, // ...this often
+  },
+
+  // enemy drones: empty suits that fly and fight like you do. Unlike you, they can be destroyed.
+  bots: {
+    count: 3,
+    /** 1 easy, 2 normal, 3 hard, 4 very hard, 5 ace (see LEVELS in combat/Bot.ts) */
+    level: 1,
+    health: 100,
+    respawn: 12, // a new one flies in this long after one is destroyed (s)
+    spawnDistance: 330,
+    // what takes how much of that health
+    shotDamage: 32, // a fully charged repulsor hit (a tap is about a third of it)...
+    shotRange: [60, 240], // ...at full strength up to here, fading to a quarter out here (m)
+    rocketDamage: 45, // a direct rocket hit
+    ramDamage: 0.7, // per m/s when you fly into one
+    crashDamage: 0.35, // per m/s when one flies into a wall
+  },
+
   ragdoll: {
     iterations: 8,
     friction: 0.25,

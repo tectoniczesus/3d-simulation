@@ -25,8 +25,13 @@ import {
   buildHeavyBracer,
   buildHeavyThighPlate,
   buildCapacitor,
+  buildFlareRacks,
+  buildLauncher,
+  damageUniforms,
+  type LauncherHandles,
   tagZone,
 } from './HeroModel';
+import { bakeSuit, SuitMesh, type SuitModel } from './SuitMesh';
 import { PAINTS, type Loadout } from './Loadout';
 
 const AXIS_X = new THREE.Vector3(1, 0, 0);
@@ -74,6 +79,7 @@ function sprintStep(t: number, out: { x: number; y: number }) {
   out.y = Math.max(0, at(2));
 }
 const _inv = new THREE.Quaternion();
+const _inv4 = new THREE.Matrix4();
 const _aimQ = new THREE.Quaternion();
 const _local = new THREE.Vector3();
 const _kick = new THREE.Vector3();
@@ -184,6 +190,8 @@ class Foot {
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
+/** a launcher's arm folded down the back (rotation.x) */
+const STOWED = -2.72;
 const clamp = THREE.MathUtils.clamp;
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
@@ -220,10 +228,12 @@ class Piston {
     ] as const) {
       m.castShadow = true;
       m.visible = this.shown;
+      m.userData.live = true; // (slides about: not baked into the suit)
       anchor.add(m);
       const c = new THREE.Mesh(cap, body);
       c.castShadow = true;
       c.visible = this.shown;
+      c.userData.live = true;
       anchor.add(c); // the mounting bolt
     }
   }
@@ -257,8 +267,25 @@ interface Hand {
  * poses blend with weight and the body reacts to acceleration and impacts.
  * Local axes: +Y = head, +Z = chest/facing, +X = right.
  */
+let model: SuitModel | null = null; // the cut-up suit, shared by everyone who wears one
+
+/** Colours for a suit that isn't out of the Garage. */
+export interface Livery {
+  shell: number;
+  plate: number;
+  accent: number;
+  /** eyes, reactor and light strips */
+  light: number;
+}
+
 export class PlayerVisual {
   readonly root = new THREE.Group();
+  /** what is actually drawn: hangs in the scene, not on the root */
+  readonly suit: SuitMesh;
+  readonly damage = damageUniforms();
+  /** shoulder launchers, left and right, and how far they are out (0..1) */
+  readonly launchers: LauncherHandles[] = [];
+  launcherOut = 0;
   readonly nozzles: Nozzle[] = [];
   private M: HeroMaterials;
 
@@ -297,24 +324,15 @@ export class PlayerVisual {
   private hipObjs: THREE.Object3D[] = [];
   private neckObj!: THREE.Object3D;
   private pack!: THREE.Group;
-  private ragPack!: THREE.Group;
   private wings: { g: THREE.Group; side: number }[] = [];
   private heavy: THREE.Group[] = [];
   private coils: THREE.Group[] = [];
   private wingDeploy = 0;
   /** for each damage zone, the object it hangs off (sparks come from there) */
   readonly zoneRoots: THREE.Object3D[] = [];
-  /** armor plates that can be knocked off, per zone */
-  readonly zonePlates: THREE.Mesh[][] = [[], [], [], [], [], [], [], []];
-  /** the same for the ragdoll's copy of the body */
-  readonly ragZonePlates: THREE.Mesh[][] = [[], [], [], [], [], [], [], []];
-  /** true while the ragdoll body is the one on screen */
-  get ragdollShown() {
-    return this.ragdollGroup.visible;
-  }
   /** thruster metal temperature 0..1 (heats under hard thrust, cools slowly) */
   private heat = 0;
-  private glowLight: THREE.PointLight;
+  private glowLight: THREE.PointLight | null = null;
   private runPhase = 0;
   private time = 0;
 
@@ -370,15 +388,20 @@ export class PlayerVisual {
   private effort = 0;
   private lastState = '';
 
-  // ragdoll version of the body (the same parts, placed on the ragdoll joints each frame)
+  // joints of the limp body, placed on the ragdoll each frame (the suit is drawn from these then)
   private ragdollGroup = new THREE.Group();
   private ragTorso = new THREE.Group();
   private ragHead = new THREE.Group();
   private ragBones: { a: number; b: number; mesh: THREE.Object3D; len: number }[] = [];
   private wasRagdoll = false;
+  private head!: THREE.Object3D;
 
-  constructor(scene: THREE.Scene) {
-    const M = (this.M = makeHeroMaterials());
+  /**
+   * light: the jets light up what's around. Only the hero's do: every light costs every
+   * surface in the city a little.
+   */
+  constructor(scene: THREE.Scene, light = true) {
+    const M = (this.M = makeHeroMaterials(this.damage));
     const joint = (obj: THREE.Object3D, k: number, zeta: number) => {
       const j = new Joint(obj, k, zeta);
       this.joints.push(j);
@@ -448,7 +471,7 @@ export class PlayerVisual {
     neckObj.position.y = RIG.neckY;
     this.neckObj = neckObj;
     neckObj.add(buildNeck(M));
-    const head = buildHead(M);
+    const head = (this.head = buildHead(M));
     head.position.y = RIG.headY;
     neckObj.add(head);
     spineObj.add(neckObj);
@@ -491,10 +514,12 @@ export class PlayerVisual {
     [this.shoulderL, this.elbowL] = arm(-1);
     [this.shoulderR, this.elbowR] = arm(1);
 
-    this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
-    // not inside root, which is hidden when he goes limp: a light coming or going makes every
-    // material in the game rebuild its shader, a freeze of seconds
-    scene.add(this.glowLight);
+    if (light) {
+      this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
+      // not inside root, which is hidden when he goes limp: a light coming or going makes every
+      // material in the game rebuild its shader, a freeze of seconds
+      scene.add(this.glowLight);
+    }
     scene.add(this.root);
 
     // ball of energy that grows in the palm while charging a repulsor blast
@@ -505,11 +530,62 @@ export class PlayerVisual {
     this.chargeGlow.visible = false;
     scene.add(this.chargeGlow);
 
-    this.buildRagdollBody(M);
-    scene.add(this.ragdollGroup);
+    pelvisObj.add(buildFlareRacks(M));
+    for (const side of [-1, 1]) this.launchers.push(buildLauncher(M, side, spineObj));
     this.buildModules(M);
     this.tagZones(pelvisObj);
     this.nozzleHealth = this.nozzles.map(() => 1);
+
+    // --- everything above is only a pattern: bake it, and draw the baked suit
+    const modules = [this.pack, ...this.wings.map((w) => w.g), ...this.heavy, ...this.coils];
+    const bones = [
+      pelvisObj,
+      spineObj,
+      this.chest,
+      neckObj,
+      head,
+      ...this.shoulderObjs,
+      ...this.elbowObjs,
+      ...this.hipObjs,
+      ...this.joints.map((j) => j.obj),
+      ...this.hands.flatMap((h) => h.fingers.flat()),
+      ...this.airbrakes.map((b) => b.flap.pivot),
+      ...this.flaps,
+      ...this.fins,
+      ...this.wings.map((w) => w.g),
+      ...this.launchers.flatMap((l) => [l.arm, l.pod, ...l.rockets]),
+    ].filter((b, i, all) => all.indexOf(b) === i);
+    model ??= bakeSuit(this.root, M, bones, modules);
+    const mats = new Set<THREE.Material>(Object.values(M));
+    const parts: THREE.Mesh[] = [];
+    this.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && mats.has(m.material as THREE.Material) && !m.userData.live) parts.push(m);
+    });
+    for (const m of parts) {
+      m.removeFromParent();
+      m.geometry.dispose();
+    }
+    this.suit = new SuitMesh(model, M, bones, this.buildLimpBody(bones), modules);
+    scene.add(this.suit.group);
+    scene.add(this.ragdollGroup);
+  }
+
+  /** everything of this suit that carries materials */
+  get drawn(): THREE.Object3D[] {
+    return [this.root, this.suit.group];
+  }
+
+  /** is there a booster pack to damage? */
+  get packOn() {
+    return this.pack.visible;
+  }
+
+  /** Where damage zone z is now (sparks come from there). */
+  zonePoint(z: number, out: THREE.Vector3) {
+    if (!this.suit.limp) return (this.zoneRoots[z] ?? this.spineObj).getWorldPosition(out);
+    const p = [this.ragTorso, this.ragHead, ...[1, 3, 5, 7].map((i) => this.ragBones[i].mesh), this.ragTorso][z];
+    return p.getWorldPosition(out);
   }
 
   /** Loadout hardware: built once, shown or hidden by applyLoadout. */
@@ -521,9 +597,6 @@ export class PlayerVisual {
       this.addNozzle(n, 0.85, 2);
       this.addHalo(n, 0.3, 'thrust', 0, 0, 0);
     }
-    this.ragPack = buildBoosterPack(M).group;
-    this.ragPack.position.y += RIG.waistY; // the ragdoll's torso piece starts at the pelvis
-    this.ragTorso.children[0].add(this.ragPack);
     for (const side of [-1, 1]) {
       const hinge = new THREE.Group();
       hinge.position.set(side * 0.11, 0.34, -0.17);
@@ -563,30 +636,8 @@ export class PlayerVisual {
     tagZone(this.hipObjs[1], 5);
     tagZone(this.pack, 6);
     for (const w of this.wings) tagZone(w.g, 6);
+    for (const l of this.launchers) tagZone(l.arm, 6);
     this.zoneRoots.push(this.spineObj, this.neckObj, this.elbowObjs[0], this.elbowObjs[1], this.hipObjs[0].children.find((c) => c.position.y < 0) ?? this.hipObjs[0], this.hipObjs[1].children.find((c) => c.position.y < 0) ?? this.hipObjs[1], this.pack);
-    // the ragdoll's copy of the body
-    tagZone(this.ragTorso, 0);
-    tagZone(this.ragHead, 1);
-    const boneZones = [2, 2, 3, 3, 4, 4, 5, 5];
-    this.ragBones.forEach((b, i) => tagZone(b.mesh, boneZones[i]));
-    // plates that can come off: outer armor shells big enough to see go
-    const collect = (root: THREE.Object3D, zone: number, into = this.zonePlates) =>
-      root.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (!m.isMesh || (m.material !== this.M.armor && m.material !== this.M.plate)) return;
-        m.geometry.computeBoundingSphere();
-        if ((m.geometry.boundingSphere?.radius ?? 0) > 0.05) into[zone].push(m);
-      });
-    collect(this.ragTorso, 0, this.ragZonePlates);
-    collect(this.ragHead, 1, this.ragZonePlates);
-    this.ragBones.forEach((b, i) => collect(b.mesh, boneZones[i], this.ragZonePlates));
-    collect(this.spineObj.children[0], 0); // torso shell (not the arms/head hanging off the spine)
-    collect(this.neckObj, 1);
-    collect(this.shoulderObjs[0], 2);
-    collect(this.shoulderObjs[1], 3);
-    collect(this.hipObjs[0], 4);
-    collect(this.hipObjs[1], 5);
-    collect(this.pack, 6);
   }
 
   /** World positions on the open air brakes (vapor streams off them). */
@@ -602,7 +653,7 @@ export class PlayerVisual {
 
   /** Shows the loadout's hardware on the suit and paints it. */
   applyLoadout(l: Loadout) {
-    this.pack.visible = this.ragPack.visible = l.pack === 'booster';
+    this.pack.visible = l.pack === 'booster';
     for (const w of this.wings) w.g.visible = l.wings;
     for (const h of this.heavy) h.visible = l.armor === 'heavy';
     for (const c of this.coils) c.visible = l.gauntlets === 'capacitor';
@@ -616,48 +667,74 @@ export class PlayerVisual {
     this.root.scale.set(slim, 1, slim);
   }
 
-  private buildRagdollBody(M: HeroMaterials) {
+  /** Paints it in colours of its own. */
+  applyLivery(c: Livery) {
+    this.M.armor.color.setHex(c.shell);
+    this.M.plate.color.setHex(c.plate);
+    this.M.accent.color.setHex(c.accent);
+    for (const m of [this.M.glow, this.M.core, this.M.visor, this.M.pulse, this.M.seam]) m.emissive.setHex(c.light);
+    for (const m of [this.M.glow, this.M.core, this.M.visor, this.M.pulse]) m.color.setHex(c.light);
+  }
+
+  /** The limp body's joints: for each live joint, the one to draw its parts on instead. */
+  private buildLimpBody(bones: THREE.Object3D[]): THREE.Object3D[] {
+    const node = (parent: THREE.Object3D, x = 0, y = 0, z = 0) => anchorAt(parent, x, y, z);
     // torso: pelvis + chest + neck in one piece, centered between the neck and pelvis joints
-    const t = new THREE.Group();
-    t.add(buildPelvis(M));
-    const spine = buildTorso(M).group;
-    spine.position.y = RIG.waistY;
-    const neck = buildNeck(M);
-    neck.position.y = RIG.neckY;
-    spine.add(neck);
-    t.add(spine);
-    t.position.y = -0.225;
-    this.ragTorso.add(t);
-    this.ragHead.add(buildHead(M));
-    const bone = (a: number, b: number, part: THREE.Group, len: number) => {
-      this.ragBones.push({ a, b, mesh: part, len });
-      this.ragdollGroup.add(part);
-    };
-    const forearm = (side: number) => {
-      const g = buildForearm(M, side);
-      const hand = buildHand(M, side);
-      hand.group.position.y = -RIG.forearm;
-      for (const f of hand.fingers) for (const s of f) s.rotation.z += -side * 0.6; // limp, half-curled
-      g.add(hand.group);
+    const pelvis = node(this.ragTorso, 0, -0.225, 0);
+    const spine = node(pelvis, 0, RIG.waistY, 0);
+    const neck = node(spine, 0, RIG.neckY, 0);
+    const bone = (a: number, b: number, len: number) => {
+      const g = new THREE.Group();
+      this.ragBones.push({ a, b, mesh: g, len });
+      this.ragdollGroup.add(g);
       return g;
     };
-    const shin = () => {
-      const g = buildShin(M).group;
-      const boot = buildBoot(M).group;
-      boot.position.y = -RIG.shin;
-      g.add(boot);
-      return g;
-    };
-    bone(J.shL, J.elL, buildUpperArm(M, -1), RIG.upperArm);
-    bone(J.elL, J.haL, forearm(-1), RIG.forearm - RIG.palmY);
-    bone(J.shR, J.elR, buildUpperArm(M, 1), RIG.upperArm);
-    bone(J.elR, J.haR, forearm(1), RIG.forearm - RIG.palmY);
-    bone(J.hipL, J.knL, buildThigh(M, -1).group, RIG.thigh);
-    bone(J.knL, J.ftL, shin(), RIG.shin);
-    bone(J.hipR, J.knR, buildThigh(M, 1).group, RIG.thigh);
-    bone(J.knR, J.ftR, shin(), RIG.shin);
+    const fore = RIG.forearm - RIG.palmY;
+    const limbs = [
+      bone(J.shL, J.elL, RIG.upperArm),
+      bone(J.elL, J.haL, fore),
+      bone(J.shR, J.elR, RIG.upperArm),
+      bone(J.elR, J.haR, fore),
+      bone(J.hipL, J.knL, RIG.thigh),
+      bone(J.knL, J.ftL, RIG.shin),
+      bone(J.hipR, J.knR, RIG.thigh),
+      bone(J.knR, J.ftR, RIG.shin),
+    ];
     this.ragdollGroup.add(this.ragTorso, this.ragHead);
-    this.ragdollGroup.visible = false;
+    const map = new Map<THREE.Object3D, THREE.Object3D>([
+      [this.pelvis.obj, pelvis],
+      [this.spineObj, spine],
+      [this.neckObj, neck],
+      [this.head, this.ragHead],
+      [this.shoulderObjs[0], limbs[0]],
+      [this.elbowObjs[0], limbs[1]],
+      [this.shoulderObjs[1], limbs[2]],
+      [this.elbowObjs[1], limbs[3]],
+      [this.hipObjs[0], limbs[4]],
+      [this.kneeL.obj, limbs[5]],
+      [this.hipObjs[1], limbs[6]],
+      [this.kneeR.obj, limbs[7]],
+    ]);
+    // whatever hangs on those: the same way, folded up and half-curled
+    const limp = (o: THREE.Object3D): THREE.Object3D => {
+      const known = map.get(o);
+      if (known) return known;
+      const n = new THREE.Object3D();
+      n.position.copy(o.position);
+      n.quaternion.copy(o.quaternion);
+      const hand = this.hands.find((h) => h.fingers.flat().includes(o as THREE.Group));
+      if (hand) n.rotation.z += -hand.side * 0.6;
+      const wing = this.wings.find((w) => w.g === o);
+      if (wing) n.rotation.set(0.25, wing.side * 0.35, wing.side * -1.45);
+      const l = this.launchers.find((k) => k.arm === o || k.pod === o);
+      if (l) n.rotation.x = l.arm === o ? STOWED : -Math.PI / 2 - STOWED;
+      limp(o.parent!).add(n);
+      map.set(o, n);
+      return n;
+    };
+    // (the groups in between don't move, but they do have a place)
+    map.set(this.root, this.ragdollGroup);
+    return bones.map(limp);
   }
 
   /** Soft additive glow around a light (fakes bloom just for the suit). */
@@ -685,6 +762,15 @@ export class PlayerVisual {
     this.nozzles.push({ anchor, flame: plume.group, plume, hand, active: false });
   }
 
+  /** Somewhere else all of a sudden: no getting up, no lurching limbs. */
+  reset() {
+    this.wasRagdoll = false;
+    this.suit.limp = false;
+    this.getUp = Infinity;
+    this.hasLastVel = false;
+    this.root.visible = true;
+  }
+
   /** Thrusters just lit: flare the flames for a moment. */
   ignite() {
     this.ignitionKick = 1;
@@ -702,11 +788,14 @@ export class PlayerVisual {
     this.time += dt;
     if (player.state === 'ragdoll') {
       this.root.visible = false;
-      this.ragdollGroup.visible = true;
+      this.suit.limp = true;
       this.updateRagdoll(player);
+      this.suit.group.position.copy(this.ragTorso.position);
       this.wasRagdoll = true;
       this.flameAmount = 0;
-      this.glowLight.intensity = 0;
+      this.launcherOut = 0;
+      for (const n of this.nozzles) n.active = false;
+      if (this.glowLight) this.glowLight.intensity = 0;
       this.hasLastVel = false;
       // knocked out: the suit's lights stutter
       const flick = Math.sin(this.time * 23) + Math.sin(this.time * 7.3) > 0.9 ? 0.05 : 0.45 + Math.random() * 0.25;
@@ -718,7 +807,7 @@ export class PlayerVisual {
       // getting up: start from the way the ragdoll was lying and rotate upright
       this.wasRagdoll = false;
       this.root.visible = true;
-      this.ragdollGroup.visible = false;
+      this.suit.limp = false;
       this.startGetUp(player);
     }
 
@@ -770,6 +859,7 @@ export class PlayerVisual {
     this.risingFromRagdoll();
     this.placeLegs(player);
     this.aimArm(dt, player);
+    this.updateLaunchers(dt);
     this.updateHands(dt);
     this.updateFlames(dt, player);
     this.updateSuit(dt, player);
@@ -777,6 +867,7 @@ export class PlayerVisual {
     // hydraulic rams follow the joints and flaps as they ended up this frame
     this.root.updateMatrixWorld(true);
     for (const pst of this.pistons) pst.update();
+    this.suit.group.position.copy(this.root.position);
     this.lastState = player.state;
   }
 
@@ -1452,6 +1543,37 @@ export class PlayerVisual {
     joint.sync(); // the spring carries on from here when aiming ends
   }
 
+  /** what the launchers point at (null: folded away) */
+  launcherAim: THREE.Vector3 | null = null;
+  /** The launchers swing up over the shoulders on stiff rams and train on the target. */
+  private updateLaunchers(dt: number) {
+    this.launcherOut = clamp(this.launcherOut + (this.launcherAim ? dt : -dt) / CONFIG.rockets.deployTime, 0, 1);
+    const k = smooth(this.launcherOut);
+    let pitch = -Math.PI / 2;
+    let yaw = 0;
+    if (this.launcherAim && k > 0) {
+      this.spineObj.updateWorldMatrix(true, false);
+      _local.copy(this.launcherAim).applyMatrix4(_inv4.copy(this.spineObj.matrixWorld).invert()).normalize();
+      // (rotation.x turns +Z toward -Y); lying flat in flight, that is straight up along the body
+      pitch = clamp(Math.atan2(-_local.y, _local.z), -1.9, 0.45);
+      yaw = clamp(Math.atan2(_local.x, Math.hypot(_local.y, _local.z)), -0.7, 0.7);
+    }
+    for (const l of this.launchers) {
+      // up beside the head standing; laid back over the shoulder when aiming along the body
+      const arm = THREE.MathUtils.lerp(STOWED, clamp(pitch * 0.42, -0.72, 0), k);
+      l.arm.rotation.x = arm;
+      const want = THREE.MathUtils.lerp(-Math.PI / 2, pitch, k) - arm;
+      l.pod.rotation.set(want, yaw * k, 0);
+    }
+  }
+
+  /** Mouth of a tube: where a rocket leaves, and which way. */
+  tube(side: number, i: number, at: THREE.Vector3, dir: THREE.Vector3) {
+    const l = this.launchers[side < 0 ? 0 : 1];
+    l.rockets[i].getWorldPosition(at);
+    return dir.set(0, 0, 1).applyQuaternion(l.pod.getWorldQuaternion(_q));
+  }
+
   // ---------------------------------------------------------------- suit
   /** Fins, flaps, glow strength and halos. */
   private updateSuit(dt: number, player: Player) {
@@ -1564,6 +1686,7 @@ export class PlayerVisual {
       n.plume.set(len, power, player.boosting ? 1 : 0, width, this.time);
     }
     // the jets light up the suit and the ground, flickering with them
+    if (!this.glowLight) return;
     this.glowLight.position.set(0, -1, 0).applyMatrix4(this.root.matrixWorld);
     this.glowLight.intensity = on ? (2 + a * 4) * (0.9 + Math.random() * 0.2) : 0;
   }

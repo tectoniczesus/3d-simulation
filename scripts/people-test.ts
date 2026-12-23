@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { buildCityCollision, generateCity, makeSurfaceHeight } from '../src/world/City';
 import { BODIES, farGeometry, lookOf, Opt, Pedestrians } from '../src/world/Pedestrians';
 import { PlayerVisual } from '../src/player/PlayerVisual';
-import { buildHead, makeHeroMaterials, RIG } from '../src/player/HeroModel';
+import { RIG } from '../src/player/HeroModel';
 import { restyleHero } from '../src/style/hero';
 import { installPainterlyShaders } from '../src/style/Painterly';
 import { G_CORE } from '../src/style/glsl';
@@ -85,13 +85,15 @@ check('nobody is drawn twice', meshes().reduce((n, m) => n + m.count, 0) <= peop
 // ---------------------------------------------------------------- the suit
 const vscene = new THREE.Scene();
 const visual = new PlayerVisual(vscene);
-restyleHero(visual.root);
+restyleHero(...visual.drawn);
 check(
   'rig joints unchanged',
   JSON.stringify(RIG) === JSON.stringify({ waistY: 0.03, hipX: 0.1, hipY: -0.11, thigh: 0.4, shin: 0.36, soleY: -0.088, shoulderX: 0.228, shoulderY: 0.42, upperArm: 0.29, forearm: 0.26, palmY: -0.047, neckY: 0.47, headY: 0.22 }),
 );
 // the plates SuitDamage can knock off, per zone: as before the fine detail was added
-check('damage zones keep their plates', visual.zonePlates.map((z) => z.length).join() === '21,8,18,18,18,18,10,0', visual.zonePlates.map((z) => z.length).join());
+const perZone = [0, 0, 0, 0, 0, 0, 0];
+for (const p of visual.suit.model.plates) if (!p.core) perZone[p.zone]++;
+check('every body part has plates to lose', perZone.every((n) => n >= 5), perZone.join());
 let untagged = 0;
 let nan = 0;
 vscene.traverse((o) => {
@@ -103,13 +105,8 @@ vscene.traverse((o) => {
 });
 check('no NaN in the suit', nan === 0);
 check('every armoured mesh has a damage zone', untagged === 0, `${untagged}`);
-const head = buildHead(makeHeroMaterials());
-let detail = 0;
-head.traverse((o) => {
-  const m = o as THREE.Mesh;
-  if (m.isMesh && /hero-(groove|stud)/.test((m.material as THREE.Material).customProgramCacheKey())) detail++;
-});
-check('the suit has its fine detail', detail > 0);
+const groups = visual.suit.model.geometry;
+check('the suit has its fine detail', !!groups.get('groove')?.index?.count && !!groups.get('stud')?.index?.count);
 
 // ---------------------------------------------------------------- the metal shader still compiles
 installPainterlyShaders();

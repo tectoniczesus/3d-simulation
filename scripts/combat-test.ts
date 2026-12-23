@@ -1,0 +1,274 @@
+// Headless checks for the fight: breakable armor, lock-on, rockets, flares and the drones.
+import * as THREE from 'three';
+import { CONFIG } from '../src/config';
+import { Combat, LEVELS, type Drone } from '../src/combat/Combat';
+import { BODY_CENTER, Player, type View } from '../src/player/Player';
+import { PlayerVisual } from '../src/player/PlayerVisual';
+import { SuitDamage } from '../src/player/SuitDamage';
+import { buildCityCollision, generateCity } from '../src/world/City';
+import { World } from '../src/world/Collision';
+
+let failures = 0;
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
+  if (!ok) failures++;
+}
+/** `combat-test.ts armor rockets flares guns 1 5` runs only those parts */
+const only = process.argv.slice(2);
+const part = (name: string) => !only.length || only.includes(name);
+const dt = 1 / CONFIG.physicsHz;
+class Keys {
+  down = new Set<string>();
+  pressed = new Set<string>();
+  isDown = (c: string) => this.down.has(c);
+  wasPressed = (c: string) => this.pressed.has(c);
+}
+const look = (from: THREE.Vector3, to: THREE.Vector3): View => {
+  const forward = to.clone().sub(from).normalize();
+  return { yaw: Math.atan2(-forward.x, -forward.z), position: from.clone(), forward };
+};
+
+function arena(world: World, drones: number, at = new THREE.Vector3(0, 60, 0)) {
+  const scene = new THREE.Scene();
+  const player = new Player(world, at);
+  const visual = new PlayerVisual(scene);
+  const damage = new SuitDamage(world, visual);
+  player.onHit = (v, s) => damage.hit(v, s, player);
+  const fight = new Combat(scene, world, { player, visual, damage }, drones, false);
+  const keys = new Keys();
+  let draw = 0;
+  let view = look(at, new THREE.Vector3(0, 60, -100));
+  const step = (aim?: THREE.Vector3) => {
+    const eye = player.pos.clone().add(new THREE.Vector3(0, BODY_CENTER + 0.5, 0));
+    if (aim) view = look(eye, aim);
+    else view.position.copy(eye);
+    player.prevPos.copy(player.pos);
+    player.step(dt, keys, view);
+    fight.step(dt, keys, view);
+    keys.pressed.clear();
+    draw += dt;
+    if (draw >= 1 / 30) {
+      visual.update(draw, player, player.pos, view.forward);
+      damage.update(draw, player);
+      fight.frame(draw, 1, player.pos);
+      scene.updateMatrixWorld();
+      draw = 0;
+    }
+  };
+  return { scene, player, visual, damage, fight, keys, step, view: () => view };
+}
+/** a drone held still in the air, for target practice */
+function still(a: ReturnType<typeof arena>, i: number, at: THREE.Vector3) {
+  const d = a.fight.drones[i];
+  a.fight.spawn(d);
+  d.player.launch(at, new THREE.Vector3(0, 0, -0.1));
+  d.player.vel.set(0, 0, 0);
+  d.pilot.control = () => {};
+  d.player.step = () => {
+    d.player.pos.copy(at);
+  };
+  return d;
+}
+const empty = () => new World();
+
+// ---------------------------------------------------------------- 1. breakable armor
+if (part('armor')) {
+  const a = arena(empty(), 0);
+  const lost = (speed: number) => {
+    let sum = 0;
+    for (let k = 0; k < 6; k++) {
+      a.damage.repairAll();
+      a.damage.hit(new THREE.Vector3(0, 0, -speed), speed, a.player);
+      sum += a.visual.suit.plateOn.filter((on) => !on).length;
+    }
+    return sum / 6;
+  };
+  for (let i = 0; i < 60; i++) a.step();
+  const [l12, l30, l50, l100] = [12, 30, 50, 100].map(lost);
+  const all = a.visual.suit.model.plates.length;
+  check('harder crashes tear off more plates', l12 === 0 && l30 >= 0.5 && l50 > l30 && l50 < all * 0.3 && l100 > l50 * 1.5 && l100 < all * 0.75, `12 m/s ${l12}, 30 m/s ${l30.toFixed(1)}, 50 m/s ${l50.toFixed(1)}, 100 m/s ${l100.toFixed(1)} of ${all}`);
+  // the pieces are real bodies: they fall, land and come to rest on the ground
+  a.damage.repairAll();
+  a.player.pos.set(0, 3, 0);
+  a.scene.updateMatrixWorld();
+  a.damage.shatter(new THREE.Vector3(20, 0, 0), new THREE.Vector3(0, 4, 0), new THREE.Vector3(1, 0, 0), 12);
+  const bodies = a.visual.suit.bodies;
+  const mass = bodies.reduce((s, b) => s + b.mass, 0);
+  for (let i = 0; i < 60 * 8; i++) a.visual.suit.update(1 / 60, empty());
+  const under = bodies.filter((b) => b.pos.y < -0.05).length;
+  const resting = bodies.filter((b) => b.pos.y < 0.4 && b.vel.length() < 0.5).length;
+  const ok = bodies.every((b) => Number.isFinite(b.pos.x + b.rot.x));
+  check('torn pieces fall and come to rest', ok && under === 0 && resting > bodies.length * 0.95, `${bodies.length} pieces, ${mass.toFixed(0)} kg; ${resting} at rest, ${under} under the ground`);
+  a.damage.repairAll();
+  check('repair puts every plate back', a.visual.suit.plateOn.every(Boolean) && a.visual.suit.looseCount === 0);
+}
+
+// ---------------------------------------------------------------- 2. lock-on and rockets
+if (part('rockets')) {
+  const a = arena(empty(), 2);
+  a.player.launch(new THREE.Vector3(0, 60, 0), new THREE.Vector3(0, 0, -30));
+  const target = new THREE.Vector3(30, 75, -260);
+  const d = still(a, 0, target);
+  let t = 0;
+  for (; t < 5 && !a.fight.hero.weapons.locked; t += dt) a.step(target);
+  check('locks on by itself', a.fight.hero.weapons.target === d && t > 0.7 && t < 1.8, `after ${t.toFixed(2)} s`);
+  a.keys.pressed.add('KeyQ');
+  let fired = 0;
+  a.fight.onLaunch = () => fired++;
+  // aim off to one side after firing: the rockets steer by themselves
+  let killed = false;
+  a.fight.onDestroyed = () => (killed = true);
+  const hp = d.health;
+  for (let i = 0; i < 4 / dt; i++) a.step(i * dt < 0.5 ? target : target.clone().add(new THREE.Vector3(80, 40, 0)));
+  check('a salvo leaves the launchers and hits', fired === CONFIG.rockets.salvo && d.health < hp * 0.6, `${fired} rockets, health ${hp} -> ${d.health.toFixed(0)}`);
+  check('the blasts tear armor off', d.visual.suit.plateOn.some((on) => !on));
+  // empty the racks, then see them refill
+  for (let k = 0; k < 6; k++) {
+    a.keys.pressed.add('KeyQ');
+    for (let i = 0; i < 1.2 / dt; i++) a.step(target);
+  }
+  const left = a.fight.hero.weapons.loaded;
+  check('enough rockets destroy a drone', killed && !d.alive && a.fight.kills === 1);
+  check('rockets run out', left <= 1, `${left} left`);
+  for (let i = 0; i < (CONFIG.rockets.reloadTime * CONFIG.rockets.rack) / dt; i++) a.step(target);
+  check('and are made again', a.fight.hero.weapons.loaded === CONFIG.rockets.rack);
+}
+if (part('rockets')) {
+  // no line of sight, no lock
+  const w = new World();
+  const a = arena(w, 1);
+  a.player.launch(new THREE.Vector3(0, 60, 0), new THREE.Vector3(0, 0, -20));
+  const target = new THREE.Vector3(0, 60, -200);
+  still(a, 0, target);
+  w.raycast = () => true;
+  for (let i = 0; i < 3 / dt; i++) a.step(target);
+  check('no lock through a building', a.fight.hero.weapons.target === null);
+}
+
+// ---------------------------------------------------------------- 3. flares
+if (part('flares')) {
+  const hits = (flares: boolean) => {
+    let n = 0;
+    for (let k = 0; k < 24; k++) {
+      const a = arena(empty(), 1);
+      a.player.launch(new THREE.Vector3(0, 80, 0), new THREE.Vector3(0, 0, -60));
+      a.keys.down.add('KeyW');
+      const d = still(a, 0, new THREE.Vector3(0, 90, 170));
+      const aim = () => a.player.pos.clone().add(new THREE.Vector3(0, 10, -100));
+      a.step(aim());
+      a.fight.rockets.launch(d, d.player.pos.clone(), new THREE.Vector3(0, 0, -1), a.fight.hero, k);
+      let hit = false;
+      a.fight.onHurt = () => (hit = true);
+      for (let i = 0; i < 6 / dt; i++) {
+        if (flares && i === Math.round(0.6 / dt)) a.keys.pressed.add('KeyE');
+        a.step(aim());
+      }
+      if (hit) n++;
+    }
+    return n;
+  };
+  const [without, withF] = [hits(false), hits(true)];
+  check('flares draw rockets off', without >= 18 && withF <= 7, `of 24 rockets ${without} hit without flares, ${withF} with`);
+  // the drones have them too, and use them when a rocket comes
+  CONFIG.bots.level = LEVELS.length;
+  let answered = 0;
+  for (let k = 0; k < 8; k++) {
+    const b = arena(empty(), 1);
+    b.player.launch(new THREE.Vector3(0, 80, 0), new THREE.Vector3(0, 0, -20));
+    const d = b.fight.drones[0];
+    b.fight.spawn(d);
+    d.player.pos.set(0, 90, -240);
+    b.fight.onFlares = (_at, by) => by === d && (answered |= 1 << k);
+    for (let i = 0; i < 2 / dt; i++) b.step(d.player.pos);
+    b.fight.rockets.launch(b.fight.hero, b.player.pos.clone().add(new THREE.Vector3(0, 3, 0)), d.player.pos.clone().sub(b.player.pos).normalize(), d, k);
+    for (let i = 0; i < 3 / dt; i++) b.step(d.player.pos);
+  }
+  const times = answered.toString(2).split('1').length - 1;
+  check('drones answer rockets with flares', times >= 6, `${times} of 8 times (top level)`);
+  CONFIG.bots.level = 1;
+  const a = arena(empty(), 0);
+  let used = 0;
+  a.fight.onFlares = () => used++;
+  for (let k = 0; k < 6; k++) {
+    a.keys.pressed.add('KeyE');
+    for (let i = 0; i < 0.5 / dt; i++) a.step();
+  }
+  const out = a.fight.hero.weapons.charges;
+  for (let i = 0; i < (CONFIG.flares.reloadTime * 3) / dt; i++) a.step();
+  check('flares are limited and recharge', used === CONFIG.flares.charges && out === 0 && a.fight.hero.weapons.charges === CONFIG.flares.charges, `${used} charges, then none, full again after ${CONFIG.flares.reloadTime * 3} s`);
+}
+
+// ---------------------------------------------------------------- 4. repulsors hit drones
+if (part('guns')) {
+  const a = arena(empty(), 1);
+  a.player.launch(new THREE.Vector3(0, 60, 0), new THREE.Vector3(0, 0, -5));
+  const target = new THREE.Vector3(3, 62, -60);
+  const d = still(a, 0, target);
+  a.player.onRepulsor = (s) => a.fight.shotLands(s, a.fight.hero);
+  let shots = 0;
+  while (d.alive && shots < 40) {
+    a.keys.pressed.add('Mouse0');
+    a.keys.down.add('Mouse0');
+    for (let i = 0; i < 0.9 / dt; i++) a.step(new THREE.Vector3(3, 62 + BODY_CENTER, -60));
+    a.keys.down.delete('Mouse0');
+    for (let i = 0; i < 0.4 / dt; i++) a.step(new THREE.Vector3(3, 62 + BODY_CENTER, -60));
+    shots++;
+  }
+  check('charged repulsor shots destroy a drone', !d.alive && shots >= 3 && shots <= 6, `${shots} shots`);
+  check('a destroyed drone shatters completely', d.visual.suit.plateOn.every((on) => !on) && d.visual.suit.looseCount > 60, `${d.visual.suit.looseCount} pieces`);
+}
+
+// ---------------------------------------------------------------- 5. the real thing, over the city
+{
+  const layout = generateCity();
+  for (const lv of [1, LEVELS.length]) {
+    if (!part(`${lv}`)) continue;
+    CONFIG.bots.level = lv;
+    const world = buildCityCollision(layout);
+    const a = arena(world, CONFIG.bots.count, layout.spawn);
+    const seen = new Set<string>();
+    let shots = 0;
+    let rockets = 0;
+    let flares = 0;
+    let hurt = 0;
+    let crashes = 0;
+    let nan = 0;
+    let far = 0;
+    let n = 0;
+    let respawned = 0;
+    let stuck = 0;
+    a.fight.onShot = () => shots++;
+    a.fight.onLaunch = (_at, _d, by) => !by.hero && rockets++;
+    a.fight.onFlares = (_at, by) => !by.hero && flares++;
+    a.fight.onHurt = () => hurt++;
+    a.fight.onDestroyed = () => crashes++;
+    const was = new Map<Drone, boolean>();
+    // you: flying a big loop round the middle of the city, now and then firing a rocket
+    let time = 0;
+    for (let i = 0; i < 90 / dt; i++, time += dt) {
+      const g = time * 0.28;
+      a.keys.down.add('KeyW');
+      if (a.player.state === 'hover' && i % 40 === 0) a.keys.pressed.add('ShiftLeft');
+      if ((a.player.state === 'ragdoll' || a.player.state === 'grounded' || a.player.state === 'airborne') && i % 60 === 0) a.keys.pressed.add('Space');
+      if (i % Math.round(9 / dt) === 0) a.keys.pressed.add('KeyQ');
+      a.step(new THREE.Vector3(Math.cos(g) * 160, 150 + Math.sin(g * 2) * 15, Math.sin(g) * 160));
+      for (const d of a.fight.drones) {
+        if (d.alive && was.get(d) === false) respawned++;
+        was.set(d, d.alive);
+        if (!d.alive) continue;
+        seen.add(d.player.state);
+        const p = d.player.pos;
+        if (!Number.isFinite(p.x + p.y + p.z + d.player.vel.x)) nan++;
+        n++;
+        if (p.distanceTo(a.player.pos) > 450) far++;
+        if (d.player.state === 'ragdoll' && d.player.stateTime > 8) stuck++;
+      }
+    }
+    const name = LEVELS[lv - 1].name;
+    check(`${name}: drones fly, hover, shoot and fire rockets`, seen.has('flight') && shots > 10 && rockets >= 3, `states ${[...seen].join('/')}, ${shots} shots, ${rockets} rockets, ${flares} flares, you were hit ${hurt} times`);
+    check(`${name}: they stay in the fight`, nan === 0 && far / n < 0.15 && stuck === 0, `${((far / n) * 100).toFixed(1)}% of the time more than 450 m away, ${nan} NaN, ${stuck} stuck`);
+    check(`${name}: they don't fly themselves to bits`, crashes <= 6, `${crashes} destroyed in 90 s (${a.fight.drones.length} drones, ${respawned} sent in)`);
+  }
+}
+console.log(failures ? `${failures} FAILED` : 'all combat checks passed');
+if (failures) process.exit(1);

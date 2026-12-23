@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import { col, G_CORE } from '../style/glsl';
 
-const MAX = 160;
-
 const VERT = /* glsl */ `
 attribute vec3 aStart;
 attribute vec3 aVel;
@@ -66,15 +64,24 @@ void main() {
 export class Fireballs {
   readonly mesh: THREE.InstancedMesh | THREE.Mesh;
   private geo = new THREE.InstancedBufferGeometry();
-  private start = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
-  private vel = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
-  private info = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 4).fill(-99), 4);
-  private hot = new THREE.InstancedBufferAttribute(new Float32Array(MAX), 1);
+  private start: THREE.InstancedBufferAttribute;
+  private vel: THREE.InstancedBufferAttribute;
+  private info: THREE.InstancedBufferAttribute;
+  private hot: THREE.InstancedBufferAttribute;
   private time = { value: 0 };
   private next = 0;
   private until = 0;
 
-  constructor(scene: THREE.Scene) {
+  /** max: how many puffs there can be at once */
+  constructor(
+    scene: THREE.Scene,
+    private max = 160,
+  ) {
+    const MAX = max;
+    this.start = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
+    this.vel = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
+    this.info = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 4).fill(-99), 4);
+    this.hot = new THREE.InstancedBufferAttribute(new Float32Array(MAX), 1);
     const quad = new THREE.PlaneGeometry(1, 1);
     this.geo.setAttribute('position', quad.getAttribute('position'));
     this.geo.setIndex(quad.index);
@@ -92,9 +99,10 @@ export class Fireballs {
     scene.add(this.mesh);
   }
 
-  private puff(at: THREE.Vector3, vx: number, vy: number, vz: number, delay: number, life: number, size: number, hot: number) {
+  /** one puff: hot 1 = fire, 0.15 = smoke */
+  puff(at: THREE.Vector3, vx: number, vy: number, vz: number, delay: number, life: number, size: number, hot: number) {
     const i = this.next;
-    this.next = (this.next + 1) % MAX;
+    this.next = (this.next + 1) % this.max;
     this.start.setXYZ(i, at.x, at.y, at.z);
     this.vel.setXYZ(i, vx, vy, vz);
     this.info.setXYZW(i, this.time.value + delay, life, size, Math.random());

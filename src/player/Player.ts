@@ -26,7 +26,7 @@ export const BODY_CENTER = 0.95;
 
 /** A repulsor shot, for effects and sound. */
 export interface RepulsorShot {
-  /** what was hit: an index into the world's boxes, -1 for ground or nothing, -2 for something moving */
+  /** what was hit: an index into the world's boxes, -1 for ground or nothing, -2 for something moving, -3 for someone */
   box: number;
   origin: THREE.Vector3;
   end: THREE.Vector3;
@@ -36,6 +36,14 @@ export interface RepulsorShot {
   power: number;
   /** -1 left hand, 1 right hand */
   hand: number;
+  /** whoever it hit (box is -3 then) */
+  victim: unknown;
+}
+
+/** Someone in the way of a shot: how far along the ray, and who. */
+export interface BodyHit {
+  dist: number;
+  who: unknown;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -161,6 +169,8 @@ export class Player {
   /** thruster output, 0..1 (damaged thrusters deliver less) */
   power = 1;
   onSonicBoom: () => void = () => {};
+  /** other fighters a shot can hit (set by combat/Combat.ts) */
+  findBody: (from: THREE.Vector3, dir: THREE.Vector3, range: number) => BodyHit | null = () => null;
 
   constructor(
     private world: World,
@@ -185,6 +195,18 @@ export class Player {
     this.vel.set(0, 0, 0);
     this.bank = 0;
     this.setState('airborne');
+  }
+
+  /** Puts him in the air at `at`, already flying at `vel`. */
+  launch(at: THREE.Vector3, vel: THREE.Vector3) {
+    this.pos.copy(at);
+    this.prevPos.copy(at);
+    this.vel.copy(vel);
+    this.flightDir.copy(vel).normalize();
+    this.facing.set(vel.x, 0, vel.z).normalize();
+    this.bank = 0;
+    this.charging = false;
+    this.setState('flight');
   }
 
   private setState(s: PlayerState) {
@@ -730,7 +752,11 @@ export class Player {
 
   /** The point under the crosshair (or far away along it). */
   private crosshairTarget(view: View, out: THREE.Vector3) {
-    if (this.world.shoot(view.position, view.forward, CONFIG.repulsor.range, _hit)) return out.copy(_hit.point);
+    const range = CONFIG.repulsor.range;
+    const wall = this.world.shoot(view.position, view.forward, range, _hit) ? _hit.dist : Infinity;
+    const body = this.findBody(view.position, view.forward, Math.min(wall, range));
+    if (body) return out.copy(view.position).addScaledVector(view.forward, body.dist);
+    if (wall < Infinity) return out.copy(_hit.point);
     return out.copy(view.position).addScaledVector(view.forward, CONFIG.repulsor.range);
   }
 
@@ -757,6 +783,12 @@ export class Player {
     } else {
       end = origin.clone().addScaledVector(dir, R.range);
     }
+    const body = this.findBody(origin, dir, origin.distanceTo(end));
+    if (body) {
+      end = origin.clone().addScaledVector(dir, body.dist);
+      normal = dir.clone().negate();
+      box = -3;
+    }
 
     // recoil: every shot pushes you the other way
     const onGround = this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling';
@@ -780,7 +812,7 @@ export class Player {
     this.aimTarget.copy(end);
     this.aimHand = hand;
     this.aimTime = 0.45;
-    this.onRepulsor({ origin, end, normal, power, hand, box });
+    this.onRepulsor({ origin, end, normal, power, hand, box, victim: body?.who ?? null });
   }
 
   // ---------------------------------------------------------------- on foot / unpowered falling
@@ -949,13 +981,30 @@ export class Player {
     return false;
   }
 
+  /** A blast throws you: how much speed it gives you, and whether it knocks you out. */
+  blow(push: THREE.Vector3, out: boolean) {
+    if (this.state === 'ragdoll') {
+      this.ragdoll.push(push);
+      return;
+    }
+    this.vel.add(push);
+    if (this.state === 'grounded' && push.y > 2) {
+      this.pos.y += 0.05;
+      this.setState('airborne');
+    }
+    if (out) this.startRagdoll(this.vel, 1 / CONFIG.physicsHz, false);
+  }
+
   // ---------------------------------------------------------------- ragdoll
-  startRagdoll(vel: THREE.Vector3, dt: number) {
+  /** ran: he ran into something (not blown over), which hurts the suit */
+  startRagdoll(vel: THREE.Vector3, dt: number, ran = true) {
     this.bodyRotation(_q);
     _center.set(this.pos.x, this.pos.y + BODY_CENTER, this.pos.z);
     this.ragdoll.start(_center, _q, vel, dt);
-    this.onImpact(vel.length());
-    this.onHit(vel, vel.length());
+    if (ran) {
+      this.onImpact(vel.length());
+      this.onHit(vel, vel.length());
+    }
     this.ragdollHinted = false;
     this.bank = 0;
     this.charging = false;

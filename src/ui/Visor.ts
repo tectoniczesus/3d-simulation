@@ -3,6 +3,8 @@ import { CONFIG } from '../config';
 import type { Player } from '../player/Player';
 import type { CityLayout } from '../world/City';
 import { makeRayHit, type World } from '../world/Collision';
+import { CombatHud } from './CombatHud';
+import type { Combat } from '../combat/Combat';
 
 /**
  * The helmet display: everything the suit knows, drawn over the picture on one canvas.
@@ -21,6 +23,9 @@ export interface VisorInput {
   damage: { zones: number[]; integrity: number; repairing: boolean };
   camera: THREE.PerspectiveCamera;
   yaw: number;
+  /** the fight, and how far into the next physics step the picture is */
+  combat?: Combat;
+  alpha?: number;
 }
 
 const INK = '236,242,255';
@@ -80,6 +85,8 @@ export class Visor {
   private dir = new THREE.Vector3();
   private p = new THREE.Vector3();
   private e = new THREE.Euler();
+  private fight = new CombatHud();
+  private readonly blips: { x: number; z: number; rgb: string; r: number }[] = [];
   on: boolean;
 
   constructor(
@@ -132,10 +139,9 @@ export class Visor {
   }
 
   update(dt: number, d: VisorInput, visible: boolean) {
-    const show = visible && this.on;
     document.body.classList.toggle('visor-on', this.on);
-    this.canvas.style.display = show ? 'block' : 'none';
-    if (!show) return;
+    this.canvas.style.display = visible ? 'block' : 'none';
+    if (!visible) return;
     this.time += dt;
     this.boot = Math.min(1, this.boot + dt / 1.1);
     const { player: p } = d;
@@ -145,6 +151,9 @@ export class Visor {
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
     c.setTransform(this.S, 0, 0, this.S, 0, 0);
     c.lineJoin = 'round';
+    this.blips.length = 0;
+    if (d.combat) this.fight.draw(c, this.W, this.H, dt, d.camera, d.combat, d.alpha ?? 1, this.blips);
+    if (!this.on) return; // (the fight is always shown)
     // instruments lag a little behind quick turns, as if they float on the glass
     const turn = Math.atan2(Math.sin(d.yaw - this.lastYaw), Math.cos(d.yaw - this.lastYaw)) / Math.max(dt, 0.004);
     this.lastYaw = d.yaw;
@@ -725,6 +734,19 @@ export class Visor {
       c.fillRect(b.minX - p.pos.x, b.minZ - p.pos.z, b.maxX - b.minX, b.maxZ - b.minZ);
     }
     c.restore();
+    // drones and rockets: held at the rim when they are further off
+    for (const b of this.blips) {
+      const dx = ((b.x - p.pos.x) * R) / range;
+      const dz = ((b.z - p.pos.z) * R) / range;
+      const l = Math.hypot(dx, dz);
+      const k = l > R - 5 ? (R - 5) / l : 1;
+      const bx = x + (dx * Math.cos(yaw) - dz * Math.sin(yaw)) * k;
+      const by = y + (dx * Math.sin(yaw) + dz * Math.cos(yaw)) * k;
+      c.beginPath();
+      c.arc(bx, by, b.r, 0, 7);
+      c.fillStyle = `rgba(${b.rgb},${k < 1 ? 0.65 : 1})`;
+      c.fill();
+    }
     // sweep, rings, ticks and north
     c.beginPath();
     c.moveTo(x, y);

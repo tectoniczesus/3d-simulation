@@ -18,6 +18,8 @@ const CONTROLS = `
   <div><b>In flight:</b> steer with the mouse · <b>W</b> more thrust · <b>A/D</b> strafe</div>
   <div><b>Shift</b> boost (break the sound barrier!) · <b>S</b> air brake back to hover</div>
   <div><b>Left click</b> repulsor blast · <b>hold</b> to charge a big one · <b>Right click</b> aim</div>
+  <div><b>Q</b> rockets: look toward a drone and they lock on by themselves · <b>E</b> flares: draw off rockets chasing you</div>
+  <div><b>B</b> drones off / on · rockets and flares refill by themselves · drones can be destroyed, you can't</div>
   <div>Blast the ground to launch yourself · blasts push you back (recoil)</div>
   <div><b>F</b> cut / relight thrusters · <b>Space</b> while falling: relight</div>
   <div><b>Crash or land too hard</b> and you ragdoll · <b>G</b> go limp</div>

@@ -9,7 +9,6 @@ import { DEFAULT_LOADOUT, applyLoadout, damageTaken, loadoutStats, type Loadout 
 import { World, makeRayHit } from '../src/world/Collision';
 import { BRIDGE, addBridgeCollision, bridgeLayout, buildBridge } from '../src/world/Bridge';
 import { Ocean } from '../src/world/Ocean';
-import { DAMAGE } from '../src/player/HeroModel';
 import { restyleCity } from '../src/style/Painterly';
 
 let failures = 0;
@@ -119,10 +118,10 @@ function flyTop(keys: string[], secs: number) {
   const scene = new THREE.Scene();
   const visual = new PlayerVisual(scene);
   visual.applyLoadout(lo({}));
-  const dmg = new SuitDamage(scene, world, visual);
+  const dmg = new SuitDamage(world, visual, () => damageTaken);
   let breaks = 0;
   let sparks = 0;
-  dmg.onBreak = () => breaks++;
+  dmg.onBreak = (_at, _dir, n) => (breaks += n);
   dmg.onSpark = () => sparks++;
   const p = new Player(world, layout.spawn);
   const k = new Keys();
@@ -136,17 +135,17 @@ function flyTop(keys: string[], secs: number) {
   // layered build-up: several big crashes, plates come off; thrusters lose power
   for (let i = 0; i < 4; i++) dmg.hit(new THREE.Vector3(0, -80, 0), 80, p);
   dmg.update(dt, p);
-  const hidden = visual.zonePlates.flat().filter((m) => !m.visible).length;
-  const shaderGetsIt = DAMAGE.value[4] > 0.8;
+  const hidden = visual.suit.plateOn.filter((on) => !on).length;
+  const shaderGetsIt = visual.damage.zones.value[4] > 0.8;
   const power = p.power;
   // standing still: the suit repairs itself and the plates come back
   for (let i = 0; i < 15 / dt; i++) dmg.update(dt, p);
   const after = Math.max(...dmg.zones);
-  const back = visual.zonePlates.flat().filter((m) => !m.visible).length;
+  const back = visual.suit.plateOn.filter((on) => !on).length;
   check(
     'layered suit damage and repair',
     legsFirst && headFirst && hidden > 0 && breaks > 0 && sparks > 0 && shaderGetsIt && power < 0.85 && after < 0.2 && back === 0,
-    `landing hits legs: ${legsFirst}, head-first hits helmet/arms: ${headFirst}, plates torn off: ${hidden} (${breaks} pieces), thruster power ${(power * 100).toFixed(0)}%, after 15 s standing: worst zone ${(after * 100).toFixed(0)}%, plates missing ${back}`,
+    `landing hits legs: ${legsFirst}, head-first hits helmet/arms: ${headFirst}, plates torn off: ${hidden} (${breaks} breaks), thruster power ${(power * 100).toFixed(0)}%, after 15 s standing: worst zone ${(after * 100).toFixed(0)}%, plates missing ${back}`,
   );
   // heavy armor shrugs off the same crash better (each hit has a random roll: compare averages)
   const meanLeg = (l: Parameters<typeof lo>[0]) => {
@@ -165,16 +164,11 @@ function flyTop(keys: string[], secs: number) {
 
   // modules show on the suit
   visual.applyLoadout(lo({ pack: 'booster', wings: true, armor: 'heavy', gauntlets: 'capacitor', paint: 'cobalt' }));
-  let meshes = 0;
-  visual.root.traverseVisible((o) => {
-    if ((o as THREE.Mesh).isMesh) meshes++;
-  });
-  visual.applyLoadout(lo({}));
-  let stock = 0;
-  visual.root.traverseVisible((o) => {
-    if ((o as THREE.Mesh).isMesh) stock++;
-  });
+  const wornNow = () => visual.suit.model.plates.filter((_, i) => visual.suit.worn(i)).length;
+  const meshes = wornNow();
   const packJets = visual.nozzles.filter((n) => n.hand === 2).length;
+  visual.applyLoadout(lo({}));
+  const stock = wornNow();
   check('loadout hardware appears on the suit', meshes > stock + 20 && packJets === 2, `${stock} visible parts stock, ${meshes} fully kitted, ${packJets} booster jets`);
 
   // ---------------------------------------------------------------- 5. bridge
@@ -259,7 +253,7 @@ function flyTop(keys: string[], secs: number) {
       if (m && !Array.isArray(m) && m.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey) mats.set(m.customProgramCacheKey(), m);
     });
   grab(scene);
-  grab(visual.root);
+  for (const o of visual.drawn) grab(o);
   const expand = (src: string): string => src.replace(/#include <(\w+)>/g, (_, n: string) => expand((THREE.ShaderChunk as Record<string, string>)[n] ?? `MISSING_CHUNK_${n}`));
   const results: string[] = [];
   let ok = true;

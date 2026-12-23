@@ -287,6 +287,66 @@ export class GameAudio {
     this.burst('highpass', 5000, 2500, 0.06 + Math.random() * 0.05, 0.1);
   }
 
+  /** A rocket kicked out of its tube, then the motor tearing off. */
+  rocketLaunch(distance: number) {
+    const att = 1 / (1 + distance / 40);
+    this.burst('lowpass', 900, 200, 0.12, 0.5 * att, 0.002);
+    this.tone('triangle', 240, 90, 0.12, 0.3 * att);
+    setTimeout(() => {
+      this.burst('bandpass', 700, 2600, 0.9, 0.55 * att, 0.03);
+      this.burst('lowpass', 500, 120, 0.8, 0.5 * att, 0.02);
+    }, 130);
+  }
+
+  /** A rocket going off: a crack, a deep thump and a long rumble. */
+  rocketBlast(distance: number) {
+    const att = 1 / (1 + distance / 55);
+    this.burst('highpass', 3500, 900, 0.12, 0.45 * att, 0.001);
+    this.burst('lowpass', 2200, 60, 0.9, 1.0 * att, 0.003);
+    this.tone('sine', 78, 24, 0.7, 0.9 * att);
+    setTimeout(() => this.burst('lowpass', 260, 50, 1.6, 0.4 * att, 0.05), 90);
+  }
+
+  /** Flares popping out one after another, and their fizz. */
+  flares(distance: number) {
+    const att = 1 / (1 + distance / 30);
+    for (let i = 0; i < 6; i++) setTimeout(() => this.burst('bandpass', 1500 + Math.random() * 900, 500, 0.09, 0.35 * att, 0.002), i * 28);
+    this.burst('highpass', 5200, 3800, 1.6, 0.13 * att, 0.05);
+  }
+
+  /** The seeker closing in: quicker and higher as it goes; then one steady note. */
+  lockTick(progress: number) {
+    this.tone('square', 760 + progress * 520, 760 + progress * 520, 0.045, 0.05);
+  }
+  lockTone() {
+    this.tone('square', 1480, 1480, 0.09, 0.07);
+    setTimeout(() => this.tone('square', 1860, 1860, 0.16, 0.07), 95);
+  }
+
+  /** A rocket is after you. */
+  rocketWarning() {
+    this.tone('sawtooth', 1150, 1150, 0.07, 0.09);
+    setTimeout(() => this.tone('sawtooth', 860, 860, 0.07, 0.09), 75);
+  }
+
+  /** the launchers have nothing to fire */
+  dryClick() {
+    this.burst('highpass', 2500, 1800, 0.03, 0.15, 0.001);
+    this.tone('triangle', 300, 220, 0.06, 0.1);
+  }
+
+  /** a shot of theirs, or yours striking armor */
+  shotAt(power: number, distance: number) {
+    const att = 1 / (1 + distance / 30);
+    this.tone('sawtooth', 1300 + power * 300, 180, 0.16, (0.12 + power * 0.08) * att);
+    this.burst('bandpass', 2600, 500, 0.18, (0.25 + power * 0.2) * att);
+  }
+  armorHit(force: number, distance: number) {
+    const att = 1 / (1 + distance / 35);
+    this.burst('bandpass', 3000, 900, 0.1, (0.25 + force * 0.4) * att, 0.001);
+    this.ring(430 + Math.random() * 120, [1, 2.3, 3.7], 0.25, (0.1 + force * 0.12) * att);
+  }
+
   /** Soft click for menus. */
   click() {
     this.tone('sine', 1400, 900, 0.05, 0.06);

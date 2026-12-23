@@ -4,7 +4,7 @@ import { Input } from './core/Input';
 import { buildCityCollision, buildCityMeshes, generateCity, makeSurfaceHeight } from './world/City';
 import { GlassBreaker } from './fx/GlassBreaker';
 import { Pedestrians } from './world/Pedestrians';
-import { Player, BODY_CENTER } from './player/Player';
+import { Player, BODY_CENTER, type RepulsorShot } from './player/Player';
 import { PlayerVisual } from './player/PlayerVisual';
 import { FollowCamera } from './camera/FollowCamera';
 import { Hud } from './ui/Hud';
@@ -16,7 +16,7 @@ import { GasParticles } from './fx/Exhaust';
 import { AdaptiveQuality, LEVELS } from './fx/Quality';
 import { addBridgeCollision, buildBridge } from './world/Bridge';
 import { WASH } from './world/Props';
-import { applyLoadout, loadLoadout, saveLoadout } from './player/Loadout';
+import { applyLoadout, damageTaken, loadLoadout, saveLoadout } from './player/Loadout';
 import { SuitDamage } from './player/SuitDamage';
 import { DamagePanel } from './ui/DamagePanel';
 import { Visor } from './ui/Visor';
@@ -32,6 +32,7 @@ import { Traffic } from './world/Traffic';
 import { Wreckage } from './physics/Wreckage';
 import { prepareNext, SIGNAL } from './physics/models';
 import { Shards, Streaks } from './fx/Shards';
+import { Combat, level } from './combat/Combat';
 
 const app = document.getElementById('app')!;
 installPainterlyShaders(); // the DESIGN.md look: before anything renders
@@ -106,7 +107,9 @@ const visual = new PlayerVisual(scene);
 let loadout = loadLoadout();
 applyLoadout(loadout);
 visual.applyLoadout(loadout);
-const suitDamage = new SuitDamage(scene, world, visual);
+const suitDamage = new SuitDamage(world, visual, () => damageTaken);
+// the drones, and everyone's rockets and flares
+const fight = new Combat(scene, world, { player, visual, damage: suitDamage });
 const skyDome = new PainterlySky();
 scene.add(skyDome.mesh);
 const cam = new FollowCamera(camera, world);
@@ -168,6 +171,7 @@ const sparks = new Particles(scene, 500, 0.35, 'spark', 1.5, 22);
 const dust = new Particles(scene, 500, 3.2, 'dust', 1.6, -1.5);
 const spray = new Particles(scene, 900, 2.4, 'mist', 1.3, 6);
 const contrails = visual.nozzles.map((n) => new Contrail(scene, n.hand === 0 ? 0.32 : 0.2));
+const droneTrails = fight.drones.map(() => new Contrail(scene, 0.34));
 const vapor = new VaporCone(scene);
 const shockwaves = new Shockwave(scene);
 const beams = new Beams(scene);
@@ -182,7 +186,7 @@ const craters = new ImpactDecals(scene);
 
 // --- the painted materials, then the sun's cascaded shadows over the whole city
 restyleCity(scene, layout, city);
-restyleHero(visual.root);
+for (const f of fight.fighters) restyleHero(...f.visual.drawn);
 const sun = new Sun(scene, camera);
 sun.setupMaterials(scene); // after everything that should receive shadows exists
 
@@ -208,7 +212,7 @@ player.onImpact = (speed) => {
 };
 // --- suit damage: hits land on the parts that led into them, in layers
 /** cars, lights and the like: metal, so no concrete chunks or cracked walls */
-const metalAt = (box: number) => box === -2 || world.propBox.has(box) || world.lampBox.has(box);
+const metalAt = (box: number) => box <= -2 || world.propBox.has(box) || world.lampBox.has(box);
 player.onHit = (vel, speed, brokeThrough) => {
   suitDamage.hit(vel, speed, player);
   // a hard crash leaves a crater (cracked, scorched) in whatever it hit
@@ -275,11 +279,20 @@ suitDamage.onSpark = (at, n) => {
   audio.spark();
 };
 suitDamage.onSmoke = (at, vel) => dust.emit(at, vel, 1, 1.2, 0.7, 1.5);
-suitDamage.onBreak = (at) => {
+/** plates coming off, yours or a drone's */
+function platesOff(at: THREE.Vector3, dir: THREE.Vector3, plates: number) {
   audio.armorBreak();
-  sparks.emit(at, _v.set(0, 3, 0), 24, 14, 0.2, 0.7);
-  hud.flash('Armor plate torn off');
+  streaks.emit(at, _v.copy(dir).multiplyScalar(7).setY(4), 14 + Math.min(60, plates * 5), 13, 0.2, 0.7);
+  shards.burst(at, dir, Math.min(26, 4 + plates * 2), 9, STEEL, false, 0.25);
+}
+let platesSaid = 0;
+suitDamage.onBreak = (at, dir, plates) => {
+  platesOff(at, dir, plates);
+  if (plates < 3 || performance.now() - platesSaid < 4000) return;
+  platesSaid = performance.now();
+  hud.flash('Armor breaking up');
 };
+visual.suit.onKnock = (speed, at, mass) => audio.clank(speed, mass * 5, at.distanceTo(camera.position));
 player.onSonicBoom = () => {
   cam.shake(70);
   cam.kick(12);
@@ -322,6 +335,11 @@ player.onRepulsor = (shot) => {
   audio.repulsor(shot.power);
   visor.shot(shot.hand);
   cam.shake(6 + shot.power * 14);
+  shotHits(shot);
+  fight.shotLands(shot, fight.hero);
+};
+/** where a repulsor shot ends, whoever fired it */
+function shotHits(shot: RepulsorShot) {
   if (!shot.normal) return;
   const metal = metalAt(shot.box);
   flashes.trigger(shot.end, shot.power);
@@ -338,8 +356,80 @@ player.onRepulsor = (shot) => {
   if (!metal) debris.burst(shot.end, shot.normal, Math.round(3 + shot.power * 12), 8 + shot.power * 10);
   dust.emit(shot.end, _d.copy(shot.normal).multiplyScalar(3), 6 + shot.power * 14, 8, 1.0, 2.2);
   audio.blastHit(shot.power, camera.position.distanceTo(shot.end));
+  if (shot.box === -3) audio.armorHit(shot.power, camera.position.distanceTo(shot.end));
   people.scare(shot.end, 25 + shot.power * 25, 2 + shot.power * 4);
+}
+
+// --- the fight
+fight.onShot = (shot, by) => {
+  const hand = by.visual.nozzles.find((n) => n.hand === shot.hand)!;
+  hand.anchor.getWorldPosition(_p);
+  beams.fire(_p, shot.end, shot.power);
+  fireballs?.muzzle(_p, _d.subVectors(shot.end, _p).normalize(), shot.power);
+  audio.shotAt(shot.power, _p.distanceTo(camera.position));
+  shotHits(shot);
 };
+fight.onLaunch = (at, dir, by) => {
+  audio.rocketLaunch(at.distanceTo(camera.position));
+  // the back-blast
+  dust.emit(at, _v.copy(dir).multiplyScalar(-7).addScaledVector(by.player.vel, 0.6), 7, 3, 0.4, 0.9);
+  fireballs?.muzzle(at, dir, 0.4);
+  if (by.hero) cam.shake(9);
+};
+fight.rockets.onIgnite = (r) => fireballs?.muzzle(r.pos, _d.copy(r.dir).negate(), 0.8);
+fight.onFlares = (at) => audio.flares(at.distanceTo(camera.position));
+fight.hero.weapons.onLock = () => audio.lockTone();
+fight.onBlast = (at, n, _by, box) => {
+  const d = at.distanceTo(camera.position);
+  audio.rocketBlast(d);
+  cam.shake(46 / (1 + d / 22));
+  flashes.trigger(at, 1);
+  fireballs?.blast(_center.copy(at).addScaledVector(n, 0.5), n, 1);
+  shockwaves.trigger(at, n, 15, 0.45);
+  streaks.emit(at, _v.copy(n).multiplyScalar(9).setY(6), 90, 27, 0.25, 1.0);
+  for (let i = 0; i < 9; i++) smoke.emit(at, _v.copy(n).multiplyScalar(3).setY(4), 1, 7, 1.4, 2.8);
+  if (box === -9 || box === -3) return; // in the air
+  _p.copy(at).addScaledVector(n, 1.5);
+  wreckage.blast(at, _p, 1);
+  if (!metalAt(box)) {
+    craters.place(at, n, 6.5);
+    debris.burst(at, n, 18, 17);
+    dust.emit(at, _v.copy(n).multiplyScalar(4), 22, 9, 1.0, 2.4);
+  }
+  // windows close by
+  if (Math.abs(n.y) < 0.5) glass.blast(_p, 11, _d.copy(n).negate(), 4);
+  people.scare(at, 55, 7);
+};
+fight.onHurt = (force) => cam.shake(20 + force * 40);
+fight.onRam = (at, speed) => {
+  cam.shake(speed);
+  audio.armorHit(Math.min(1, speed / 60), 0);
+  audio.impact(speed);
+  streaks.emit(at, _v.set(0, 4, 0), 30 + Math.min(80, Math.round(speed)), 12 + speed * 0.15, 0.2, 0.8);
+};
+fight.onDestroyed = (d, at, left) => {
+  const far = at.distanceTo(camera.position);
+  hud.flash(`${d.name} destroyed`);
+  audio.rocketBlast(far * 0.6);
+  audio.carCrash(0.7, far);
+  cam.shake(40 / (1 + far / 30));
+  flashes.trigger(at, 1);
+  fireballs?.blast(at, _d.set(0, 1, 0), 0.85);
+  shockwaves.trigger(at, _d.set(0, 1, 0), 11, 0.4);
+  streaks.emit(at, _v.copy(d.player.vel).multiplyScalar(0.6).setY(d.player.vel.y * 0.6 + 6), 150, 24, 0.3, 1.2);
+  shards.burst(at, _d.set(0, 0.5, 0), 40, 14, STEEL, false, 0.6);
+  if (left === 0) setTimeout(() => hud.flash('All drones down. More on the way'), 1700);
+};
+fight.onGone = (at) => {
+  for (let i = 0; i < 8; i++) smoke.emit(at, _v.set(0, 2, 0), 1, 2.4, 1.2, 2.4);
+};
+for (const d of fight.drones) {
+  d.damage.onSpark = (at, n) => streaks.emit(at, _v.set(0, 2.5, 0), n, 9, 0.12, 0.5);
+  d.damage.onSmoke = (at, vel) => dust.emit(at, vel, 1, 1.2, 0.7, 1.5);
+  d.damage.onBreak = platesOff;
+  d.visual.suit.onKnock = visual.suit.onKnock;
+  d.player.onIgnite = () => d.visual.ignite();
+}
 
 function applySize() {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -368,6 +458,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyH' && !e.repeat) hud.flash(visor.toggle() ? 'Suit display on' : 'Suit display off');
   if (e.code === 'KeyV' && !e.repeat) helmetView = !helmetView;
+  if (e.code === 'KeyB' && !e.repeat && !paused) hud.flash(fight.toggle() ? `Drones on (${level().name.toLowerCase()})` : 'Drones off');
   if (e.code === 'KeyM') hud.flash(audio.toggleMute() ? 'Sound off' : 'Sound on');
 });
 
@@ -390,6 +481,7 @@ function frame(now: number) {
     while (acc >= STEP && steps < 10) {
       player.prevPos.copy(player.pos);
       player.step(STEP, input, cam);
+      if (fight.step(STEP, input, cam).empty) audio.dryClick();
       input.clearEdges();
       acc -= STEP;
       steps++;
@@ -419,9 +511,11 @@ function frame(now: number) {
   cam.update(dt, mx + (garage.open ? 70 * dt : 0), my, renderPos, speed);
   visual.update(fdt, player, renderPos, cam.forward);
   if (player.state !== 'ragdoll') visual.root.visible = !cam.firstPerson;
+  visual.suit.hidden = cam.firstPerson;
   if (!paused) suitDamage.update(fdt, player);
+  if (!paused) fightFrame(fdt);
   damagePanel.update(dt, suitDamage, !paused && !garage.open && !visor.on);
-  visor.update(dt, { player, damage: suitDamage, camera, yaw: cam.yaw }, !paused && !garage.open);
+  visor.update(dt, { player, damage: suitDamage, camera, yaw: cam.yaw, combat: fight, alpha: acc / STEP }, !paused && !garage.open);
 
   // air brakes open at speed: vapor streams off their edges
   if (!paused && player.airbrake > 0.3 && speed > 35) {
@@ -611,6 +705,45 @@ function warmUp() {
 }
 requestAnimationFrame(frame);
 
+/** Drones, rockets and flares: drawing, exhaust and the beeps in your ear. */
+let beep = 0;
+function fightFrame(dt: number) {
+  fight.frame(dt, acc / STEP, camera.position);
+  fight.drones.forEach((d, i) => {
+    const p = d.player;
+    const near = p.pos.distanceTo(camera.position);
+    if (d.alive && near < 140) {
+      for (const n of d.visual.nozzles) {
+        if (!n.active) continue;
+        n.anchor.getWorldPosition(_p);
+        _d.set(0, -1, 0).applyQuaternion(n.anchor.getWorldQuaternion(_q));
+        _v.copy(_d).multiplyScalar(9).addScaledVector(p.vel, 0.92);
+        exhaust.emit(_p.addScaledVector(_d, 0.08), _v, 1, 1.4, 0.1, 0.2, 0.07, 0.42, p.vel, dt);
+      }
+    }
+    _p.set(p.pos.x, p.pos.y + BODY_CENTER - 0.4, p.pos.z);
+    droneTrails[i].feed(_p, d.alive ? 0.25 + 0.75 * THREE.MathUtils.smoothstep(p.speed, 25, 90) : 0, p.speed);
+    droneTrails[i].update(dt, camera.position);
+    // a falling wreck burns
+    if (!d.alive && !d.visual.suit.gone && Math.random() < dt * 26) {
+      _p.y += 0.4;
+      smoke.emit(_p, _v.copy(p.vel).multiplyScalar(0.25).setY(2.5), 1, 1.6, 0.9, 2.2);
+      if (d.downTime < 4) fight.fire(_p);
+    }
+  });
+  beep -= dt;
+  if (beep > 0) return;
+  const w = fight.hero.weapons;
+  const chased = fight.incoming()[0];
+  if (chased) {
+    audio.rocketWarning();
+    beep = THREE.MathUtils.clamp(chased.pos.distanceTo(player.pos) / 400, 0.17, 0.5);
+  } else if (w.target && !w.locked) {
+    audio.lockTick(w.lock);
+    beep = 0.2 - w.lock * 0.12;
+  }
+}
+
 /** Armour grinding along a wall, a roof or the road: a shower of sparks and a trail of dust. */
 let grindLeft = 0;
 function scrapeAlong(dt: number) {
@@ -644,6 +777,8 @@ if (import.meta.env.DEV) {
     wreckage,
     people,
     visual,
+    fight,
+    audio,
     unpause() {
       paused = false;
       hud.setPaused(false);

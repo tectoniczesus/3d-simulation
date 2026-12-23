@@ -138,6 +138,12 @@ export class Ragdoll {
     this.stillTime = 0;
   }
 
+  /** A blast: every joint is thrown at about v (m/s), some more than others, so the body tumbles. */
+  push(v: THREE.Vector3) {
+    this.stillTime = 0;
+    for (const p of this.prev) p.addScaledVector(v, -(0.6 + Math.random() * 0.8) / CONFIG.physicsHz);
+  }
+
   step(dt: number, world: World) {
     const R = CONFIG.ragdoll;
     this.time += dt;

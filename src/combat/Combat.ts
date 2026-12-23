@@ -1,0 +1,349 @@
+import * as THREE from 'three';
+import { CONFIG } from '../config';
+import type { Controls } from '../core/Input';
+import { Fireballs } from '../fx/Fireball';
+import { BODY_CENTER, Player, type RepulsorShot, type View } from '../player/Player';
+import { DEFAULT_LOADOUT } from '../player/Loadout';
+import { PlayerVisual, type Livery } from '../player/PlayerVisual';
+import { SuitDamage } from '../player/SuitDamage';
+import { makeRayHit, type World } from '../world/Collision';
+import { Bot } from './Bot';
+import { chest, rayMeets, type Fighter } from './Fighter';
+import { Flares } from './Flares';
+import { Rockets } from './Rockets';
+import { Weapons } from './Weapons';
+
+export { level, LEVELS } from './Bot';
+export type { Fighter } from './Fighter';
+
+/** the drones' own paint: dark, with hot eyes, so you can tell them from yourself */
+const LIVERY: Livery[] = [
+  { shell: 0x3a4152, plate: 0xe08a2e, accent: 0x7a4a22, light: 0xff4a28 },
+  { shell: 0x2f4a48, plate: 0xc9ced4, accent: 0x59636b, light: 0xff5a1e },
+  { shell: 0x4a2f52, plate: 0xb9a27a, accent: 0x5c4a3c, light: 0xff3a4a },
+  { shell: 0x35383f, plate: 0xa8322e, accent: 0x5a2622, light: 0xffa01e },
+];
+const NAMES = ['KITE', 'WASP', 'HARRIER', 'SHRIKE', 'MERLIN', 'OSPREY'];
+
+const R = CONFIG.rockets;
+const B = CONFIG.bots;
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+const _c = new THREE.Vector3();
+const _d = new THREE.Vector3();
+const _w = new THREE.Vector3();
+const _n = new THREE.Vector3();
+const _hit = makeRayHit();
+
+export interface Drone extends Fighter {
+  pilot: Bot;
+  /** seconds since it was destroyed */
+  downTime: number;
+}
+
+/**
+ * The fight: you against the drones. Owns the drones, everyone's rockets and flares, who
+ * gets hurt by what, and sending in new drones. It runs in the fixed physics step; effects
+ * and sound hang on the hooks.
+ */
+export class Combat {
+  readonly hero: Fighter;
+  readonly drones: Drone[] = [];
+  readonly fighters: Fighter[] = [];
+  readonly flares: Flares;
+  readonly rockets: Rockets;
+  /** drones destroyed */
+  kills = 0;
+  /** B turns the drones on and off */
+  active = true;
+  private readonly trail: Fireballs | null;
+
+  onBlast: (at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number) => void = () => {};
+  onLaunch: (at: THREE.Vector3, dir: THREE.Vector3, by: Fighter) => void = () => {};
+  onFlares: (at: THREE.Vector3, by: Fighter) => void = () => {};
+  /** a drone's repulsor went off */
+  onShot: (shot: RepulsorShot, by: Fighter) => void = () => {};
+  /** the last blow you took (for the display) */
+  readonly lastHurt = { count: 0, force: 0, from: new THREE.Vector3() };
+  /** you were hit: how hard (0..1), and from where */
+  onHurt: (force: number, from: THREE.Vector3) => void = () => {};
+  onDestroyed: (d: Drone, at: THREE.Vector3, left: number) => void = () => {};
+  onRam: (at: THREE.Vector3, speed: number) => void = () => {};
+  /** a wreck's last bits burn out */
+  onGone: (at: THREE.Vector3) => void = () => {};
+
+  constructor(
+    scene: THREE.Scene,
+    private world: World,
+    hero: { player: Player; visual: PlayerVisual; damage: SuitDamage },
+    count = B.count,
+    smoke = true,
+  ) {
+    this.trail = smoke ? new Fireballs(scene, 1400) : null;
+    this.flares = new Flares(scene, world, this.trail);
+    this.rockets = new Rockets(scene, world, this.flares, this.trail);
+    this.rockets.onBlast = (at, n, owner, _hitWho, box) => this.explode(at.clone(), n.clone(), owner, box);
+    this.hero = this.enlist({ ...hero, name: 'YOU', hero: true, health: B.health, alive: true, knockRest: 0 });
+    for (let i = 0; i < count; i++) this.build(scene, i);
+  }
+
+  private enlist<T extends Omit<Fighter, 'weapons'>>(f: T): T & { weapons: Weapons } {
+    const me = f as T & { weapons: Weapons };
+    me.weapons = new Weapons(() => me, this.world, this.rockets, this.flares);
+    me.weapons.onLaunch = (at, dir) => this.onLaunch(at, dir, me);
+    me.weapons.onFlares = (at) => this.onFlares(at, me);
+    me.player.findBody = (from, dir, range) => {
+      let best: { dist: number; who: Fighter } | null = null;
+      for (const o of this.fighters) {
+        if (o === me || !o.alive) continue;
+        // your own shots are helped a little; theirs have to be on you
+        const t = rayMeets(o, from, dir, best?.dist ?? range, o.hero ? 0.7 : 0.8, me.hero ? 0.009 : 0);
+        if (t >= 0) best = { dist: t, who: o };
+      }
+      return best;
+    };
+    this.fighters.push(me);
+    return me;
+  }
+
+  private build(scene: THREE.Scene, i: number) {
+    const player = new Player(this.world, new THREE.Vector3(0, 300, 0));
+    const visual = new PlayerVisual(scene, false);
+    visual.applyLoadout({ ...DEFAULT_LOADOUT, armor: i % 2 ? 'standard' : 'heavy', pack: 'booster', wings: i % 2 === 1 });
+    visual.applyLivery(LIVERY[i % LIVERY.length]);
+    const damage = new SuitDamage(this.world, visual, () => 0.8);
+    const d = this.enlist({ player, visual, damage, name: '', hero: false, health: B.health, alive: false, knockRest: 0, downTime: 0 }) as unknown as Drone;
+    d.pilot = new Bot(d, this.world, this.rockets);
+    player.onHit = (vel, speed) => {
+      damage.hit(vel, speed, player);
+      if (d.alive && speed > 18) this.hurt(d, (speed - 18) * B.crashDamage, chest(d, _a), _d.copy(vel).normalize());
+    };
+    player.onRepulsor = (shot) => {
+      this.onShot(shot, d);
+      this.shotLands(shot, d);
+    };
+    this.drones.push(d);
+    this.stow(d);
+    // the first ones are on their way as you start
+    d.downTime = B.respawn - 3 - i * 5;
+  }
+
+  /** out of the world until it is sent in (again) */
+  private stow(d: Drone) {
+    d.alive = false;
+    d.visual.suit.gone = true;
+    d.player.vel.set(0, 0, 0);
+  }
+
+  private parked(d: Drone) {
+    return !d.alive && d.visual.suit.gone;
+  }
+
+  /** Someone new flies in from out of sight. */
+  spawn(d: Drone) {
+    const p = this.hero.player.pos;
+    const L = Math.min(this.world.landHalf, 1e4) + 120;
+    const at = new THREE.Vector3();
+    for (let k = 0; k < 12; k++) {
+      const a = Math.random() * Math.PI * 2;
+      at.set(p.x + Math.sin(a) * B.spawnDistance, 0, p.z + Math.cos(a) * B.spawnDistance);
+      if (Math.abs(at.x) < L && Math.abs(at.z) < L) break;
+    }
+    // well above whatever stands there
+    const top = this.world.raycast(_a.set(at.x, 600, at.z), _b.set(0, -1, 0), 700, _hit) ? _hit.point.y : 0;
+    at.y = Math.max(top + 30, p.y + 25 + Math.random() * 40);
+    d.damage.repairAll();
+    d.weapons.reset();
+    d.visual.suit.gone = false;
+    d.visual.reset();
+    d.health = B.health;
+    d.alive = true;
+    d.downTime = 0;
+    d.name = NAMES[(this.kills + this.drones.indexOf(d)) % NAMES.length];
+    d.player.launch(at, _a.subVectors(p, at).setY(0).setLength(55));
+    d.pilot.reset();
+  }
+
+  /** B: call the drones off, or back in. */
+  toggle() {
+    this.active = !this.active;
+    this.drones.forEach((d, i) => {
+      if (!this.active) this.stow(d);
+      else d.downTime = B.respawn - 1 - i * 3;
+    });
+    if (!this.active) this.rockets.live.length = 0;
+    return this.active;
+  }
+
+  // ---------------------------------------------------------------- every physics step
+  /** Your keys, then everyone else. Call right after your own player has stepped. */
+  step(dt: number, input: Controls, view: View): { fired: boolean; empty: boolean } {
+    const said = { fired: false, empty: false };
+    const up = this.hero.player.state !== 'ragdoll';
+    if (up && input.wasPressed('KeyQ')) {
+      said.fired = this.hero.weapons.fire();
+      said.empty = !said.fired && !this.hero.weapons.loaded;
+    }
+    if (up && input.wasPressed('KeyE')) this.hero.weapons.drop();
+    for (const f of this.fighters) f.knockRest -= dt;
+    this.hero.weapons.step(dt, view, this.fighters);
+    for (const d of this.drones) {
+      if (!d.alive) {
+        d.downTime += dt;
+        if (d.downTime > 7 && !d.visual.suit.gone) {
+          d.visual.suit.gone = true;
+          this.onGone(chest(d, _a));
+        }
+        if (this.active && d.downTime > B.respawn) this.spawn(d);
+      }
+      if (this.parked(d)) continue;
+      d.pilot.control(dt, this.hero);
+      d.player.prevPos.copy(d.player.pos);
+      d.player.step(dt, d.pilot, d.pilot.view);
+      if (d.alive) {
+        d.weapons.step(dt, d.pilot.view, this.fighters);
+        this.ram(d, dt);
+      }
+    }
+    this.flares.step(dt);
+    this.rockets.step(dt, this.fighters);
+    return said;
+  }
+
+  /** You and a drone fly into each other. */
+  private ram(d: Drone, dt: number) {
+    const h = this.hero.player;
+    const b = d.player;
+    if (h.state === 'ragdoll' && b.state === 'ragdoll') return;
+    // where they were nearest during the step
+    _a.subVectors(b.pos, h.pos);
+    _b.subVectors(b.vel, h.vel);
+    const t = THREE.MathUtils.clamp(_a.dot(_b) / (_b.lengthSq() || 1), 0, dt);
+    _a.addScaledVector(_b, -t);
+    const gap = _a.length();
+    if (gap > 1.0) return;
+    _n.copy(gap > 0.05 ? _a : _b).normalize(); // from you to it
+    const into = -_b.dot(_n);
+    if (into < 1) return;
+    // equal weights, not much bounce
+    const j = into * 0.7;
+    const spH = h.vel.clone();
+    h.vel.addScaledVector(_n, -j);
+    b.vel.addScaledVector(_n, j);
+    const at = chest(this.hero, _c).lerp(chest(d, _w), 0.5).clone();
+    if (into < 6) return;
+    this.onRam(at, into);
+    this.hero.damage.hit(spH.lengthSq() > 1 ? spH : _n, into * 0.7, h);
+    const push = _n.clone();
+    this.hurt(d, into * B.ramDamage, at, push);
+    if (d.alive && into > 28) b.blow(_d.set(0, 1, 0), true);
+  }
+
+  // ---------------------------------------------------------------- who gets hurt
+  /** A repulsor shot found someone (call for your own shots; drones' come here by themselves). */
+  shotLands(shot: RepulsorShot, by: Fighter) {
+    const f = shot.victim as Fighter | null;
+    if (!f || !f.alive) return;
+    const dir = _d.subVectors(shot.end, shot.origin).normalize().clone();
+    const power = shot.power * THREE.MathUtils.mapLinear(THREE.MathUtils.clamp(shot.end.distanceTo(shot.origin), B.shotRange[0], B.shotRange[1]), B.shotRange[0], B.shotRange[1], 1, 0.25);
+    f.player.blow(_a.copy(dir).multiplyScalar(power * 9), !f.hero && power > 0.95);
+    f.damage.strike(shot.end, dir, (f.hero ? 0.55 : 0.9) * power, 0.35 + power * 0.45, f.player.vel);
+    if (f.hero) this.hurtYou(power * 0.5, shot.origin);
+    else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : 0.4), shot.end, dir);
+  }
+
+  /** A rocket goes off. */
+  private explode(at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number) {
+    this.onBlast(at, normal, owner, box);
+    for (const f of this.fighters) {
+      chest(f, _c);
+      f.visual.suit.shove(at, R.blastRadius, 16);
+      const d = _c.distanceTo(at);
+      if (d > R.blastRadius || (!f.alive && this.parked(f as Drone))) continue;
+      const near = 1 - d / R.blastRadius;
+      const dir = _d.subVectors(_c, at).normalize().clone();
+      const push = _a.copy(dir).multiplyScalar(R.push * near);
+      push.y += 5 * near;
+      if (!f.alive) {
+        f.player.blow(push, false);
+        continue;
+      }
+      // direct hits go off a body's length away
+      const force = Math.min(1, near * 1.3) * (f === owner ? 0.5 : 1);
+      const out = force > R.knockOut && f.knockRest <= 0;
+      if (out) f.knockRest = R.knockRest;
+      f.damage.strike(_b.copy(_c).addScaledVector(dir, -0.45), dir, (f.hero ? 0.6 : 0.85) * force, 0.5 + force * 1.1, f.player.vel);
+      f.player.blow(push, out);
+      if (f.hero) this.hurtYou(force, at);
+      else this.hurt(f as Drone, B.rocketDamage * force * (owner.hero ? 1 : 0.4), at, dir);
+    }
+  }
+
+  private hurtYou(force: number, from: THREE.Vector3) {
+    this.lastHurt.count++;
+    this.lastHurt.force = force;
+    this.lastHurt.from.copy(from);
+    this.onHurt(force, from);
+  }
+
+  /** Takes health off a drone; at nothing left it comes apart. */
+  hurt(d: Drone, amount: number, at: THREE.Vector3, dir: THREE.Vector3) {
+    if (!d.alive) return;
+    d.health -= amount;
+    if (d.health > 0) return;
+    const from = at.clone();
+    const way = dir.clone();
+    d.health = 0;
+    d.alive = false;
+    d.downTime = 0;
+    this.kills++;
+    d.damage.shatter(d.player.vel, from, way, 13);
+    d.player.blow(way.multiplyScalar(5).setY(3), true);
+    this.onDestroyed(d, chest(d, _c).clone(), this.drones.filter((o) => o.alive).length);
+  }
+
+  // ---------------------------------------------------------------- every frame
+  private readonly spot = new THREE.Vector3();
+  /** Poses the drones and draws rockets and flares. alpha: how far into the next physics step. */
+  frame(dt: number, alpha: number, camera: THREE.Vector3) {
+    for (const d of this.drones) {
+      const parked = this.parked(d);
+      d.visual.suit.group.visible = !parked || d.visual.suit.looseCount > 0;
+      if (parked) {
+        d.visual.root.visible = false;
+        d.damage.update(dt, d.player);
+        continue;
+      }
+      this.spot.lerpVectors(d.player.prevPos, d.player.pos, alpha);
+      if (d.player.state !== 'ragdoll') d.visual.root.visible = true;
+      d.visual.update(dt, d.player, this.spot, d.pilot.view.forward);
+      d.damage.update(dt, d.player);
+      // from far away the finest parts can't be seen, and the shadow is a dot
+      const far = this.spot.distanceTo(camera);
+      for (const m of d.visual.suit.meshes) {
+        const n = m.name;
+        m.visible = far < 700 && (far < 60 || (n !== 'suit-groove' && n !== 'suit-stud' && n !== 'suit-seam' && n !== 'suit-heat'));
+        m.castShadow = far < 130 && (n === 'suit-armor' || n === 'suit-plate' || n === 'suit-under');
+      }
+    }
+    this.flares.draw();
+    this.rockets.draw();
+    this.trail?.update(dt);
+  }
+
+  /** a lick of flame off something burning */
+  fire(at: THREE.Vector3) {
+    this.trail?.puff(at, (Math.random() - 0.5) * 2, 2, (Math.random() - 0.5) * 2, 0, 0.35 + Math.random() * 0.3, 0.9, 0.9);
+  }
+
+  /** rockets on their way to you, nearest first */
+  incoming() {
+    return this.rockets.after(this.hero);
+  }
+  /** middle of a drone's body as drawn */
+  at(f: Fighter, alpha: number, out: THREE.Vector3) {
+    out.lerpVectors(f.player.prevPos, f.player.pos, alpha);
+    out.y += BODY_CENTER;
+    return out;
+  }
+}

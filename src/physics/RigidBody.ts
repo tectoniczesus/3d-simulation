@@ -106,6 +106,15 @@ export class Body {
     this.still = 0;
   }
 
+  /** as good as new, to be thrown again */
+  reset() {
+    this.wake();
+    this.worn = this.knock = this.slide = 0;
+    this.leaning = this.touching = false;
+    this.vel.set(0, 0, 0);
+    this.spin.set(0, 0, 0);
+  }
+
   /** out = I^-1 * v (world space) */
   private invInertia(v: THREE.Vector3, out: THREE.Vector3) {
     _qi.copy(this.rot).invert();

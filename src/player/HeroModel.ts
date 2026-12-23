@@ -36,7 +36,20 @@ export interface HeroMaterials {
   seam: THREE.MeshStandardMaterial;
 }
 
-export function makeHeroMaterials(): HeroMaterials {
+/** What the armor shader reads of a suit's damage: every suit has its own. */
+export interface DamageUniforms {
+  /**
+   * per body zone, 0..1 (see SuitDamage): 0 torso, 1 head, 2 left arm, 3 right arm,
+   * 4 left leg, 5 right leg, 6 back pack / modules
+   */
+  zones: { value: number[] };
+  time: { value: number };
+}
+export const damageUniforms = (): DamageUniforms => ({ zones: { value: new Array<number>(8).fill(0) }, time: { value: 0 } });
+
+let textures: ReturnType<typeof makeArmorTextures> | undefined;
+
+export function makeHeroMaterials(damage = damageUniforms()): HeroMaterials {
   const M: HeroMaterials = {
     under: new THREE.MeshPhysicalMaterial({ color: 0x2a2c31, metalness: 0.8, roughness: 0.5 }),
     armor: new THREE.MeshPhysicalMaterial({
@@ -65,14 +78,13 @@ export function makeHeroMaterials(): HeroMaterials {
   };
   // fasteners take the Garage's trim colour: the same colour object, so paint reaches them
   M.stud.color = M.accent.color;
-  fallWithPlates(M.groove, 'hero-groove');
-  fallWithPlates(M.stud, 'hero-stud');
 
   // armor plates are single surfaces: draw both sides
   for (const m of [M.under, M.armor, M.plate, M.accent, M.visor, M.core]) m.side = THREE.DoubleSide;
 
   // fine surface detail, kept subtle so the suit reads as sleek polished metal
-  const T = makeArmorTextures();
+  // (painted once, whoever wears them; only the energy strip runs at its suit's own pace)
+  const T = (textures ??= makeArmorTextures());
   if (T) {
     M.armor.normalMap = T.panelNormal;
     M.armor.normalScale.setScalar(0.12);
@@ -83,12 +95,9 @@ export function makeHeroMaterials(): HeroMaterials {
     M.heat.normalMap = T.panelNormal;
     M.under.normalMap = T.meshNormal;
     M.under.normalScale.set(0.5, 0.5);
-    M.pulse.emissiveMap = T.pulse;
+    M.pulse.emissiveMap = T.pulse.clone();
   }
-  addFinish(M.armor);
-  addFinish(M.plate);
-  addFinish(M.accent);
-  addFinish(M.under);
+  for (const m of [M.armor, M.plate, M.accent, M.under]) addFinish(m, damage);
   return M;
 }
 
@@ -98,12 +107,12 @@ export function makeHeroMaterials(): HeroMaterials {
  * a faint brushed grain in the roughness, and a little darkening toward plate edges
  * (the "wear" attribute) so the seams between layered plates read as thin dark lines.
  */
-function addFinish(mat: THREE.MeshPhysicalMaterial) {
+function addFinish(mat: THREE.MeshPhysicalMaterial, damage: DamageUniforms) {
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
     prev.call(mat, shader, renderer);
-    shader.uniforms.uDmg = DAMAGE;
-    shader.uniforms.uDmgTime = DAMAGE_TIME;
+    shader.uniforms.uDmg = damage.zones;
+    shader.uniforms.uDmgTime = damage.time;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -720,7 +729,6 @@ export const RIG = {
 // ------------------------------------------------------------------ fine detail
 /*
  * Painterly only: slots, engraved lines, fasteners and lit seams laid over the plates.
- * One mesh per material per body part, so the finer suit costs few draw calls.
  */
 class Detail {
   readonly groove: THREE.BufferGeometry[] = [];
@@ -775,38 +783,21 @@ class Detail {
   }
 
   addTo(parent: THREE.Object3D) {
+    // (each piece by itself: SuitMesh hangs it on the plate it sits on, so they go together)
     for (const [list, mat] of [
       [this.groove, this.M.groove],
       [this.stud, this.M.stud],
       [this.seam, this.M.seam],
-    ] as const) {
-      if (!list.length) continue;
-      // same attributes all round, or they can't be merged
-      const flat = list.map((g) => {
-        const n = g.index ? g.toNonIndexed() : g;
-        for (const name of Object.keys(n.attributes)) if (name !== 'position' && name !== 'normal') n.deleteAttribute(name);
-        n.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 2), 2));
-        return n;
-      });
-      const m = part(mergeGeometries(flat)!, mat);
-      m.castShadow = false; // too fine to cast anything you could see
-      parent.add(m);
-    }
+    ] as const) for (const g of list) parent.add(part(g, mat));
   }
 }
 
-/** Detail sitting on a plate goes when the zone is damaged enough to shed plates. */
-function fallWithPlates(mat: THREE.Material, key: string) {
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uDmg = DAMAGE;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float dzone;\nuniform float uDmg[8];')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nif (uDmg[int(dzone + 0.5)] > 0.8) transformed = vec3(0.0);');
-  };
-  mat.customProgramCacheKey = () => key;
-}
-
 // ------------------------------------------------------------------ parts
+/** a piece the body can't do without: only comes off when the whole suit goes */
+function core(m: THREE.Mesh) {
+  m.userData.core = true;
+  return m;
+}
 function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) {
   if (!geo.attributes.wear) geo.setAttribute('wear', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count), 1));
   if (!geo.attributes.pvar) geo.setAttribute('pvar', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(Math.random()), 1));
@@ -1003,7 +994,7 @@ export function buildHead(M: HeroMaterials): THREE.Group {
   const h = new THREE.Group();
   h.scale.setScalar(0.84);
   g.add(h);
-  h.add(part(loft(HEAD), M.armor)); // glossy red shell
+  h.add(core(part(loft(HEAD), M.armor))); // glossy red shell
   // dark seam, then the gold faceplate on top of it
   h.add(part(plate(slice(HEAD, -0.134, 0.07), { a0: -1.1, a1: 1.1, off: 0.004, t: 0.003 }), M.under));
   h.add(part(plate(slice(HEAD, -0.128, 0.064), { a0: -1.05, a1: 1.05, off: 0.006 }), M.plate));
@@ -1128,7 +1119,7 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
     { y: -0.086, w: 0.017, d: 0.043, n: 3 },
     { y: -0.092, w: 0.002, d: 0.002 },
   ]);
-  g.add(part(loft(palmSecs), M.plate)); // gold palm
+  g.add(core(part(loft(palmSecs), M.plate))); // gold palm
   g.add(part(rbox(0.008, 0.05, 0.08, 0.004), M.armor, side * 0.023, -0.048, 0)); // back-of-hand plate
   // palm emitter (faces -side X)
   const emitter = new THREE.Group();
@@ -1160,7 +1151,7 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
       parent.add(j);
       const rr = r * (1 - k * 0.06);
       const segment = new RoundedBoxGeometry(rr * 1.95, len * 0.94, rr * 1.8, 2, rr * 0.55).translate(0, -len / 2, 0);
-      j.add(part(segment, M.armor));
+      j.add(core(part(segment, M.armor)));
       if (k === 0) j.add(part(rbox(0.012, 0.014, 0.017, 0.004), M.plate, side * 0.006, -0.012, 0)); // knuckle cap
       chain.push(j);
       parent = j;
@@ -1174,11 +1165,11 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
   t0.position.set(-side * 0.008, -0.022, 0.04);
   t0.rotation.set(-0.55, 0, -side * 0.35);
   g.add(t0);
-  t0.add(part(new THREE.CapsuleGeometry(0.0115, 0.022, 3, 8).translate(0, -0.017, 0), M.armor));
+  t0.add(core(part(new THREE.CapsuleGeometry(0.0115, 0.022, 3, 8).translate(0, -0.017, 0), M.armor)));
   const t1 = new THREE.Group();
   t1.position.y = -0.034;
   t0.add(t1);
-  t1.add(part(new THREE.CapsuleGeometry(0.0105, 0.016, 3, 8).translate(0, -0.013, 0), M.armor));
+  t1.add(core(part(new THREE.CapsuleGeometry(0.0105, 0.016, 3, 8).translate(0, -0.013, 0), M.armor)));
   thumb.push(t0, t1);
   fingers.push(thumb);
   const d = new Detail(M);
@@ -1255,7 +1246,7 @@ export interface BootHandles {
 export function buildBoot(M: HeroMaterials): BootHandles {
   const g = new THREE.Group();
   const toForward = (geo: THREE.BufferGeometry) => geo.rotateX(Math.PI / 2);
-  g.add(part(toForward(loft(BOOT)), M.armor));
+  g.add(core(part(toForward(loft(BOOT)), M.armor)));
   g.add(part(toForward(plate(slice(BOOT, 0.095, 0.17), { off: 0.006 })), M.plate)); // toe cap
   g.add(part(toForward(plate(slice(BOOT, -0.07, -0.035), { off: 0.006 })), M.plate)); // heel cap
   g.add(part(rbox(0.09, 0.012, 0.22, 0.005), M.under, 0, -0.085, 0.045)); // sole
@@ -1397,16 +1388,68 @@ export function buildCapacitor(M: HeroMaterials, side: number): THREE.Group {
   return g;
 }
 
-// ------------------------------------------------------------------ battle damage
-/**
- * Damage per body zone, 0..1 (see SuitDamage): 0 torso, 1 head, 2 left arm, 3 right arm,
- * 4 left leg, 5 right leg, 6 back pack / modules. The armor shader reads it through the
- * per-vertex "dzone" attribute and layers the damage: scuffs, then scorching, then
- * dents, then glowing cracks.
- */
-export const DAMAGE = { value: [0, 0, 0, 0, 0, 0, 0, 0] };
-export const DAMAGE_TIME = { value: 0 };
+// ------------------------------------------------------------------ weapons
+export interface LauncherHandles {
+  /** swings the arm up over the shoulder (rotation.x: 0 = straight up, negative = down the back) */
+  arm: THREE.Group;
+  /** the box of tubes on the end of the arm; its +Z is where the rockets go */
+  pod: THREE.Group;
+  /** the rockets in their tubes: hidden once fired */
+  rockets: THREE.Group[];
+}
 
+/** Rocket launcher folded against the back, one per shoulder: an arm carrying three tubes. In spine space. */
+export function buildLauncher(M: HeroMaterials, side: number, parent: THREE.Object3D): LauncherHandles {
+  const x = side * 0.2;
+  const L = 0.185;
+  parent.add(part(rbox(0.05, 0.07, 0.05, 0.012), M.under, x, 0.4, -0.15)); // the mount
+  const arm = new THREE.Group();
+  arm.position.set(x, 0.4, -0.178);
+  parent.add(arm);
+  arm.add(part(new THREE.CylinderGeometry(0.02, 0.02, 0.056, 14).rotateZ(Math.PI / 2), M.accent));
+  arm.add(part(rbox(0.024, L, 0.028, 0.006), M.under, 0, L / 2, 0));
+  arm.add(part(new THREE.CylinderGeometry(0.0065, 0.0065, L * 0.8, 8), M.stud, side * 0.018, L / 2, 0.004)); // its ram
+  const pod = new THREE.Group();
+  pod.position.y = L;
+  arm.add(pod);
+  // a box with a sloped nose guard, open at the front
+  const W = 0.096;
+  const len = 0.205;
+  pod.add(part(rbox(W, 0.088, len, 0.014), M.armor, 0, 0.012, 0));
+  pod.add(part(rbox(W * 0.72, 0.012, len * 0.72, 0.004), M.plate, 0, 0.06, -0.012));
+  for (const s of [-1, 1]) pod.add(part(rbox(0.008, 0.05, len * 0.6, 0.003), M.accent, s * (W / 2 + 0.002), 0.012, -0.01));
+  pod.add(part(rbox(W * 0.9, 0.08, 0.006, 0.002), M.under, 0, 0.012, len / 2));
+  pod.add(part(new THREE.BoxGeometry(W * 0.5, 0.004, 0.004), M.glow, 0, 0.068, len / 2 - 0.05));
+  const rockets: THREE.Group[] = [];
+  for (const [rx, ry] of [[-0.024, -0.008], [0.024, -0.008], [0, 0.032]]) {
+    pod.add(part(new THREE.TorusGeometry(0.0185, 0.0035, 6, 18), M.accent, rx, ry, len / 2 + 0.003));
+    pod.add(part(new THREE.CylinderGeometry(0.0165, 0.0165, 0.002, 14).rotateX(Math.PI / 2), M.groove, rx, ry, len / 2 + 0.0035));
+    const r = new THREE.Group();
+    r.position.set(rx, ry, len / 2 + 0.004);
+    r.add(part(new THREE.ConeGeometry(0.0145, 0.036, 14).rotateX(Math.PI / 2), M.plate, 0, 0, 0.018));
+    r.add(part(new THREE.SphereGeometry(0.0045, 8, 6), M.visor, 0, 0, 0.035));
+    pod.add(r);
+    rockets.push(r);
+  }
+  return { arm, pod, rockets };
+}
+
+/** Flare dispensers on the small of the back: two blocks of slots. In pelvis space. */
+export function buildFlareRacks(M: HeroMaterials): THREE.Group {
+  const g = new THREE.Group();
+  for (const s of [-1, 1]) {
+    const b = new THREE.Group();
+    b.position.set(s * 0.082, -0.03, -0.118);
+    b.rotation.set(-0.2, s * -0.5, 0);
+    b.add(part(rbox(0.066, 0.062, 0.04, 0.008), M.under));
+    b.add(part(rbox(0.07, 0.012, 0.044, 0.004), M.accent, 0, 0.032, 0));
+    for (let i = 0; i < 3; i++) b.add(part(new THREE.CylinderGeometry(0.0075, 0.0075, 0.004, 10).rotateX(Math.PI / 2), M.seam, (i - 1) * 0.0205, -0.004, -0.021));
+    g.add(b);
+  }
+  return g;
+}
+
+// ------------------------------------------------------------------ battle damage
 /** Tags every mesh under root with a damage zone (clones geometry that's shared across zones). */
 export function tagZone(root: THREE.Object3D, zone: number) {
   root.traverse((o) => {

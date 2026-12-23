@@ -58,7 +58,7 @@ buildDressing(scene, layout, extras, city.props.mats);
 buildHarbor(scene, layout.landHalf, city.props.mats);
 new Traffic(scene, layout, city.props.mats);
 restyleCity(scene, layout, city);
-restyleHero(visual.root);
+restyleHero(...visual.drawn);
 new Sun(scene, new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500)).setupMaterials(scene);
 
 // ---------------------------------------------------------------- shaders, as assembled
