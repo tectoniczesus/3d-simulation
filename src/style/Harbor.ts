@@ -457,6 +457,8 @@ export const WAKE_FRAG = /* glsl */ `
     // torn into lacy patches that stay where the water is
     float n = pNoise(vW.xz * 0.55 + vec2(uTime * 0.35, 0.0)) * 0.6 + pNoise(vW.xz * 1.7 - uTime * 0.5) * 0.4;
     float a = smoothstep(0.4, 0.62, vFoam * (0.15 + 1.65 * n));
+    // far wakes thin away instead of reading as white strips
+    a *= 1.0 - 0.7 * smoothstep(90.0, 520.0, length(vW - cameraPosition));
     if (a < 0.02) discard;
     gl_FragColor = vec4(uFoamColor, a * 0.85);
     #include <fog_fragment>

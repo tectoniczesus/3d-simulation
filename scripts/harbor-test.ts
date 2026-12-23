@@ -139,7 +139,7 @@ for (const t of [0, 17.3, 999, 86_400.5]) {
 check('nothing is NaN', nan === 0, `${nan}`);
 
 for (const [name, src, given] of [
-  ['wake foam', WAKE_FRAG, { uTime: 'const float', uFoamColor: 'const vec3', vFoam: 'const float', vW: 'const vec3' }],
+  ['wake foam', WAKE_FRAG, { uTime: 'const float', uFoamColor: 'const vec3', vFoam: 'const float', vW: 'const vec3', cameraPosition: 'const vec3' }],
   ['gulls', GULL_FRAG, { uBody: 'const vec3', uWing: 'const vec3', uEnd: 'const vec3', vTip: 'const float' }],
 ] as const) {
   // (the little compiler has no discard: drop that line)
