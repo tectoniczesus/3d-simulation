@@ -76,7 +76,7 @@ export function dressCity(layout: CityLayout): Dressing {
     return !a || a.every((r) => x + hw < r.minX || x - hw > r.maxX || z + hd < r.minZ || z - hd > r.maxZ);
   };
 
-  for (const { box: b, style, bare } of layout.buildings) {
+  for (const { box: b, style } of layout.buildings) {
     if (style > 2.5) continue;
     const w = b.maxX - b.minX;
     const d = b.maxZ - b.minZ;
@@ -89,7 +89,7 @@ export function dressCity(layout: CityLayout): Dressing {
     const signs = dist === BUSINESS || dist === OLD_TOWN || dist === WATERFRONT;
 
     // a billboard along one edge, facing out over the street
-    if (signs && !bare && y > 13 && y < 80 && Math.min(w, d) > 12 && roll() < 0.3) {
+    if (signs && y > 13 && y < 80 && Math.min(w, d) > 12 && roll() < 0.3) {
       const side = Math.floor(roll() * 4);
       const [ox, oz] = [[0, 1], [1, 0], [0, -1], [-1, 0]][side];
       const x = cx + ox * (w / 2 - 1.4);
@@ -145,7 +145,6 @@ export function dressCity(layout: CityLayout): Dressing {
     }
 
     // the rest: more on bigger roofs, lined up with the building
-    if (bare) continue;
     const mix = MIX[dist];
     const count = Math.min(9, Math.floor((w * d) / 55 + roll() * 2));
     for (let i = 0; i < count; i++) {
@@ -443,8 +442,8 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
   // raised edges round every roof, standing a little proud of the wall
   const edges: ReturnType<typeof at>[] = [];
   const T = 0.42;
-  for (const { box: b, style, bare } of layout.buildings) {
-    if (style > 2.5 || bare) continue;
+  for (const { box: b, style } of layout.buildings) {
+    if (style > 2.5) continue;
     const w = b.maxX - b.minX;
     const l = b.maxZ - b.minZ;
     const cx = (b.minX + b.maxX) / 2;
@@ -459,14 +458,6 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
   const edge = new THREE.BoxGeometry(1, 1, 1);
   const edgeMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
   sets.push(new ChunkedSet(scene, edge, edge, edgeMat, edges, 120, 650, true, 240));
-
-  // lights round the ways through buildings
-  const lights = layout.gates.lights;
-  const lit = new THREE.InstancedMesh(edge, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 2.1, 2.3) }), lights.length);
-  lit.name = 'gate-lights';
-  const lm = new THREE.Matrix4();
-  lights.forEach((b, i) => lit.setMatrixAt(i, lm.makeScale(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ).setPosition((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2)));
-  scene.add(lit);
 
   // grass and flowers in the parks
   const grass: ReturnType<typeof at>[] = [];

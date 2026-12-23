@@ -164,8 +164,7 @@ export const CONFIG = {
     wander: 0.065, // guidance error: metres off per m/s the target flies at...
     maxWander: 4.5, // ...up to this
     // between buildings the seeker takes a wall for its target:
-    cityMiss: [0.25, 0.8], // chance of that, hovering and at 30 m/s or more
-    coverMiss: 0.85, // ...and with a roof over the target too: inside a building
+    cityMiss: [0.4, 0.8], // chance of that, hovering and at 30 m/s or more
     cityLook: 110, // decided this close to the target (m)
     losesSight: 0.15, // hidden behind something this long (s): it has lost you
     life: 7.5,

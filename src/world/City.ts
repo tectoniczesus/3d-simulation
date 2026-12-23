@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { World, WATER_Y, type AABB } from './Collision';
-import { addGates, type Gates, type Lot } from './Gates';
 import { Ocean } from './Ocean';
 import { curbBox, lampBox, lampSpots, makeRoadMaterial, makeSidewalks } from './Streets';
 import { buildPropMeshes, generateStreetProps, propBoxes, type Prop } from './Props';
@@ -11,10 +10,6 @@ export interface Building {
   color: number;
   /** facade: 0 brick, 1 concrete (punched windows), 2 glass curtain wall */
   style: number;
-  /** parts of one building share its colour: the middle of the whole thing */
-  key?: [number, number];
-  /** nothing stands on top of it (a floor you fly over, a pillar under another part) */
-  bare?: boolean;
 }
 
 export interface Rect {
@@ -26,8 +21,6 @@ export interface Rect {
 
 export interface CityLayout {
   buildings: Building[];
-  /** the ways through buildings */
-  gates: Gates;
   blocks: Rect[];
   parks: Rect[];
   /** paved squares with a fountain or a monument */
@@ -77,7 +70,6 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
   const parks: Rect[] = [];
   const plazas: Rect[] = [];
   const props: Prop[] = [];
-  const built: Lot[] = [];
 
   const smooth = (t: number) => {
     const x = Math.min(Math.max(t, 0), 1);
@@ -124,7 +116,6 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
 
       const maxH = heightAt(cxB, czB);
       const highrise = maxH > 60;
-      built.push({ bx, bz, block, maxH });
 
       // split the block into 1, 2 or 4 lots
       const inner: Rect = {
@@ -269,12 +260,9 @@ export function generateCity(cfg = CONFIG.city): CityLayout {
     if (Math.abs(p.y - spawnBox.maxY) < 0.01 && Math.abs(p.x - spawn.x) < 8 && Math.abs(p.z - spawn.z) < 8) props.splice(i, 1);
   }
 
-  // some blocks become buildings you can fly through
-  const gates = addGates(built, buildings, props, spawnBox);
-
   const landHalf = halfSize + cfg.waterfront;
   props.push(...generateStreetProps({ blocks, parks, plazas, halfSize, landHalf }, rand));
-  return { buildings, gates, blocks, parks, plazas, props, halfSize, landHalf, spawn };
+  return { buildings, blocks, parks, plazas, props, halfSize, landHalf, spawn };
 }
 
 export function buildCityCollision(layout: CityLayout): World {

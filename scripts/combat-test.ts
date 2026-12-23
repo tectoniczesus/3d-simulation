@@ -278,31 +278,8 @@ if (part('guns')) {
   check('a destroyed drone shatters completely', d.visual.suit.plateOn.every((on) => !on) && d.visual.suit.looseCount > 60, `${d.visual.suit.looseCount} pieces`);
 }
 
-// ---------------------------------------------------------------- hiding in a building, and rockets beside you
-if (part('cover')) {
-  const layout = generateCity();
-  const world = buildCityCollision(layout);
-  const ways = layout.gates.openings.filter((o) => o.kind === 'tunnel' || o.kind === 'portal');
-  for (const speed of [0, 40]) {
-    let hit = 0;
-    const n = 90;
-    for (let k = 0; k < n; k++) {
-      const { box: b, axis } = ways[(k * 7) % ways.length];
-      const a = arena(world, 1);
-      const mid = new THREE.Vector3((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2);
-      const along = new THREE.Vector3(axis ? 0 : 1, 0, axis ? 1 : 0);
-      a.player.launch(mid.clone().setY(mid.y - 1).addScaledVector(along, -speed * 0.35), along.clone().multiplyScalar(speed));
-      const p = a.player as unknown as { step: () => void; pos: THREE.Vector3; prevPos: THREE.Vector3 };
-      p.step = () => { p.prevPos.copy(p.pos); p.pos.addScaledVector(along, speed * dt); };
-      const d = still(a, 0, new THREE.Vector3(0, 900, 0));
-      const from = mid.clone().addScaledVector(along, k % 2 ? 95 : -95);
-      let done = false;
-      a.fight.rockets.onBlast = (at) => { done = true; if (at.distanceTo(a.player.pos.clone().setY(a.player.pos.y + BODY_CENTER)) < CONFIG.rockets.blastRadius) hit++; };
-      a.fight.rockets.launch(d, from, mid.clone().sub(from).normalize(), a.fight.hero, k);
-      for (let i = 0; i < 4 / dt && !done; i++) a.fight.rockets.step(dt, a.fight.fighters), p.step();
-    }
-    check(`a building protects you from rockets, ${speed ? 'flying through' : 'hovering inside'}`, hit / n < 0.35, `${hit} of ${n} came close enough to hurt`);
-  }
+// ---------------------------------------------------------------- rockets beside you
+if (part('beside')) {
   // fired at full speed, a rocket stays in sight beside you
   const a = arena(empty(), 1);
   still(a, 0, new THREE.Vector3(0, 900, 0));
