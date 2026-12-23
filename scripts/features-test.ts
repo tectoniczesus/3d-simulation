@@ -10,6 +10,7 @@ import { World, makeRayHit } from '../src/world/Collision';
 import { BRIDGE, addBridgeCollision, bridgeLayout, buildBridge } from '../src/world/Bridge';
 import { Ocean } from '../src/world/Ocean';
 import { DAMAGE } from '../src/player/HeroModel';
+import { restyleCity } from '../src/style/Painterly';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -250,6 +251,7 @@ function flyTop(keys: string[], secs: number) {
   const layout = generateCity();
   const cityMeshes = (await import('../src/world/City')).buildCityMeshes(layout, scene);
   const visual = new PlayerVisual(scene);
+  restyleCity(scene, layout, cityMeshes);
   const mats = new Map<string, THREE.Material>();
   const grab = (root: THREE.Object3D) =>
     root.traverse((o) => {
@@ -258,14 +260,13 @@ function flyTop(keys: string[], secs: number) {
     });
   grab(scene);
   grab(visual.root);
-  void cityMeshes;
   const expand = (src: string): string => src.replace(/#include <(\w+)>/g, (_, n: string) => expand((THREE.ShaderChunk as Record<string, string>)[n] ?? `MISSING_CHUNK_${n}`));
   const results: string[] = [];
   let ok = true;
   for (const [key, needles, lib] of [
     ['hero-finish-dmg', ['dentAmt', 'uDmg[int(dzone', 'totalEmissiveRadiance += vec3(1.0, 0.32, 0.06) * crack'], 'physical'],
-    ['ocean', ['uWakeBox', 'uWash.z > 0.0', 'track * s'], 'standard'],
-    ['props-wind', ['uWash.w > 0.0', 'transpose(im)'], 'standard'],
+    ['painterly-ocean', ['uWakeBox', 'uWash.z > 0.0', 'uWakeS[i] * exp('], 'physical'],
+    ['painterly-props-wind', ['uWash.w > 0.0', 'transpose(im)'], 'physical'],
   ] as [string, string[], string][]) {
     const m = mats.get(key);
     if (!m) {

@@ -27,7 +27,7 @@ const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
 const cam = new FollowCamera(new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world);
-const sun = new Sun(scene, cam.camera, world, false);
+const sun = new Sun(scene, cam.camera);
 sun.setupMaterials(scene);
 let csmMaterials = 0;
 scene.traverse((o) => {
@@ -110,7 +110,7 @@ for (let i = 0; i < 21 / dt; i++) {
   vapor.update(dt, player.pos, player.vel, 0.5);
   for (const fx of [exhaust, spentGas, sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
   cam.camera.updateMatrixWorld();
-  sun.update(dt, player.pos);
+  sun.update(player.pos);
   seen.add(player.state);
   for (const v of [cam.camera.position, visual.root.position, player.pos]) {
     if (!Number.isFinite(v.x + v.y + v.z) || !Number.isFinite(cam.camera.fov)) throw new Error(`NaN at t=${t.toFixed(2)} in state ${player.state}`);

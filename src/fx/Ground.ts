@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { PAINTERLY } from '../style/Style';
 
 /** Soft radial texture drawn once on a canvas. */
 function canvasTexture(size: number, draw: (c: CanvasRenderingContext2D, s: number) => void) {
@@ -44,7 +43,6 @@ export class DownwashRings {
       const mat = new THREE.MeshBasicMaterial({ color: 0xb8ad9a, map: tex, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, fog: true });
       const m = new THREE.Mesh(geo, mat);
       m.visible = false;
-      m.userData.noAO = true;
       m.renderOrder = 2;
       scene.add(m);
       this.rings.push({ m, t: 0, life: 0, r0: 1, r1: 1, a: 0 });
@@ -60,7 +58,7 @@ export class DownwashRings {
     r.r0 = 1.2;
     r.r1 = 5 + strength * 9;
     r.a = (water ? 0.55 : 0.4) * Math.min(1, strength);
-    (r.m.material as THREE.MeshBasicMaterial).color.setHex(water ? 0xf2f6f8 : PAINTERLY ? 0xcfc8dc : 0xb8ad9a);
+    (r.m.material as THREE.MeshBasicMaterial).color.setHex(water ? 0xf2f6f8 : 0xcfc8dc);
     r.m.visible = true;
   }
 
@@ -144,7 +142,6 @@ export class ImpactDecals {
       const m = new THREE.Mesh(geo, mat);
       m.visible = false;
       m.receiveShadow = true;
-      m.userData.noAO = true;
       scene.add(m);
       this.items.push({ m, age: 0 });
     }

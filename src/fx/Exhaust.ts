@@ -1,39 +1,18 @@
 import * as THREE from 'three';
 import { col, G_CORE, G_PLUME } from '../style/glsl';
-import { PAINTERLY, SMOOTH } from '../style/Style';
+import { SMOOTH } from '../style/Style';
 
 /**
- * Thruster gas, drawn to look like a real jet rather than solid cones:
+ * Thruster gas:
  *
- *  - ThrustPlume: a ray-marched volume of glowing gas: a white-hot core as wide as
- *    the nozzle that narrows to a point, inside a cyan-to-blue envelope that spreads
- *    out and breaks up into turbulence. Scrolling 3D noise makes it churn and stream
- *    away from the nozzle; boosting adds shock diamonds (Mach disks). A clear cone
- *    around it refracts the world behind it: heat shimmer.
+ *  - ThrustPlume: a jet of glowing gas in warm layers, narrowing to a point, with shock
+ *    diamonds while boosting. A clear cone around it can refract the world behind it:
+ *    heat shimmer (off by default, see CONFIG.graphics.heatHaze).
  *
- *  - GasParticles: soft puffs with their own size, spin and temperature. "hot" puffs
- *    glow and cool from white to blue as they expand; "vapor" puffs are the spent gas:
- *    translucent, they grow, slow down, rise a little and fade.
+ *  - GasParticles: puffs with their own size, spin and temperature. "hot" puffs glow and
+ *    cool as they expand; "vapor" puffs are the spent gas: they grow, slow down, rise a
+ *    little and fade.
  */
-
-const NOISE = /* glsl */ `
-  vec3 hash3(vec3 p) {
-    p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6)));
-    return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
-  }
-  float noise3(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    vec3 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(dot(hash3(i), f), dot(hash3(i + vec3(1, 0, 0)), f - vec3(1, 0, 0)), u.x),
-                   mix(dot(hash3(i + vec3(0, 1, 0)), f - vec3(0, 1, 0)), dot(hash3(i + vec3(1, 1, 0)), f - vec3(1, 1, 0)), u.x), u.y),
-               mix(mix(dot(hash3(i + vec3(0, 0, 1)), f - vec3(0, 0, 1)), dot(hash3(i + vec3(1, 0, 1)), f - vec3(1, 0, 1)), u.x),
-                   mix(dot(hash3(i + vec3(0, 1, 1)), f - vec3(0, 1, 1)), dot(hash3(i + vec3(1, 1, 1)), f - vec3(1, 1, 1)), u.x), u.y), u.z) * 0.5 + 0.5;
-  }
-  float fbm3(vec3 p) {
-    return noise3(p) * 0.5 + noise3(p * 2.03 + 1.7) * 0.3 + noise3(p * 4.11 + 3.1) * 0.2;
-  }
-`;
 
 const plumeVertex = /* glsl */ `
   varying vec3 vPos;
@@ -47,87 +26,12 @@ const plumeVertex = /* glsl */ `
 `;
 
 /**
- * Ray-marched gas: for every pixel, step along the view ray through the jet and add up
- * the light the hot gas gives off. Works from any angle, including looking straight up
- * the jet into the nozzle.
+ * The jet: for every pixel, step along the view ray through a box around it (pPlume), in
+ * flat layers of colour. Works from any angle, including straight up into the nozzle.
  * Plume space: nozzle at the origin, jet along -Y to y = -1 (scaled to the jet length),
  * x/z in metres (scaled by the flare width).
  */
 const plumeFragment = /* glsl */ `
-  uniform float time;
-  uniform float intensity;
-  uniform float boost;
-  uniform float seed;
-  uniform float nozzleR;
-  uniform float halfW;
-  uniform vec3 scaleVec;
-  uniform vec3 hotColor;
-  uniform vec3 midColor;
-  uniform vec3 coolColor;
-  varying vec3 vPos;
-  varying vec3 vCam;
-  ${NOISE}
-  vec2 boxHit(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
-    vec3 inv = 1.0 / rd;
-    vec3 t0 = (bmin - ro) * inv;
-    vec3 t1 = (bmax - ro) * inv;
-    vec3 tmin = min(t0, t1);
-    vec3 tmax = max(t0, t1);
-    return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
-  }
-  void main() {
-    vec3 ro = vCam;
-    vec3 rd = normalize(vPos - vCam);
-    vec2 h = boxHit(ro, rd, vec3(-halfW, -1.0, -halfW), vec3(halfW, 0.0, halfW));
-    float t0 = max(h.x, 0.0);
-    float t1 = h.y;
-    if (t1 <= t0) discard;
-    const int STEPS = 30;
-    float dt = (t1 - t0) / float(STEPS);
-    // jitter the start so the steps don't show as rings
-    float jitter = fract(sin(dot(gl_FragCoord.xy + time * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
-    float t = t0 + dt * jitter;
-    float ds = length(rd * scaleVec) * dt / nozzleR; // step length in nozzle radii
-    vec3 col = vec3(0.0);
-    for (int i = 0; i < STEPS; i++) {
-      vec3 p = ro + rd * t;
-      t += dt;
-      float a = clamp(-p.y, 0.0, 1.0); // 0 at the nozzle, 1 at the tip
-      vec2 xz = p.xz / nozzleR;       // in nozzle radii
-      // churning gas, streaming away from the nozzle
-      float n = fbm3(vec3(xz * 0.8, a * 5.5 - time * 16.0) + seed);
-      float n2 = noise3(vec3(xz * 2.1, a * 11.0 - time * 27.0) + seed * 1.7);
-      // the jet wanders more the further it gets from the nozzle
-      xz += (vec2(noise3(vec3(a * 3.0 - time * 7.0, seed, 0.0)), noise3(vec3(a * 3.0 - time * 7.0, seed, 9.0))) - 0.5) * a * a * 2.5;
-      float r = length(xz);
-      // outer gas: leaves at the nozzle's width and spreads out, with ragged edges
-      float env = 1.0 + a * 2.0;
-      float rr = r + (n - 0.5) * 1.6 * (0.2 + a);
-      float outer = (1.0 - smoothstep(env * 0.25, env, rr)) * (1.0 - smoothstep(0.45, 1.0, a + (n - 0.5) * 0.45));
-      // hot core: as wide as the nozzle throat, narrowing to a point
-      float coreLen = 0.55 + boost * 0.2;
-      float coreR = 0.8 * max(0.0, 1.0 - a / coreLen);
-      float core = coreR > 0.0 ? exp(-(r * r) / (coreR * coreR + 1e-4) * 2.2) * (0.75 + 0.5 * n2) : 0.0;
-      // shock diamonds (Mach disks) along the core when boosting
-      float dia = boost * pow(0.5 + 0.5 * cos(a * 6.2831 * 4.0 - 1.0), 14.0) * (1.0 - smoothstep(0.05, 0.8, a)) * exp(-r * r * 2.5);
-      // exit glow right at the nozzle
-      float lip = exp(-a * 30.0) * (1.0 - smoothstep(0.3, 1.2, r));
-      float temp = clamp(core * 1.15 + dia * 2.0 + lip + outer * 0.45 * (1.0 - a), 0.0, 1.0);
-      vec3 c = mix(coolColor, midColor, smoothstep(0.05, 0.55, temp));
-      c = mix(c, hotColor, smoothstep(0.55, 1.0, temp));
-      float dens = outer * (0.25 + n * 0.9 + n2 * 0.3) * 0.22 + core * 1.1 + dia * 2.5 + lip * 1.5;
-      col += c * dens * ds;
-    }
-    col *= intensity * 0.9;
-    col = min(col, vec3(24.0));
-    gl_FragColor = vec4(col, 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
-/** Painterly jet: the same box, but flat layers of colour with a dithered edge. */
-const plumePainterly = /* glsl */ `
   uniform float time;
   uniform float intensity;
   uniform float boost;
@@ -223,7 +127,7 @@ export class ThrustPlume {
     const halfW = radius * 3.6;
     const mat = new THREE.ShaderMaterial({
       vertexShader: plumeVertex,
-      fragmentShader: PAINTERLY ? plumePainterly : plumeFragment,
+      fragmentShader: plumeFragment,
       uniforms: {
         time: { value: 0 },
         intensity: { value: 1 },
@@ -232,13 +136,9 @@ export class ThrustPlume {
         nozzleR: { value: radius },
         halfW: { value: halfW },
         scaleVec: { value: new THREE.Vector3(1, 1, 1) },
-        hotColor: { value: new THREE.Color(1.0, 0.97, 0.93).multiplyScalar(3.2) },
-        midColor: { value: new THREE.Color(0.32, 0.8, 1.0).multiplyScalar(1.7) },
-        coolColor: { value: new THREE.Color(0.05, 0.18, 0.9).multiplyScalar(0.8) },
       },
       transparent: true,
       depthWrite: false,
-      blending: PAINTERLY ? THREE.NormalBlending : THREE.AdditiveBlending,
       // the back faces of the box, so it still draws with the camera inside it
       side: THREE.BackSide,
     });
@@ -266,7 +166,6 @@ export class ThrustPlume {
       this.hazeMat.userData.noShadowSetup = true;
       const g = new THREE.CylinderGeometry(radius * 1.6, radius * 3.2, 1, 20, 1, true).translate(0, -0.5, 0);
       this.haze = new THREE.Mesh(g, this.hazeMat);
-      this.haze.userData.noAO = true;
       this.haze.scale.y = 1.9;
       this.haze.renderOrder = 4;
       this.group.add(this.haze);
@@ -317,39 +216,7 @@ const gasVertex = /* glsl */ `
   }
 `;
 
-const gasFragment = /* glsl */ `
-  uniform float hot;      // 1 = glowing exhaust (additive), 0 = spent vapor
-  uniform vec3 smokeColor;
-  varying float vAlpha;
-  varying float vHeat;
-  varying float vRot;
-  varying float vSeed;
-  ${NOISE}
-  void main() {
-    vec2 p = gl_PointCoord * 2.0 - 1.0;
-    float c = cos(vRot), s = sin(vRot);
-    p = mat2(c, -s, s, c) * p;
-    float r = length(p);
-    if (r > 1.0) discard;
-    // a soft, lumpy puff rather than a perfect disc
-    float n = fbm3(vec3(p * 2.2, vSeed));
-    float d = (1.0 - smoothstep(0.15, 1.0, r + (n - 0.5) * 0.7));
-    d *= 0.55 + n * 0.9;
-    if (hot > 0.5) {
-      vec3 col = mix(vec3(0.05, 0.25, 1.0), vec3(0.4, 0.88, 1.0) * 1.6, smoothstep(0.0, 0.6, vHeat));
-      col = mix(col, vec3(1.0, 0.98, 0.95) * 2.6, smoothstep(0.65, 1.0, vHeat));
-      gl_FragColor = vec4(col * d * vAlpha, 1.0);
-    } else {
-      // young vapor is still lit blue by the jet next to it
-      vec3 col = mix(smokeColor, vec3(0.55, 0.8, 1.0), vHeat * 0.6);
-      gl_FragColor = vec4(col * (0.85 + n * 0.3), d * vAlpha);
-    }
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
-/** Painterly puffs at full resolution: soft billows, peach on top and lilac below. */
+/** Puffs at full resolution: soft billows, peach on top and lilac below. */
 const gasSmooth = /* glsl */ `
   uniform float hot;
   varying float vAlpha;
@@ -380,8 +247,8 @@ const gasSmooth = /* glsl */ `
 /** puffs thin out right in front of the camera instead of filling the screen */
 const gasVertexSmooth = gasVertex.replace('vAlpha = aAlpha;', 'vAlpha = aAlpha * smoothstep(1.0, 6.0, -mv.z);');
 
-/** Painterly puffs: solid lumps with a dithered edge, light on top and lilac below. */
-const gasPainterly = /* glsl */ `
+/** Puffs in the big-pixel sizes: solid lumps with a dithered edge, light on top and lilac below. */
+const gasPixel = /* glsl */ `
   uniform float hot;
   varying float vAlpha;
   varying float vHeat;
@@ -449,16 +316,14 @@ export class GasParticles {
     geo.setAttribute('aHeat', new THREE.BufferAttribute(this.heat, 1));
     geo.setAttribute('aRot', new THREE.BufferAttribute(this.rot, 1));
     this.mat = new THREE.ShaderMaterial({
-      vertexShader: SMOOTH && PAINTERLY ? gasVertexSmooth : gasVertex,
-      fragmentShader: PAINTERLY ? (SMOOTH ? gasSmooth : gasPainterly) : gasFragment,
+      vertexShader: SMOOTH ? gasVertexSmooth : gasVertex,
+      fragmentShader: SMOOTH ? gasSmooth : gasPixel,
       uniforms: {
         scale: { value: 600 },
         hot: { value: kind === 'hot' ? 1 : 0 },
-        smokeColor: { value: new THREE.Color(0.78, 0.8, 0.83) },
       },
       transparent: true,
       depthWrite: false,
-      blending: kind === 'hot' && !PAINTERLY ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
     this.points = new THREE.Points(geo, this.mat);
     this.points.frustumCulled = false;

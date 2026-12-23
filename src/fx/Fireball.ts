@@ -89,7 +89,6 @@ export class Fireballs {
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
     this.mesh.renderOrder = 5;
-    this.mesh.userData.noAO = true;
     scene.add(this.mesh);
   }
 

@@ -1,6 +1,6 @@
 // Checks the people and the hero suit without a browser: body variants and their triangle
 // budgets, no NaN through walking, fleeing and being knocked down, and that the suit's
-// joints and damage zones are as PlayerVisual expects. Add --realistic for that look.
+// joints and damage zones are as PlayerVisual expects.
 import * as THREE from 'three';
 import { buildCityCollision, generateCity, makeSurfaceHeight } from '../src/world/City';
 import { BODIES, farGeometry, lookOf, Opt, Pedestrians } from '../src/world/Pedestrians';
@@ -10,7 +10,6 @@ import { restyleHero } from '../src/style/hero';
 import { installPainterlyShaders } from '../src/style/Painterly';
 import { G_CORE } from '../src/style/glsl';
 import { G_METAL } from '../src/style/metal';
-import { PAINTERLY } from '../src/style/Style';
 import { compileGLSL } from './glsl-cpu';
 
 let failed = 0;
@@ -22,29 +21,27 @@ const triangles = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.attr
 const finite = (a: ArrayLike<number>) => Array.from(a).every(Number.isFinite);
 
 // ---------------------------------------------------------------- bodies
-if (PAINTERLY) {
-  const near = BODIES.map((b) => b.geometry());
-  const counts = near.map(triangles);
-  check('five body types', near.length === 5);
-  check('near bodies are 1000 to 2500 triangles', counts.every((n) => n >= 1000 && n <= 2500), counts.join(', '));
-  const far = farGeometry();
-  check('the far figure is much cheaper', triangles(far) < 300, `${triangles(far)}`);
-  check('no NaN in the bodies', [...near, far].every((g) => finite(g.attributes.position.array) && finite(g.attributes.normal.array)));
-  // whatever a person can be given has to exist on their body
-  check(
-    'every hair style and accessory has geometry',
-    BODIES.every((b, i) => {
-      const tags = new Set<number>();
-      const info = near[i].attributes.aInfo;
-      for (let v = 0; v < info.count; v++) tags.add(info.getZ(v));
-      return Object.values([Opt.Short, Opt.Long, Opt.Pony, Opt.Bun, Opt.Curly, Opt.Hat, Opt.Bag, Opt.Pack, Opt.Extra]).every((o) => !((b.hairs | b.extras) & o) || tags.has(o));
-    }),
-  );
-  const looks = Array.from({ length: 2000 }, (_, i) => lookOf(i));
-  check('all body types are used', new Set(looks.map((l) => l.body)).size === BODIES.length);
-  check('people differ', new Set(looks.map((l) => `${l.body}/${l.show}`)).size > 30 && new Set(looks.map((l) => l.height.toFixed(2))).size > 8);
-  check('a person looks the same every time', JSON.stringify(lookOf(7)) === JSON.stringify(lookOf(7)));
-}
+const near = BODIES.map((b) => b.geometry());
+const counts = near.map(triangles);
+check('five body types', near.length === 5);
+check('near bodies are 1000 to 2500 triangles', counts.every((n) => n >= 1000 && n <= 2500), counts.join(', '));
+const farBody = farGeometry();
+check('the far figure is much cheaper', triangles(farBody) < 300, `${triangles(farBody)}`);
+check('no NaN in the bodies', [...near, farBody].every((g) => finite(g.attributes.position.array) && finite(g.attributes.normal.array)));
+// whatever a person can be given has to exist on their body
+check(
+  'every hair style and accessory has geometry',
+  BODIES.every((b, i) => {
+    const tags = new Set<number>();
+    const info = near[i].attributes.aInfo;
+    for (let v = 0; v < info.count; v++) tags.add(info.getZ(v));
+    return Object.values([Opt.Short, Opt.Long, Opt.Pony, Opt.Bun, Opt.Curly, Opt.Hat, Opt.Bag, Opt.Pack, Opt.Extra]).every((o) => !((b.hairs | b.extras) & o) || tags.has(o));
+  }),
+);
+const looks = Array.from({ length: 2000 }, (_, i) => lookOf(i));
+check('all body types are used', new Set(looks.map((l) => l.body)).size === BODIES.length);
+check('people differ', new Set(looks.map((l) => `${l.body}/${l.show}`)).size > 30 && new Set(looks.map((l) => l.height.toFixed(2))).size > 8);
+check('a person looks the same every time', JSON.stringify(lookOf(7)) === JSON.stringify(lookOf(7)));
 
 // ---------------------------------------------------------------- walking, fleeing, knocked down
 const layout = generateCity();
@@ -83,7 +80,7 @@ check('people are knocked down and get up', down > 0 && people.people.filter((p)
 run(6, at(), still); // the hero hovering: they stop to look
 check('no NaN walking, fleeing, knocked down or watching', bad === 0, `${bad}`);
 check('at most 12 draw calls for the crowd, shadows included', maxDraws > 0 && maxDraws <= 12, `${maxDraws}`);
-if (PAINTERLY) check('nobody is drawn twice', meshes().reduce((n, m) => n + m.count, 0) <= people.people.length);
+check('nobody is drawn twice', meshes().reduce((n, m) => n + m.count, 0) <= people.people.length);
 
 // ---------------------------------------------------------------- the suit
 const vscene = new THREE.Scene();
@@ -112,17 +109,15 @@ head.traverse((o) => {
   const m = o as THREE.Mesh;
   if (m.isMesh && /hero-(groove|stud)/.test((m.material as THREE.Material).customProgramCacheKey())) detail++;
 });
-check('fine detail only in the painterly look', PAINTERLY ? detail > 0 : detail === 0);
+check('the suit has its fine detail', detail > 0);
 
 // ---------------------------------------------------------------- the metal shader still compiles
-if (PAINTERLY) {
-  installPainterlyShaders();
-  try {
-    compileGLSL(G_CORE + G_METAL, {});
-    check('metal shader compiles', true);
-  } catch (e) {
-    check('metal shader compiles', false, (e as Error).message);
-  }
+installPainterlyShaders();
+try {
+  compileGLSL(G_CORE + G_METAL, {});
+  check('metal shader compiles', true);
+} catch (e) {
+  check('metal shader compiles', false, (e as Error).message);
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

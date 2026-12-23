@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makeArmorTextures } from './ArmorTextures';
-import { PAINTERLY } from '../style/Style';
 
 /**
  * The armored hero (our own suit design: candy-red shell, gold plates, white-blue
@@ -76,7 +75,7 @@ export function makeHeroMaterials(): HeroMaterials {
   const T = makeArmorTextures();
   if (T) {
     M.armor.normalMap = T.panelNormal;
-    M.armor.normalScale.setScalar(PAINTERLY ? 0.12 : 0.18);
+    M.armor.normalScale.setScalar(0.12);
     M.plate.normalMap = T.plateNormal;
     M.plate.normalScale.set(0.25, 0.25);
     M.accent.normalMap = T.plateNormal;
@@ -135,17 +134,12 @@ function addFinish(mat: THREE.MeshPhysicalMaterial) {
         `#include <metalnessmap_fragment>
         float brushed = fNoise(vFinUv * vec2(6.0, 260.0)) * 0.6 + fNoise(vFinUv * vec2(3.0, 90.0)) * 0.4;
         roughnessFactor = clamp(roughnessFactor + (vPvar - 0.5) * 0.1 + (brushed - 0.5) * 0.07, 0.05, 1.0);
-        ${
-          PAINTERLY
-            ? `// a light line on each plate's bevelled edge, a dark one just inside it
+        // a light line on each plate's bevelled edge, a dark one just inside it
         float bevel = step(1.5, vWear);
         float seam = smoothstep(0.72, 0.95, vWear) * (1.0 - bevel);
         diffuseColor.rgb *= (0.95 + 0.1 * vPvar) * (1.0 - seam * 0.3);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.55 + 0.07, bevel);
-        roughnessFactor = mix(roughnessFactor, 0.12, bevel);`
-            : `float seam = smoothstep(0.7, 1.0, vWear);
-        diffuseColor.rgb *= (0.96 + 0.08 * vPvar) * (1.0 - seam * 0.22);`
-        }
+        roughnessFactor = mix(roughnessFactor, 0.12, bevel);
         // --- battle damage, in layers as it builds up
         float dm = vDmg;
         vec2 dmgUv = vDmgP.xy + vDmgP.zz * 0.7;
@@ -410,7 +404,7 @@ export function plate(secs: Section[], opts: { a0?: number; a1?: number; off?: n
   const segs = opts.segs ?? Math.max(4, Math.round((28 * (a1 - a0)) / (Math.PI * 2)));
   const mid = asc[Math.floor(asc.length / 2)];
   const radius = (mid.w + mid.d) / 2 + off;
-  const ch = Math.min(PAINTERLY ? 0.0075 : 0.006, (y1 - y0) * 0.2); // chamfer size
+  const ch = Math.min(0.0075, (y1 - y0) * 0.2); // chamfer size
   const cha = closed ? 0 : Math.min(ch / radius, (a1 - a0) * 0.2);
   const R = asc.length;
   const C = segs + 1;
@@ -526,7 +520,7 @@ export function plate(secs: Section[], opts: { a0?: number; a1?: number; off?: n
   const merged = mergeGeometries([
     surface(outer, faceWear),
     surface(inner, () => 0.5),
-    ...strip(outer, rim, PAINTERLY ? 2 : 1), // chamfer
+    ...strip(outer, rim, 2), // chamfer
     ...strip(rim, inner), // side wall
   ])!;
   merged.setAttribute('pvar', new THREE.BufferAttribute(new Float32Array(merged.attributes.position.count).fill(Math.random()), 1));
@@ -898,16 +892,14 @@ export function buildPelvis(M: HeroMaterials): THREE.Group {
   }
   g.add(part(plate(slice(PELVIS, -0.165, -0.05), { a0: Math.PI - 0.85, a1: Math.PI + 0.85, off: 0.012 }), M.armor));
   g.add(part(hex(0.024, 0.012), M.accent, 0, -0.012, 0.126)); // buckle
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.ring(PELVIS, 0.027);
-    for (const sd of [-1, 1]) {
-      d.line(PELVIS, sd * 0.2, -0.158, sd * 0.44, -0.075, 0.0195);
-      d.studs(PELVIS, 0.022, [[sd * 1.15, -0.072], [sd * 1.82, -0.072], [sd * 0.4, -0.07]]);
-      for (const y of [-0.13, -0.112, -0.094]) d.line(PELVIS, sd * (Math.PI - 0.55), y, sd * (Math.PI - 0.22), y, 0.02, 0.0035);
-    }
-    d.addTo(g);
+  const d = new Detail(M);
+  d.ring(PELVIS, 0.027);
+  for (const sd of [-1, 1]) {
+    d.line(PELVIS, sd * 0.2, -0.158, sd * 0.44, -0.075, 0.0195);
+    d.studs(PELVIS, 0.022, [[sd * 1.15, -0.072], [sd * 1.82, -0.072], [sd * 0.4, -0.07]]);
+    for (const y of [-0.13, -0.112, -0.094]) d.line(PELVIS, sd * (Math.PI - 0.55), y, sd * (Math.PI - 0.22), y, 0.02, 0.0035);
   }
+  d.addTo(g);
   return g;
 }
 
@@ -951,7 +943,7 @@ export function buildTorso(M: HeroMaterials): TorsoHandles {
   c.add(part(plate(slice(TORSO, 0.06, 0.42), { a0: Math.PI - 0.09, a1: Math.PI + 0.09, off: 0.021 }), M.plate));
   c.add(part(plate(slice(TORSO, -0.02, 0.1), { a0: Math.PI - 0.7, a1: Math.PI + 0.7, off: 0.016 }), M.armor));
   // collar ring
-  c.add(part(plate(slice(TORSO, 0.43, 0.485), { off: PAINTERLY ? 0.0155 : 0.011 }), M.plate)); // (painterly: clear of the back plate)
+  c.add(part(plate(slice(TORSO, 0.43, 0.485), { off: 0.0155 }), M.plate)); // (clear of the back plate)
 
   // reactor: hex core of light in a dark well, two thin concentric rings over it, framed
   // by a raised gold hex ring with bolts
@@ -975,23 +967,21 @@ export function buildTorso(M: HeroMaterials): TorsoHandles {
     const [a0, a1] = s > 0 ? [Math.PI - 1.2, Math.PI - 0.55] : [Math.PI + 0.55, Math.PI + 1.2];
     airbrakes.push(hingedFlap(g, TORSO, 0.17, 0.39, a0, a1, 0.024, M.armor, 1.0, M.plate));
   }
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    for (const sd of [-1, 1]) {
-      // chest: a seam across each pectoral, fasteners at its corners
-      d.line(TORSO, sd * 0.46, 0.405, sd * 0.8, 0.3, 0.022);
-      d.line(TORSO, sd * 0.8, 0.3, sd * 1.3, 0.29, 0.022);
-      d.studs(TORSO, 0.022, [[sd * 0.5, 0.2], [sd * 1.2, 0.2], [sd * 1.2, 0.405]]);
-      // cooling slots over the ribs and high on the back
-      for (const y of [0.15, 0.175, 0.2]) d.line(TORSO, sd * 1.52, y, sd * 1.98, y + 0.022, 0.021, 0.007);
-      for (const y of [0.335, 0.36, 0.385]) d.line(TORSO, Math.PI + sd * 0.2, y, Math.PI + sd * 0.46, y + 0.012, 0.022, 0.0065);
-      d.line(TORSO, Math.PI + sd * 0.5, 0.07, Math.PI + sd * 0.34, 0.3, 0.022);
-      d.line(TORSO, Math.PI + sd * 0.34, 0.3, Math.PI + sd * 0.72, 0.42, 0.022);
-      d.studs(TORSO, 0.022, [[Math.PI + sd * 0.8, 0.075], [Math.PI + sd * 0.82, 0.415]]);
-    }
-    d.ring(TORSO, -0.026, 0.006);
-    d.addTo(c);
+  const d = new Detail(M);
+  for (const sd of [-1, 1]) {
+    // chest: a seam across each pectoral, fasteners at its corners
+    d.line(TORSO, sd * 0.46, 0.405, sd * 0.8, 0.3, 0.022);
+    d.line(TORSO, sd * 0.8, 0.3, sd * 1.3, 0.29, 0.022);
+    d.studs(TORSO, 0.022, [[sd * 0.5, 0.2], [sd * 1.2, 0.2], [sd * 1.2, 0.405]]);
+    // cooling slots over the ribs and high on the back
+    for (const y of [0.15, 0.175, 0.2]) d.line(TORSO, sd * 1.52, y, sd * 1.98, y + 0.022, 0.021, 0.007);
+    for (const y of [0.335, 0.36, 0.385]) d.line(TORSO, Math.PI + sd * 0.2, y, Math.PI + sd * 0.46, y + 0.012, 0.022, 0.0065);
+    d.line(TORSO, Math.PI + sd * 0.5, 0.07, Math.PI + sd * 0.34, 0.3, 0.022);
+    d.line(TORSO, Math.PI + sd * 0.34, 0.3, Math.PI + sd * 0.72, 0.42, 0.022);
+    d.studs(TORSO, 0.022, [[Math.PI + sd * 0.8, 0.075], [Math.PI + sd * 0.82, 0.415]]);
   }
+  d.ring(TORSO, -0.026, 0.006);
+  d.addTo(c);
   return { group: g, chest: c, fins: [], chestCore: core, airbrakes };
 }
 
@@ -1001,11 +991,9 @@ export function buildNeck(M: HeroMaterials): THREE.Group {
   // segmented neck rings
   g.add(part(plate(slice(NECK, 0.02, 0.05), { off: 0.006 }), M.armor));
   g.add(part(plate(slice(NECK, 0.065, 0.095), { off: 0.005 }), M.armor));
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.ring(NECK, 0.054, 0.004);
-    d.addTo(g);
-  }
+  const d = new Detail(M);
+  d.ring(NECK, 0.054, 0.004);
+  d.addTo(g);
   return g;
 }
 
@@ -1064,21 +1052,19 @@ export function buildHead(M: HeroMaterials): THREE.Group {
     h.add(part(new THREE.CylinderGeometry(0.03, 0.034, 0.01, 28).rotateZ(Math.PI / 2), M.plate, s * 0.101, -0.004, -0.008));
     h.add(part(new THREE.CylinderGeometry(0.018, 0.018, 0.012, 24).rotateZ(Math.PI / 2), M.accent, s * 0.104, -0.004, -0.008));
   }
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    for (const sd of [-1, 1]) {
-      // where the shell's panels meet: over the crown, round the back, along the jaw
-      d.line(HEAD, sd * 0.38, 0.108, sd * 0.62, 0.146, 0.001, 0.004);
-      d.line(HEAD, sd * 1.3, 0.09, sd * 2.5, 0.06, 0.001, 0.004);
-      d.line(HEAD, sd * 2.5, 0.06, sd * 2.7, -0.07, 0.001, 0.004);
-      d.line(HEAD, sd * 1.14, -0.105, sd * 1.9, -0.045, 0.001, 0.004);
-      // vents beside the mouth and behind the ears
-      for (const y of [-0.098, -0.084]) d.line(HEAD, sd * 0.56, y, sd * 0.86, y + 0.012, 0.0148, 0.005);
-      for (const y of [-0.048, -0.033]) d.line(HEAD, sd * 2.0, y, sd * 2.34, y, 0.001, 0.0055);
-      d.studs(HEAD, 0.019, [[sd * 0.95, 0.082], [sd * 0.93, -0.03]]);
-    }
-    d.addTo(h);
+  const d = new Detail(M);
+  for (const sd of [-1, 1]) {
+    // where the shell's panels meet: over the crown, round the back, along the jaw
+    d.line(HEAD, sd * 0.38, 0.108, sd * 0.62, 0.146, 0.001, 0.004);
+    d.line(HEAD, sd * 1.3, 0.09, sd * 2.5, 0.06, 0.001, 0.004);
+    d.line(HEAD, sd * 2.5, 0.06, sd * 2.7, -0.07, 0.001, 0.004);
+    d.line(HEAD, sd * 1.14, -0.105, sd * 1.9, -0.045, 0.001, 0.004);
+    // vents beside the mouth and behind the ears
+    for (const y of [-0.098, -0.084]) d.line(HEAD, sd * 0.56, y, sd * 0.86, y + 0.012, 0.0148, 0.005);
+    for (const y of [-0.048, -0.033]) d.line(HEAD, sd * 2.0, y, sd * 2.34, y, 0.001, 0.0055);
+    d.studs(HEAD, 0.019, [[sd * 0.95, 0.082], [sd * 0.93, -0.03]]);
   }
+  d.addTo(h);
   return g;
 }
 
@@ -1093,13 +1079,11 @@ export function buildUpperArm(M: HeroMaterials, side: number): THREE.Group {
   g.add(part(plate(slice(secs, -0.128, -0.113), { off: 0.036, t: 0.004 }), M.plate)); // gold edge
   g.add(part(plate(slice(secs, -0.235, -0.135), { off: 0.011 }), M.armor)); // bicep band
   g.add(part(plate(slice(secs, -0.305, -0.245), { a0: Math.PI - 0.95, a1: Math.PI + 0.95, off: 0.011 }), M.plate)); // elbow guard
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.ring(secs, -0.245);
-    d.studs(secs, 0.022, [[side * 1.2, -0.01], [side * 2.0, -0.01]]);
-    for (const y of [-0.205, -0.188, -0.171]) d.line(secs, side * 1.2, y, side * 1.9, y, 0.019, 0.0045);
-    d.addTo(g);
-  }
+  const d = new Detail(M);
+  d.ring(secs, -0.245);
+  d.studs(secs, 0.022, [[side * 1.2, -0.01], [side * 2.0, -0.01]]);
+  for (const y of [-0.205, -0.188, -0.171]) d.line(secs, side * 1.2, y, side * 1.9, y, 0.019, 0.0045);
+  d.addTo(g);
   return g;
 }
 
@@ -1116,15 +1100,13 @@ export function buildForearm(M: HeroMaterials, side: number): THREE.Group {
   g.add(part(plate(slice(FOREARM, -0.035, 0.012), { off: 0.013 }), M.armor));
   g.add(part(plate(slice(FOREARM, -0.255, -0.2), { off: 0.012 }), M.armor));
   g.add(part(plate(slice(FOREARM, -0.215, -0.202), { off: 0.016, t: 0.004 }), M.plate));
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.ring(FOREARM, -0.264);
-    d.ring(FOREARM, 0.014, 0.004);
-    for (const a of [1.05, 1.4, 1.75]) d.line(FOREARM, side * a, -0.178, side * a, -0.13, 0.025, 0.007);
-    d.line(FOREARM, side * 0.45, -0.085, side * 0.85, -0.17, 0.025);
-    d.studs(FOREARM, 0.024, [[side * 0.55, -0.05], [side * 2.15, -0.05], [side * 0.55, -0.175], [side * 2.15, -0.175]]);
-    d.addTo(g);
-  }
+  const d = new Detail(M);
+  d.ring(FOREARM, -0.264);
+  d.ring(FOREARM, 0.014, 0.004);
+  for (const a of [1.05, 1.4, 1.75]) d.line(FOREARM, side * a, -0.178, side * a, -0.13, 0.025, 0.007);
+  d.line(FOREARM, side * 0.45, -0.085, side * 0.85, -0.17, 0.025);
+  d.studs(FOREARM, 0.024, [[side * 0.55, -0.05], [side * 2.15, -0.05], [side * 0.55, -0.175], [side * 2.15, -0.175]]);
+  d.addTo(g);
   return g;
 }
 
@@ -1177,9 +1159,7 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
       j.position.set(0, y, k === 0 ? z : 0);
       parent.add(j);
       const rr = r * (1 - k * 0.06);
-      const segment = PAINTERLY
-        ? new RoundedBoxGeometry(rr * 1.95, len * 0.94, rr * 1.8, 2, rr * 0.55).translate(0, -len / 2, 0)
-        : new THREE.CapsuleGeometry(rr, len - r, 3, 8).translate(0, -len / 2, 0);
+      const segment = new RoundedBoxGeometry(rr * 1.95, len * 0.94, rr * 1.8, 2, rr * 0.55).translate(0, -len / 2, 0);
       j.add(part(segment, M.armor));
       if (k === 0) j.add(part(rbox(0.012, 0.014, 0.017, 0.004), M.plate, side * 0.006, -0.012, 0)); // knuckle cap
       chain.push(j);
@@ -1201,13 +1181,11 @@ export function buildHand(M: HeroMaterials, side: number): HandHandles {
   t1.add(part(new THREE.CapsuleGeometry(0.0105, 0.016, 3, 8).translate(0, -0.013, 0), M.armor));
   thumb.push(t0, t1);
   fingers.push(thumb);
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.stud.push(new RoundedBoxGeometry(0.008, 0.013, 0.078, 1, 0.003).translate(side * 0.026, -0.074, 0.001));
-    for (const z of [-0.013, 0.013]) d.groove.push(new THREE.BoxGeometry(0.002, 0.034, 0.005).translate(side * 0.0275, -0.04, z));
-    d.seam.push(new THREE.BoxGeometry(0.002, 0.004, 0.05).translate(side * 0.0275, -0.018, 0));
-    d.addTo(g);
-  }
+  const d = new Detail(M);
+  d.stud.push(new RoundedBoxGeometry(0.008, 0.013, 0.078, 1, 0.003).translate(side * 0.026, -0.074, 0.001));
+  for (const z of [-0.013, 0.013]) d.groove.push(new THREE.BoxGeometry(0.002, 0.034, 0.005).translate(side * 0.0275, -0.04, z));
+  d.seam.push(new THREE.BoxGeometry(0.002, 0.004, 0.05).translate(side * 0.0275, -0.018, 0));
+  d.addTo(g);
   return { group: g, fingers, palm };
 }
 
@@ -1225,16 +1203,14 @@ export function buildThigh(M: HeroMaterials, side: number): { group: THREE.Group
   g.add(part(plate(slice(THIGH, -0.27, -0.08), { a0: i0, a1: i1, off: 0.012 }), M.armor));
   // air brake over the hamstring plate
   const airbrake = hingedFlap(g, THIGH, -0.28, -0.1, Math.PI - 0.55, Math.PI + 0.55, 0.022, M.armor, 0.85, M.plate);
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.ring(THIGH, -0.39);
-    d.line(THIGH, side * 0.25, -0.05, side * 0.25, -0.2, 0.021);
-    d.line(THIGH, side * 0.25, -0.2, side * 0.8, -0.27, 0.021);
-    d.line(THIGH, side * -0.5, -0.11, side * 0.25, -0.13, 0.021);
-    d.studs(THIGH, 0.02, [[side * -0.5, -0.05], [side * 0.9, -0.05], [side * -0.5, -0.305], [side * 0.9, -0.305]]);
-    d.studs(THIGH, 0.025, [[-0.65, -0.39], [0.65, -0.39]]);
-    d.addTo(g);
-  }
+  const d = new Detail(M);
+  d.ring(THIGH, -0.39);
+  d.line(THIGH, side * 0.25, -0.05, side * 0.25, -0.2, 0.021);
+  d.line(THIGH, side * 0.25, -0.2, side * 0.8, -0.27, 0.021);
+  d.line(THIGH, side * -0.5, -0.11, side * 0.25, -0.13, 0.021);
+  d.studs(THIGH, 0.02, [[side * -0.5, -0.05], [side * 0.9, -0.05], [side * -0.5, -0.305], [side * 0.9, -0.305]]);
+  d.studs(THIGH, 0.025, [[-0.65, -0.39], [0.65, -0.39]]);
+  d.addTo(g);
   return { group: g, airbrake };
 }
 
@@ -1257,18 +1233,16 @@ export function buildShin(M: HeroMaterials): ShinHandles {
   const f = part(rbox(0.07, 0.15, 0.014, 0.006, 0.8), M.armor, 0, -0.075, -0.004);
   flap.add(f);
   g.add(flap);
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    d.ring(SHIN, 0.0);
-    d.line(SHIN, 0, -0.04, 0, -0.17, 0.024, 0.005);
-    for (const sd of [-1, 1]) {
-      d.line(SHIN, sd * 0.95, -0.03, sd * 0.45, -0.17, 0.024);
-      for (const y of [-0.27, -0.25, -0.23]) d.line(SHIN, sd * 0.35, y, sd * 0.85, y + 0.012, 0.021, 0.0055);
-      d.studs(SHIN, 0.023, [[sd * 1.1, -0.04], [sd * 0.95, -0.185]]);
-    }
-    d.ring(SHIN, -0.306, 0.004, 0.012);
-    d.addTo(g);
+  const d = new Detail(M);
+  d.ring(SHIN, 0.0);
+  d.line(SHIN, 0, -0.04, 0, -0.17, 0.024, 0.005);
+  for (const sd of [-1, 1]) {
+    d.line(SHIN, sd * 0.95, -0.03, sd * 0.45, -0.17, 0.024);
+    for (const y of [-0.27, -0.25, -0.23]) d.line(SHIN, sd * 0.35, y, sd * 0.85, y + 0.012, 0.021, 0.0055);
+    d.studs(SHIN, 0.023, [[sd * 1.1, -0.04], [sd * 0.95, -0.185]]);
   }
+  d.ring(SHIN, -0.306, 0.004, 0.012);
+  d.addTo(g);
   return { group: g, flap };
 }
 
@@ -1290,48 +1264,15 @@ export function buildBoot(M: HeroMaterials): BootHandles {
   const sole = new THREE.Object3D();
   sole.position.set(0, -0.094, 0.01);
   g.add(sole);
-  if (PAINTERLY) {
-    const d = new Detail(M);
-    // the thruster's own light spills round its rim
-    d.seam.push(new THREE.TorusGeometry(0.041, 0.0028, 4, 20).rotateX(Math.PI / 2).translate(0, -0.091, 0.01));
-    for (const sd of [-1, 1]) {
-      d.seam.push(new THREE.BoxGeometry(0.003, 0.006, 0.12).translate(sd * 0.046, -0.076, 0.05));
-      d.stud.push(new THREE.CylinderGeometry(0.014, 0.014, 0.008, 8).rotateZ(Math.PI / 2).translate(sd * 0.052, -0.028, -0.005));
-    }
-    d.addTo(g);
+  const d = new Detail(M);
+  // the thruster's own light spills round its rim
+  d.seam.push(new THREE.TorusGeometry(0.041, 0.0028, 4, 20).rotateX(Math.PI / 2).translate(0, -0.091, 0.01));
+  for (const sd of [-1, 1]) {
+    d.seam.push(new THREE.BoxGeometry(0.003, 0.006, 0.12).translate(sd * 0.046, -0.076, 0.05));
+    d.stud.push(new THREE.CylinderGeometry(0.014, 0.014, 0.008, 8).rotateZ(Math.PI / 2).translate(sd * 0.052, -0.028, -0.005));
   }
+  d.addTo(g);
   return { group: g, sole };
-}
-
-/**
- * A small sky to reflect in the armor: blue above, bright haze at the horizon,
- * dark city-colored ground below, and the sun. Prefiltered for PBR reflections.
- */
-export function makeSkyEnvironment(renderer: THREE.WebGLRenderer, sunDir: THREE.Vector3): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = new THREE.Scene();
-  const geo = new THREE.SphereGeometry(10, 48, 24);
-  const cols: number[] = [];
-  const zenith = new THREE.Color(0x4f86c6);
-  const horizon = new THREE.Color(0xe4eef6);
-  const ground = new THREE.Color(0x3b3833);
-  const groundHaze = new THREE.Color(0x8d8a84);
-  const c = new THREE.Color();
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const t = pos.getY(i) / 10;
-    if (t >= 0) c.copy(horizon).lerp(zenith, Math.pow(t, 0.5));
-    else c.copy(groundHaze).lerp(ground, Math.pow(-t, 0.4));
-    cols.push(c.r, c.g, c.b);
-  }
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  env.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
-  const sun = new THREE.Mesh(new THREE.SphereGeometry(0.7, 16, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(30, 27, 22) }));
-  sun.position.copy(sunDir).multiplyScalar(9);
-  env.add(sun);
-  const tex = pmrem.fromScene(env, 0.01).texture;
-  pmrem.dispose();
-  return tex;
 }
 
 // ------------------------------------------------------------------ loadout modules

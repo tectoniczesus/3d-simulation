@@ -15,7 +15,6 @@ import { G_METAL } from '../src/style/metal';
 import { restyleHero } from '../src/style/hero';
 import { buildHarbor } from '../src/style/Harbor';
 import { Traffic } from '../src/world/Traffic';
-import { PAINTERLY } from '../src/style/Style';
 import { buildDressing, dressCity } from '../src/style/Dressing';
 import { FIREBALL_FRAG } from '../src/fx/Fireball';
 import { compileGLSL } from './glsl-cpu';
@@ -26,7 +25,6 @@ const check = (name: string, ok: boolean, info = '') => {
   if (!ok) failed++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? ` - ${info}` : ''}`);
 };
-check('painterly is the default look', PAINTERLY);
 
 const before = generateCity();
 const layout = generateCity();
@@ -61,7 +59,7 @@ buildHarbor(scene, layout.landHalf, city.props.mats);
 new Traffic(scene, layout, city.props.mats);
 restyleCity(scene, layout, city);
 restyleHero(visual.root);
-new Sun(scene, new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world, false).setupMaterials(scene);
+new Sun(scene, new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500)).setupMaterials(scene);
 
 // ---------------------------------------------------------------- shaders, as assembled
 /** what three provides around our code in a fragment shader */

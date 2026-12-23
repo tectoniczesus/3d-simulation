@@ -18,17 +18,29 @@ canvas {
   display: block;
 }
 
+/* a thin cross with a gap in the middle */
 .crosshair {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 6px;
-  height: 6px;
-  margin: -3px 0 0 -3px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  background:
+    linear-gradient(#fff, #fff) 50% 0 / 2px 6px no-repeat,
+    linear-gradient(#fff, #fff) 50% 100% / 2px 6px no-repeat,
+    linear-gradient(#fff, #fff) 0 50% / 6px 2px no-repeat,
+    linear-gradient(#fff, #fff) 100% 50% / 6px 2px no-repeat;
+  filter: drop-shadow(0 0 1px #1a1a2e);
   pointer-events: none;
+}
+
+/* white text with a dark outline, no panels behind it */
+.stats,
+.message,
+.debug {
+  color: #fff;
+  text-shadow: 1px 0 #1a1a2e, -1px 0 #1a1a2e, 0 1px #1a1a2e, 0 -1px #1a1a2e, 1px 1px #1a1a2e, -1px -1px #1a1a2e, 1px -1px #1a1a2e, -1px 1px #1a1a2e;
 }
 
 .stats {
@@ -37,12 +49,11 @@ canvas {
   bottom: 20px;
   font-size: 14px;
   line-height: 1.4;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
   pointer-events: none;
 }
 
 .stats .speed {
-  font-size: 40px;
+  font-size: 28px;
   font-weight: 700;
 }
 
@@ -58,9 +69,8 @@ canvas {
   top: 62%;
   transform: translateX(-50%);
   padding: 6px 14px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.5);
   font-size: 15px;
+  font-weight: 600;
   opacity: 0;
   transition: opacity 0.3s;
   pointer-events: none;
@@ -84,8 +94,7 @@ canvas {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(8, 12, 20, 0.55);
-  backdrop-filter: blur(3px);
+  background: rgba(42, 36, 64, 0.45);
   cursor: pointer;
 }
 
@@ -93,7 +102,7 @@ canvas {
   text-align: center;
   padding: 28px 40px;
   border-radius: 14px;
-  background: rgba(15, 20, 32, 0.85);
+  background: rgba(42, 36, 64, 0.88);
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
 }
 
@@ -101,7 +110,7 @@ canvas {
   margin: 0;
   font-size: 44px;
   letter-spacing: 2px;
-  color: #3fd0c9;
+  color: #ffd27a;
 }
 
 .panel .sub {
@@ -126,19 +135,19 @@ canvas {
   font-size: 18px;
   border: 0;
   border-radius: 8px;
-  background: #1f8a8c;
+  background: #c8402e;
   color: #fff;
   cursor: pointer;
 }
 
 .play:hover {
-  background: #26a6a8;
+  background: #d9553f;
 }
 
 .stats .mach {
-  font-size: 18px;
+  font-size: 15px;
   font-weight: 700;
-  color: #7ff0ff;
+  color: #ffe7b0;
 }
 
 .stats .stall {
@@ -350,54 +359,4 @@ canvas {
   border-color: rgba(150, 230, 255, 0.8);
   font-weight: 600;
   padding: 8px 18px;
-}
-
-/* painterly style (DESIGN.md): full-resolution white text with a dark outline, no panels */
-.painterly .stats,
-.painterly .message,
-.painterly .debug {
-  color: #fff;
-  text-shadow: 1px 0 #1a1a2e, -1px 0 #1a1a2e, 0 1px #1a1a2e, 0 -1px #1a1a2e, 1px 1px #1a1a2e, -1px -1px #1a1a2e, 1px -1px #1a1a2e, -1px 1px #1a1a2e;
-}
-.painterly .message {
-  background: none;
-  font-weight: 600;
-}
-.painterly .stats .speed {
-  font-size: 28px;
-}
-.painterly .stats .mach {
-  font-size: 15px;
-  color: #ffe7b0;
-}
-/* a thin cross with a gap in the middle */
-.painterly .crosshair {
-  width: 18px;
-  height: 18px;
-  margin: -9px 0 0 -9px;
-  border-radius: 0;
-  box-shadow: none;
-  background:
-    linear-gradient(#fff, #fff) 50% 0 / 2px 6px no-repeat,
-    linear-gradient(#fff, #fff) 50% 100% / 2px 6px no-repeat,
-    linear-gradient(#fff, #fff) 0 50% / 6px 2px no-repeat,
-    linear-gradient(#fff, #fff) 100% 50% / 6px 2px no-repeat;
-  filter: drop-shadow(0 0 1px #1a1a2e);
-}
-.painterly .charge div {
-  background: #ffd27a;
-  box-shadow: none;
-}
-.painterly .overlay {
-  background: rgba(42, 36, 64, 0.45);
-  backdrop-filter: none;
-}
-.painterly .panel {
-  background: rgba(42, 36, 64, 0.88);
-}
-.painterly .panel h1 {
-  color: #ffd27a;
-}
-.painterly .play {
-  background: #c8402e;
 }

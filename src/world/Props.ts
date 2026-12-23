@@ -1,7 +1,6 @@
-import { PAINTERLY, SMOOTH } from '../style/Style';
+import { SMOOTH } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { CONFIG } from '../config';
 import type { AABB } from './Collision';
 import type { CityLayout } from './City';
@@ -66,11 +65,11 @@ const SIG_RED = 6;
 const SIG_AMBER = 7;
 const SIG_GREEN = 8;
 export const BEACON = 9;
-/** lit signs, in their own colours (painterly look only) */
+/** lit signs, in their own colours */
 export const NEON = 10;
-/** a vehicle's second colour, worked out from its paint (painterly look only) */
+/** a vehicle's second colour, worked out from its paint */
 export const TRIM = 11;
-/** tail lights, brighter while braking (painterly look only) */
+/** tail lights, brighter while braking */
 export const TAIL = 12;
 
 /** car models: length, width, height (for collision) */
@@ -323,67 +322,6 @@ export const box = (w: number, h: number, d: number, x: number, y: number, z: nu
 export const cyl = (r0: number, r1: number, h: number, seg: number, x: number, y: number, z: number) =>
   new THREE.CylinderGeometry(r0, r1, h, seg).translate(x, y, z);
 
-function carGeometry(v: number, low: boolean) {
-  if (PAINTERLY) return paintedCar(v, low);
-  const S = [
-    { b0: 0.3, b1: 0.92, c1: 1.42, cl: 2.4, cz: -0.15, ct: 0.6, r: 0.33 },
-    { b0: 0.42, b1: 1.15, c1: 1.82, cl: 2.9, cz: -0.3, ct: 0.82, r: 0.38 },
-    { b0: 0.3, b1: 0.92, c1: 1.45, cl: 2.2, cz: -0.4, ct: 0.78, r: 0.31 },
-    { b0: 0.38, b1: 1.1, c1: 2.25, cl: 3.9, cz: -0.55, ct: 0.92, r: 0.36 },
-    { b0: 0.3, b1: 0.92, c1: 1.42, cl: 2.4, cz: -0.15, ct: 0.6, r: 0.33 },
-  ][v];
-  const { L, W } = CAR_DIMS[v];
-  const parts: THREE.BufferGeometry[] = [];
-  if (low) {
-    parts.push(part(box(W, S.b1 - S.r * 0.6, L, 0, (S.b1 + S.r * 0.6) / 2, 0), 0xffffff, PAINT));
-    parts.push(part(box(W * 0.86, S.c1 - S.b1, S.cl * (1 + S.ct) * 0.5, 0, (S.b1 + S.c1) / 2, S.cz), 0x0b1015, GLASS));
-    return merge(parts);
-  }
-  // body with rounded edges
-  parts.push(part(new RoundedBoxGeometry(W, S.b1 - S.b0, L, 1, 0.13).translate(0, (S.b0 + S.b1) / 2, 0), 0xffffff, PAINT));
-  // cabin: glass, tapering toward the roof (windscreen and rear window raked)
-  const cab = new THREE.BoxGeometry(W * 0.88, S.c1 - S.b1, S.cl, 1, 1, 1);
-  const pos = cab.getAttribute('position') as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    if (pos.getY(i) > 0) {
-      pos.setX(i, pos.getX(i) * 0.86);
-      pos.setZ(i, pos.getZ(i) * S.ct - S.cl * 0.04);
-    }
-  }
-  cab.computeVertexNormals();
-  const van = v === 3;
-  parts.push(part(cab.translate(0, (S.b1 + S.c1) / 2, S.cz), van ? 0xffffff : 0x0b1015, van ? PAINT : GLASS));
-  if (van) {
-    // vans: painted box with a windscreen and side windows up front
-    parts.push(part(box(W * 0.8, (S.c1 - S.b1) * 0.55, 0.06, 0, S.b1 + (S.c1 - S.b1) * 0.62, S.cz + S.cl * 0.46), 0x0b1015, GLASS));
-    for (const sx of [-1, 1]) parts.push(part(box(0.04, (S.c1 - S.b1) * 0.45, 1.0, sx * W * 0.445, S.b1 + (S.c1 - S.b1) * 0.62, S.cz + S.cl * 0.3), 0x0b1015, GLASS));
-  } else {
-    parts.push(part(box(W * 0.88 * 0.86, 0.05, S.cl * S.ct * 0.97, 0, S.c1 + 0.02, S.cz - S.cl * 0.04), 0xffffff, PAINT)); // roof
-  }
-  // wheels: tyres and hubs
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const x = sx * (W / 2 - 0.13);
-      const z = sz * (L / 2 - S.r - 0.42);
-      parts.push(part(new THREE.CylinderGeometry(S.r, S.r, 0.24, 10).rotateZ(Math.PI / 2).translate(x, S.r, z), 0x0e0e0f, MATTE));
-      parts.push(part(new THREE.CylinderGeometry(S.r * 0.58, S.r * 0.58, 0.26, 8).rotateZ(Math.PI / 2).translate(x, S.r, z), 0x9a9ea3, METAL));
-      // dark wheel arch
-      parts.push(part(box(0.05, S.r * 0.7, S.r * 2.3, sx * (W / 2 + 0.005), S.b0 + S.r * 0.3, z), 0x111214, MATTE));
-    }
-  }
-  // lights, grille, bumpers, mirrors
-  for (const sx of [-1, 1]) {
-    parts.push(part(box(0.36, 0.12, 0.06, sx * (W / 2 - 0.32), S.b1 - 0.16, L / 2), 0xfff1dc, LAMP));
-    parts.push(part(box(0.38, 0.12, 0.06, sx * (W / 2 - 0.26), S.b1 - 0.14, -L / 2), 0xb3121a, LAMP));
-    parts.push(part(box(0.1, 0.08, 0.18, sx * (W / 2 + 0.07), S.b1 + 0.12, S.cz + S.cl * 0.42), 0xffffff, PAINT));
-  }
-  parts.push(part(box(W * 0.42, 0.16, 0.05, 0, S.b1 - 0.24, L / 2 + 0.005), 0x141516, MATTE));
-  parts.push(part(box(W * 1.01, 0.17, 0.2, 0, S.b0 + 0.08, L / 2 - 0.05), 0x1d1e21, MATTE));
-  parts.push(part(box(W * 1.01, 0.17, 0.2, 0, S.b0 + 0.08, -L / 2 + 0.05), 0x1d1e21, MATTE));
-  if (v === 4) parts.push(part(box(0.62, 0.17, 0.26, 0, S.c1 + 0.13, S.cz), 0xfff3c4, LAMP)); // taxi sign
-  return merge(parts);
-}
-
 /** cheap deterministic noise for lumpy foliage */
 function lump(x: number, y: number, z: number) {
   const s = Math.sin(x * 3.1 + y * 1.7) * Math.cos(z * 2.3 - y * 2.9) + Math.sin(x * 7.3 - z * 5.1 + y * 4.7) * 0.5;
@@ -418,7 +356,7 @@ function foliageBlob(r: number, x: number, y: number, z: number, dark: number, l
   return g;
 }
 
-/** painterly: sprays of leaves standing out from a canopy, so its outline isn't a smooth lump */
+/** sprays of leaves standing out from a canopy, so its outline isn't a smooth lump */
 function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: number) {
   const pos: number[] = [];
   const nor: number[] = [];
@@ -500,16 +438,16 @@ function treeGeometry(kind: 'tree' | 'oak' | 'pine', low: boolean) {
     [0.1, 2.4, 0.1, 0.95],
   ];
   for (const [x, y, z, r] of blobs) {
-    parts.push(foliageBlob(r * k, x * k, th + y * k, z * k, 0x2a461b, 0x7aa04a, th - 0.2, th + 3.6 * k, PAINTERLY && SMOOTH ? 2 : 1));
-    if (PAINTERLY && SMOOTH) parts.push(leafSprays(r * k, x * k, th + y * k, z * k, th - 0.2, th + 3.6 * k));
+    parts.push(foliageBlob(r * k, x * k, th + y * k, z * k, 0x2a461b, 0x7aa04a, th - 0.2, th + 3.6 * k, SMOOTH ? 2 : 1));
+    if (SMOOTH) parts.push(leafSprays(r * k, x * k, th + y * k, z * k, th - 0.2, th + 3.6 * k));
   }
   return merge(parts);
 }
 
-// painterly: poles and arms are drawn thicker, so they never get thinner than a pixel nearby
-const THICK = PAINTERLY ? (SMOOTH ? 1.4 : 1.9) : 1;
-/** painterly: things vanish into the low-res haze much sooner */
-const REACH = PAINTERLY && !SMOOTH ? 0.6 : 1;
+// poles and arms are drawn thicker, so they never get thinner than a pixel nearby
+const THICK = SMOOTH ? 1.4 : 1.9;
+/** with big pixels, things vanish into the haze much sooner */
+const REACH = SMOOTH ? 1 : 0.6;
 
 function signalGeometry() {
   const parts: THREE.BufferGeometry[] = [];
@@ -517,7 +455,6 @@ function signalGeometry() {
   parts.push(part(cyl(0.2, 0.26, 0.4, 10, 0, 0.2, 0), metal, METAL));
   parts.push(part(cyl(0.09 * THICK, 0.12 * THICK, 5.6, 8, 0, 2.8, 0), metal, METAL));
   parts.push(part(new THREE.CylinderGeometry(0.06 * THICK, 0.08 * THICK, 6.0, 6).rotateZ(Math.PI / 2).translate(3.0, 5.45, 0), metal, METAL));
-  if (!PAINTERLY) parts.push(part(new THREE.CylinderGeometry(0.02, 0.02, 2.4, 4).rotateZ(-0.6).translate(0.95, 4.8, 0), metal, METAL));
   // a head hanging from the arm over the lanes, and one on the pole
   const head = (x: number, y: number, z: number) => {
     parts.push(part(box(0.62, 1.32, 0.04, x, y, z - 0.17), 0x101112, MATTE)); // backplate
@@ -708,7 +645,8 @@ function propMaterial(time: { value: number }, wind = false) {
         varying vec3 vInst;
         uniform float uTime;
         uniform vec4 uWash;
-        ${PAINTERLY ? 'attribute float aBrake;\n        varying float vBrake;' : ''}`,
+        attribute float aBrake;
+        varying float vBrake;`,
       )
       .replace(
         '#include <color_vertex>',
@@ -717,7 +655,7 @@ function propMaterial(time: { value: number }, wind = false) {
           vColor.rgb = color.rgb;
         #endif
         vKind = aKind;
-        ${PAINTERLY ? 'vBrake = aBrake; // (0 where a mesh has none: parked cars)' : ''}
+        vBrake = aBrake; // (0 where a mesh has none: parked cars)
         vInst = vec3(1.0);
         #ifdef USE_INSTANCING_COLOR
           vInst = instanceColor.rgb;
@@ -753,46 +691,6 @@ function propMaterial(time: { value: number }, wind = false) {
             }
           }
         #endif`,
-      );
-    sh.fragmentShader = sh.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        varying float vKind;
-        varying vec3 vInst;
-        uniform float uTime;`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        int pk = int(vKind + 0.5);
-        float pEmit = 0.0;
-        if (pk == 3) pEmit = 0.7;
-        if (pk == 5) pEmit = 0.04; // light through the leaves
-        if (pk >= 6 && pk <= 8) {
-          // traffic lights: 24 s cycle, the two directions half a cycle apart
-          float t = mod(uTime + (vInst.r > 0.5 ? 12.0 : 0.0), 24.0);
-          int on = t < 10.0 ? 8 : t < 12.5 ? 7 : 6;
-          bool lit = pk == on;
-          diffuseColor.rgb *= lit ? 1.0 : 0.18;
-          pEmit = lit ? 7.0 : 0.0;
-        }
-        if (pk == 9) pEmit = step(0.7, fract(uTime * 0.6 + vInst.g * 0.3)) * 12.0; // aviation beacon`,
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        roughnessFactor = pk == 0 ? 0.3 : pk == 1 ? 0.05 : pk == 2 ? 0.85 : pk == 4 ? 0.35 : pk == 5 ? 0.8 : 0.3;`,
-      )
-      .replace(
-        '#include <metalnessmap_fragment>',
-        `#include <metalnessmap_fragment>
-        metalnessFactor = pk == 0 ? 0.55 : pk == 1 ? 0.9 : pk == 4 ? 0.85 : 0.0;`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += diffuseColor.rgb * pEmit;`,
       );
   };
   mat.customProgramCacheKey = () => (wind ? 'props-wind' : 'props');
@@ -895,8 +793,8 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     const list = by.get(key);
     if (list?.length) sets.push(new ChunkedSet(scene, hi, lo, m, items(list), hiR * REACH, loR * REACH, shadows));
   };
-  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), PAINTERLY && SMOOTH && t !== 'pine' ? 90 : 200, 1300, true, windMat);
-  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, carGeometry(v, false), carGeometry(v, true), 160, 650, true);
+  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), SMOOTH && t !== 'pine' ? 90 : 200, 1300, true, windMat);
+  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, paintedCar(v, false), paintedCar(v, true), 160, 650, true);
   set('signal', signalGeometry(), null, 320, 0, true);
   set('bench', benchGeometry(), null, 130, 0, false);
   set('hydrant', hydrantGeometry(), null, 110, 0, false);
@@ -906,7 +804,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, PAINTERLY && !SMOOTH ? 170 : 500, 0, true));
+  sets.push(new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, SMOOTH ? 500 : 170, 0, true));
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];
@@ -919,37 +817,12 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     scene.add(landmarks);
   }
 
-  // the lighthouse beam: two long faint cones sweeping round
-  const beams: THREE.Object3D[] = [];
-  for (const p of layout.props) {
-    if (p.kind !== 'lighthouse' || PAINTERLY) continue;
-    const pivot = new THREE.Object3D();
-    pivot.position.set(p.x, 21.4, p.z);
-    const cone = new THREE.ConeGeometry(9, 160, 24, 1, true).translate(0, -80, 0).rotateZ(Math.PI / 2);
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xfff1c8,
-      transparent: true,
-      opacity: 0.07,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      fog: false,
-    });
-    const a = new THREE.Mesh(cone, beamMat);
-    const b = new THREE.Mesh(cone, beamMat);
-    b.rotation.y = Math.PI;
-    pivot.add(a, b);
-    scene.add(pivot);
-    beams.push(pivot);
-  }
-
   return {
     landmarks,
     mats: { still: mat, wind: windMat } as PropMaterials,
     update(t: number, cam: THREE.Vector3) {
       time.value = t;
       for (const s of sets) s.update(cam);
-      for (const b of beams) b.rotation.y = t * 0.6;
     },
   };
 }

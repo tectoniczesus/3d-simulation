@@ -4,7 +4,6 @@ import { World, WATER_Y, type AABB } from './Collision';
 import { Ocean } from './Ocean';
 import { curbBox, lampBox, lampSpots, makeRoadMaterial, makeSidewalks } from './Streets';
 import { buildPropMeshes, generateStreetProps, propBoxes, type Prop } from './Props';
-import { reflectable } from '../fx/Reflections';
 
 export interface Building {
   box: AABB;
@@ -302,19 +301,9 @@ export function makeGlassUniforms(): GlassUniforms {
 }
 
 /**
- * Facades, drawn in the building shader from world position (no textures, any size):
- *  - glass towers (style 2): mirror-coated curtain walls between aluminium mullions,
- *    with dark spandrel glass between floors
- *  - brick (0) and concrete (1): punched windows with stone sills and lintels, rain
- *    streaks, brick coursing up close, a darker stone base storey and a cornice
- *  - shop windows at street level
- *  - behind every window a room (interior mapping): walls, floor, ceiling lights,
- *    a desk, seen in the right perspective as you move; some have blinds down,
- *    about half have the lights on
- *  - windows inside a shock-wave hit (uShatter) are broken out: a dark hole into the
- *    room with jagged glass left in the frame
- * The grid fades to its average when windows shrink below a pixel, so distant
- * towers don't shimmer.
+ * What the facade shader needs at every pixel: the world position, the building's box,
+ * style and seed, and whether a blast reached it. The facades themselves are drawn by
+ * restyleCity (style/Painterly.ts).
  */
 function addFacades(mat: THREE.MeshStandardMaterial, glass: GlassUniforms) {
   mat.onBeforeCompile = (shader) => {
@@ -345,276 +334,6 @@ function addFacades(mat: THREE.MeshStandardMaterial, glass: GlassUniforms) {
         vBroken = aBroken;
         vCenter = (fm * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         vSize = vec3(length(fm[0].xyz), length(fm[1].xyz), length(fm[2].xyz));`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform vec4 uShatter[${SHATTER_N}];
-        uniform vec4 uShatterT[${SHATTER_N / 4}];
-        uniform float uGlassTime;
-        uniform float uShockSpeed;
-        varying float vBroken;
-        varying vec3 vFW;
-        varying vec3 vFN;
-        varying float vStyle;
-        varying float vSeed;
-        varying vec3 vCenter;
-        varying vec3 vSize;
-        float fHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float fNoise(vec2 p) {
-          vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(fHash(i), fHash(i + vec2(1.0, 0.0)), f.x), mix(fHash(i + vec2(0.0, 1.0)), fHash(i + vec2(1.0, 1.0)), f.x), f.y);
-        }
-        // soft-edged box mask, antialiased by the pixel footprint aa
-        float fBox(vec2 f, vec2 lo, vec2 hi, vec2 aa) {
-          vec2 m = smoothstep(lo - aa, lo + aa, f) * (1.0 - smoothstep(hi - aa, hi + aa, f));
-          return m.x * m.y;
-        }
-        // light coming out of a room seen through a window: p0 = entry point on the
-        // window (x across, y up, z = 0), d = view direction (z into the room)
-        vec3 fRoom(vec3 p0, vec3 d, vec3 size, float rnd, float lit) {
-          vec3 dd = vec3(abs(d.x) < 1e-4 ? 1e-4 : d.x, abs(d.y) < 1e-4 ? 1e-4 : d.y, max(d.z, 1e-4));
-          float tx = dd.x > 0.0 ? (size.x - p0.x) / dd.x : -p0.x / dd.x;
-          float ty = dd.y > 0.0 ? (size.y - p0.y) / dd.y : -p0.y / dd.y;
-          float tz = (size.z - p0.z) / dd.z;
-          float t = min(min(tx, ty), tz);
-          vec3 hp = p0 + dd * t;
-          vec3 wallC = mix(vec3(0.78, 0.75, 0.69), vec3(0.62, 0.68, 0.74), step(0.5, fract(rnd * 3.7))) * (0.75 + 0.35 * fract(rnd * 7.3));
-          vec3 col;
-          if (t == ty) {
-            if (dd.y < 0.0) {
-              col = fract(rnd * 3.1) > 0.5
-                ? vec3(0.36, 0.22, 0.12) * (0.8 + 0.2 * fNoise(hp.xz * vec2(9.0, 0.7)))
-                : vec3(0.2, 0.21, 0.23) * (0.9 + 0.1 * fNoise(hp.xz * 6.0));
-            } else {
-              vec2 cp = fract(hp.xz / vec2(1.6, 1.8));
-              float panel = fBox(cp, vec2(0.3), vec2(0.7), vec2(0.03));
-              col = vec3(0.8) + panel * lit * vec3(5.0, 4.7, 4.2);
-            }
-          } else if (t == tx) {
-            col = wallC * 0.8;
-          } else {
-            col = wallC;
-            float pic = fBox(vec2(hp.x / size.x, hp.y / size.y), vec2(0.36, 0.38), vec2(0.64, 0.62), vec2(0.01));
-            col = mix(col, vec3(0.18, 0.24, 0.3) * (0.5 + fract(rnd * 13.0)), pic * step(0.3, fract(rnd * 5.7)));
-          }
-          // a desk partway into the room
-          float tdz = (size.z * 0.42 - p0.z) / dd.z;
-          if (tdz > 0.0 && tdz < t) {
-            vec3 dp = p0 + dd * tdz;
-            if (dp.y < 0.78 && dp.x > size.x * 0.15 && dp.x < size.x * 0.85) {
-              col = vec3(0.17, 0.15, 0.13) * (0.8 + 0.4 * fract(rnd * 17.0));
-              hp = dp;
-            }
-          }
-          // daylight reaches the front of the room; lit rooms are brighter
-          float light = mix(0.12, 0.3, lit) * mix(1.0, 0.4, clamp(hp.z / size.z, 0.0, 1.0));
-          return col * light;
-        }`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        float fWin = 0.0;
-        float fRough = 0.06;
-        float fMetal = 0.0;
-        float fSeeIn = 0.0;
-        vec3 fInterior = vec3(0.0);
-        vec3 fN = normalize(vFN);
-        if (abs(fN.y) < 0.5 && vStyle < 2.5) {
-          // position across this face, from its corner; a whole number of bays per wall
-          bool alongZ = abs(fN.x) > 0.5;
-          vec3 T = alongZ ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-          float W = alongZ ? vSize.z : vSize.x;
-          float u = (alongZ ? vFW.z - vCenter.z : vFW.x - vCenter.x) + W * 0.5;
-          float h = vFW.y - vCenter.y;
-          float topY = vCenter.y + vSize.y;
-          bool curtain = vStyle > 1.5;
-          bool street = h < 4.4 && vCenter.y < 0.5;
-          float bay = W / max(1.0, floor(W / (curtain ? 1.6 : 3.1) + 0.5));
-          float floorH = curtain ? 3.9 : 3.5;
-          float shopW = W / max(1.0, floor(W / 4.6 + 0.5));
-          // the window cell this pixel is in, and the opening inside it
-          vec2 cell = street ? vec2(u / shopW, h / 4.4) : vec2(u / bay, h / floorH);
-          vec2 id = floor(cell);
-          if (street) id.y = -1.0;
-          vec2 f = fract(cell);
-          if (street) f.y = cell.y;
-          vec2 aa = max(fwidth(cell), vec2(1e-4));
-          vec2 lo = street ? vec2(0.07, 0.1) : curtain ? vec2(0.05, 0.2) : vec2(0.24, 0.3);
-          vec2 hi = street ? vec2(0.93, 0.89) : curtain ? vec2(0.95, 0.97) : vec2(0.76, 0.84);
-          float farF = smoothstep(0.2, 0.55, max(aa.x, aa.y));
-          float win = mix(fBox(f, lo, hi, aa), (hi.x - lo.x) * (hi.y - lo.y), farF);
-          win *= 1.0 - smoothstep(topY - 1.6, topY - 1.2, vFW.y); // parapet
-          float r = fHash(id + vec2(vSeed * 13.7 + fN.x * 5.0, fN.z * 3.0));
-
-          // --- the wall around the windows
-          vec3 base = diffuseColor.rgb;
-          if (!curtain) {
-            if (vStyle < 0.5) {
-              // brick coursing, running bond (fades out with distance)
-              vec2 bp = vec2(u, h) / vec2(0.24, 0.075);
-              bp.x += 0.5 * mod(floor(bp.y), 2.0);
-              vec2 baa = max(fwidth(bp), vec2(1e-4));
-              float mortar = 1.0 - fBox(fract(bp), vec2(0.05, 0.12), vec2(0.95, 0.88), baa);
-              vec3 brickC = base * (0.78 + 0.44 * fHash(floor(bp) + vSeed));
-              base = mix(mix(brickC, vec3(0.5, 0.48, 0.45), mortar), base, smoothstep(0.15, 0.45, max(baa.x, baa.y)));
-            } else {
-              base *= 0.9 + 0.2 * fNoise(vec2(u, h) * 0.6);
-            }
-            if (!street) {
-              // stone sill under each window, lintel over it, rain streaks below the sill
-              float sill = fBox(f, vec2(lo.x - 0.03, lo.y - 0.05), vec2(hi.x + 0.03, lo.y), aa);
-              float lintel = fBox(f, vec2(lo.x - 0.02, hi.y), vec2(hi.x + 0.02, hi.y + 0.04), aa);
-              base = mix(base, vec3(0.72, 0.7, 0.66), max(sill, lintel) * 0.8 * (1.0 - farF));
-              float streak = (1.0 - smoothstep(0.0, 0.3, lo.y - f.y)) * step(f.y, lo.y - 0.05) * step(lo.x, f.x) * step(f.x, hi.x) * fNoise(vec2(u * 6.0, h * 0.3));
-              base *= 1.0 - 0.3 * streak * (1.0 - farF);
-            } else {
-              base *= 0.7; // stone base storey
-            }
-            // cornice at the top with a shadow line under it
-            float cornice = smoothstep(topY - 1.25, topY - 1.15, vFW.y) * (1.0 - smoothstep(topY - 0.95, topY - 0.85, vFW.y));
-            float shade = smoothstep(topY - 1.45, topY - 1.32, vFW.y) * (1.0 - smoothstep(topY - 1.3, topY - 1.25, vFW.y));
-            base = mix(base, vec3(0.7, 0.68, 0.64), cornice);
-            base *= 1.0 - 0.35 * shade;
-          } else {
-            // aluminium mullions; dark spandrel glass between floors
-            base = mix(vec3(0.55, 0.57, 0.6), vec3(0.035, 0.04, 0.05), (1.0 - step(lo.y, f.y)) * (1.0 - farF * 0.5));
-          }
-
-          // --- the glass
-          float b = fHash(vec2(vSeed, 7.3));
-          vec3 tint = b < 0.25 ? vec3(0.05, 0.09, 0.14) : b < 0.5 ? vec3(0.05, 0.1, 0.09) : b < 0.75 ? vec3(0.11, 0.085, 0.06) : vec3(0.12, 0.13, 0.14);
-          vec3 glassCol = curtain ? tint * 3.2 : vec3(0.012);
-          float gMetal = curtain ? 0.85 : 0.0;
-          float gRough = 0.025 + r * 0.04;
-          float blinds = (r > 0.82 && !street) ? step(mix(lo.y, hi.y, fract(r * 9.1)), f.y) : 0.0;
-
-          // broken by a shock wave? (whole panes, judged at the pane's centre, facing the blast)
-          vec3 wcen = vFW;
-          float cu = (id.x + 0.5) * (street ? shopW : bay) - W * 0.5;
-          if (alongZ) wcen.z = vCenter.z + cu; else wcen.x = vCenter.x + cu;
-          wcen.y = vCenter.y + (street ? 2.2 : (id.y + 0.5) * floorH);
-          float broken = 0.0;
-          float cracked = 0.0;
-          // (only buildings a blast reached look through the list)
-          for (int i = 0; i < ${SHATTER_N}; i++) {
-            if (vBroken < 0.5) break;
-            vec4 e = uShatter[i];
-            if (e.w <= 0.0) break;
-            vec3 dv = e.xyz - wcen;
-            float dist = length(dv);
-            // the shock front spreads out from the boom: panes go as it reaches them
-            if (dot(dv, fN) > 0.0 && (uGlassTime - uShatterT[i / 4][i - (i / 4) * 4]) * uShockSpeed > dist) {
-              float reach = e.w * (0.65 + 0.35 * fHash(id + vec2(float(i) * 1.3, vSeed)));
-              if (dist < reach) broken = 1.0;
-              else if (dist < reach * 1.4) cracked = 1.0;
-            }
-          }
-          if (broken > 0.5) {
-            // jagged glass left in the frame
-            vec2 fe = min(f - lo, hi - f) / (hi - lo);
-            float jag = 0.04 + 0.14 * fNoise(f * vec2(23.0, 17.0) + id * 3.1);
-            broken = step(jag, min(fe.x, fe.y));
-          }
-          float crack = 0.0;
-          if (cracked > 0.5 && broken < 0.5 && farF < 0.9) {
-            // spider-web cracks from an impact point: radial lines and broken rings
-            vec2 dims = (hi - lo) * vec2(street ? shopW : bay, street ? 4.4 : floorH);
-            vec2 ip = (vec2(fHash(id + 1.7 + vSeed), fHash(id + 3.1 + vSeed)) * 0.6 + 0.2) * dims;
-            vec2 pw = (f - lo) / (hi - lo) * dims - ip;
-            float rr = length(pw);
-            float a = (atan(pw.y, pw.x) / 6.2832 + 0.5) * 11.0;
-            float sector = floor(a);
-            float wob = (fNoise(vec2(rr * 9.0, sector * 7.0)) - 0.5) * 0.35;
-            float fa = fract(a + wob);
-            float dRad = min(fa, 1.0 - fa) * (6.2832 / 11.0) * rr;
-            float k = floor(log(max(rr, 1e-3) / 0.06) / 0.55 + 0.5);
-            float rk = 0.06 * exp(k * 0.55) * (0.85 + 0.3 * fHash(vec2(sector, k)));
-            float dRing = abs(rr - rk) + step(0.55, fHash(vec2(sector * 1.3, k + 0.7))) * 10.0;
-            float lw = max(0.004, fwidth(rr) * 0.7);
-            crack = 1.0 - smoothstep(lw * 0.4, lw, min(dRad, dRing));
-            crack *= clamp(0.008 / lw, 0.15, 1.0);   // thin lines fade with distance
-            crack = max(crack, 1.0 - smoothstep(0.03, 0.06, rr)); // crushed spot at the impact
-          }
-
-          // --- the room behind
-          if (win > 0.0 && farF < 0.6) {
-            vec3 V = normalize(vFW - cameraPosition);
-            vec3 d = vec3(dot(V, T), V.y, -dot(V, fN));
-            float roomW = street ? shopW : curtain ? bay * 3.0 : bay;
-            float roomH = street ? 4.4 : floorH;
-            vec3 size = vec3(roomW, roomH, curtain ? 7.0 : 5.0);
-            vec3 p0 = vec3(mod(u, roomW), street ? h : mod(h, floorH), 0.0);
-            float rid = fHash(vec2(floor(u / roomW), id.y) + vec2(vSeed * 3.1 + fN.x * 1.7, fN.z * 2.9));
-            float lit = step(0.5, rid) * (1.0 - broken);
-            fInterior = fRoom(p0, d, size, rid, lit);
-          }
-          fInterior = mix(fInterior, vec3(0.045), smoothstep(0.0, 0.6, farF));
-          fInterior = mix(fInterior, vec3(0.16, 0.15, 0.135), blinds * (1.0 - broken));
-          float cosV = abs(dot(normalize(cameraPosition - vFW), fN));
-          float fres = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
-          float transmit = broken > 0.5 ? 0.7 : (curtain ? 0.3 : 0.8) * (1.0 - fres);
-          if (broken > 0.5) {
-            glassCol = vec3(0.005);
-            gMetal = 0.0;
-            gRough = 1.0;
-          }
-          // cracks catch the light: white, rough lines that block the view inside
-          glassCol = mix(glassCol, vec3(0.75, 0.8, 0.8), crack);
-          gRough = mix(gRough, 0.6, crack);
-          gMetal = mix(gMetal, 0.0, crack);
-          transmit *= 1.0 - crack;
-          diffuseColor.rgb = mix(base, glassCol, win);
-          fRough = gRough;
-          fMetal = gMetal;
-          fWin = win;
-          fSeeIn = win * transmit;
-        } else if (fN.y > 0.5) {
-          // roofs: membrane sheets with seams, tar patches, water stains, a lighter
-          // parapet band round the edge; gravel on older buildings
-          vec2 rp = vFW.xz;
-          vec2 rel = rp - vCenter.xz;
-          float edge = min(vSize.x * 0.5 - abs(rel.x), vSize.z * 0.5 - abs(rel.y));
-          float n1 = fNoise(rp * 0.15 + vSeed * 17.0);
-          float n2 = fNoise(rp * 1.3);
-          float n3 = fNoise(rp * 9.0);
-          float tone = 0.8 + 0.2 * fHash(vec2(vSeed, 3.3));
-          vec3 roof = vStyle > 2.5
-            ? diffuseColor.rgb * (0.85 + 0.25 * n2)
-            : mix(vec3(0.33, 0.33, 0.34), vec3(0.42, 0.41, 0.39), n1) * tone;
-          if (vStyle < 0.5) roof = mix(roof, vec3(0.38, 0.36, 0.33) * (0.8 + 0.4 * n3), 0.6); // gravel
-          vec2 sp = rp / vec2(1.0, 6.0);
-          vec2 saa = max(fwidth(sp), vec2(1e-4));
-          float seam = 1.0 - smoothstep(0.0, saa.x * 1.5 + 0.02, abs(fract(sp.x) - 0.5) * 2.0 - 0.96);
-          roof *= 1.0 - 0.12 * seam * (1.0 - smoothstep(0.1, 0.4, saa.x)) * step(vStyle, 2.5);
-          roof *= 1.0 - 0.35 * smoothstep(0.6, 0.85, fNoise(rp * 0.4 + 9.0)) * step(vStyle, 2.5); // tar patches
-          roof *= 0.85 + 0.15 * smoothstep(0.0, 4.0, edge);                                     // dirt at the parapet
-          roof = mix(roof, vec3(0.62, 0.6, 0.56) * (0.9 + 0.2 * n2), (1.0 - smoothstep(0.4, 0.5, edge)) * step(vStyle, 2.5));
-          diffuseColor.rgb = roof;
-        }`,
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, fRough, fWin);`,
-      )
-      .replace(
-        '#include <metalnessmap_fragment>',
-        `#include <metalnessmap_fragment>
-        metalnessFactor = mix(metalnessFactor, fMetal, fWin);`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += fInterior * fSeeIn;`,
-      )
-      .replace(
-        '#include <lights_fragment_maps>',
-        `#include <lights_fragment_maps>
-        // the reflection map is only for reflections; ambient light comes from the hemisphere light
-        iblIrradiance *= 0.0;`,
       );
   };
   mat.customProgramCacheKey = () => 'city-facades';
@@ -710,11 +429,6 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
   scene.add(mesh);
 
   const ocean = new Ocean(scene, L);
-  // everything here shows up in reflections
-  for (const o of [ground, street, wall, tiles, mesh, ocean.mesh]) reflectable(o);
-  scene.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material === railMat) reflectable(o);
-  });
   return {
     ground,
     tiles,
@@ -723,13 +437,6 @@ export function buildCityMeshes(layout: CityLayout, scene: THREE.Scene) {
     props,
     glassUniforms,
     broken,
-    /** reflections for the glass and the sea */
-    setEnvironment(env: THREE.Texture) {
-      mat.envMap = env;
-      mat.envMapIntensity = 1;
-      mat.needsUpdate = true;
-      ocean.setEnvironment(env);
-    },
   };
 }
 

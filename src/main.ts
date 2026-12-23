@@ -10,18 +10,10 @@ import { FollowCamera } from './camera/FollowCamera';
 import { Hud } from './ui/Hud';
 import { GameAudio } from './audio/GameAudio';
 import { makeRayHit } from './world/Collision';
-import { Sun, SUN_DIR } from './fx/Sun';
-import { makeSkyEnvironment } from './player/HeroModel';
+import { Sun } from './fx/Sun';
 import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 import { GasParticles } from './fx/Exhaust';
-import { ReflectionProbe, SkyDome } from './fx/Reflections';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { makeAOPass, makeFilmPass } from './fx/PostFX';
-import { AdaptiveQuality } from './fx/Quality';
+import { AdaptiveQuality, LEVELS } from './fx/Quality';
 import { addBridgeCollision, buildBridge } from './world/Bridge';
 import { WASH } from './world/Props';
 import { applyLoadout, loadLoadout, saveLoadout } from './player/Loadout';
@@ -30,7 +22,7 @@ import { DamagePanel } from './ui/DamagePanel';
 import { Visor } from './ui/Visor';
 import { Garage } from './ui/Garage';
 import { DownwashRings, ImpactDecals } from './fx/Ground';
-import { cyclePixels, PAINTERLY, SMOOTH, toggleStyle } from './style/Style';
+import { cyclePixels, SMOOTH } from './style/Style';
 import { addDressingCollision, buildDressing, dressCity } from './style/Dressing';
 import { Fireballs } from './fx/Fireball';
 import { installPainterlyShaders, PainterlySky, PixelPipeline, restyleCity, restyleLayout } from './style/Painterly';
@@ -39,19 +31,18 @@ import { buildHarbor } from './style/Harbor';
 import { Traffic } from './world/Traffic';
 
 const app = document.getElementById('app')!;
-// the DESIGN.md look (F2 switches back to the original graphics)
-if (PAINTERLY) installPainterlyShaders();
+installPainterlyShaders(); // the DESIGN.md look: before anything renders
 
 // --- renderer / scene
-const renderer = new THREE.WebGLRenderer({ antialias: !PAINTERLY });
-// render resolution: the screen's pixel ratio (capped), scaled by the adaptive quality
-// (painterly: the canvas matches the screen exactly, so its big pixels come out even)
-const BASE_RATIO = PAINTERLY ? window.devicePixelRatio : Math.min(window.devicePixelRatio, 1.5);
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+// render resolution: the screen's own (so big pixels come out even), scaled by the
+// adaptive quality
+const BASE_RATIO = window.devicePixelRatio;
 renderer.setPixelRatio(BASE_RATIO);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = PAINTERLY && !SMOOTH ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
-renderer.toneMapping = PAINTERLY ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+renderer.shadowMap.type = SMOOTH ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
 renderer.info.autoReset = false; // count every pass of a frame together (reset each frame)
 app.appendChild(renderer.domElement);
 // if a shader ever fails to compile, say so on screen (objects using it would just
@@ -71,7 +62,7 @@ renderer.debug.onShaderError = (gl, _program, vs, fs) => {
   box.textContent = 'Shader error (please report):\n' + log.slice(0, 1500);
 };
 
-const SKY = PAINTERLY ? 0xb9a6d6 : 0x9cc4e4;
+const SKY = 0xb9a6d6;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(SKY);
 scene.fog = new THREE.Fog(SKY, 260, 2000);
@@ -80,46 +71,22 @@ const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth 
 
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4238, 1.1));
 
-// --- post-processing: bloom makes the hottest light (thruster cores, suit lights, sun) glow.
-// The scene renders into a multisampled HDR target, then tone mapping happens in OutputPass.
-let composer: EffectComposer | null = null;
-let bloom: UnrealBloomPass | null = null;
-let film: ShaderPass | null = null;
-let aoPass: import('three/examples/jsm/postprocessing/Pass.js').Pass | null = null;
-const pixels = PAINTERLY ? new PixelPipeline() : null;
-if (CONFIG.graphics.bloom && !PAINTERLY) {
-  const G = CONFIG.graphics;
-  const target = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 });
-  composer = new EffectComposer(renderer, target);
-  composer.addPass(new RenderPass(scene, camera));
-  if (G.ao) {
-    aoPass = makeAOPass(scene, camera, window.innerWidth, window.innerHeight, G.aoIntensity);
-    composer.addPass(aoPass);
-  }
-  bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), G.bloomStrength, G.bloomRadius, G.bloomThreshold);
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  if (G.filmLook) {
-    film = makeFilmPass();
-    composer.addPass(film);
-  }
-  composer.setSize(window.innerWidth, window.innerHeight);
-}
+const pixels = new PixelPipeline();
 
 // --- world
 const layout = generateCity();
-if (PAINTERLY) restyleLayout(layout);
-// painterly: roof gardens and machinery, billboards, signs, grass (see Dressing.ts)
-const extras = PAINTERLY ? dressCity(layout) : null;
+restyleLayout(layout);
+// roof gardens and machinery, billboards, signs, grass (see Dressing.ts)
+const extras = dressCity(layout);
 const world = buildCityCollision(layout);
-if (extras) addDressingCollision(world, extras);
+addDressingCollision(world, extras);
 // the harbor bridge out to the island (real scale)
 addBridgeCollision(world, layout.landHalf);
 const city = buildCityMeshes(layout, scene);
-const dressing = extras && buildDressing(scene, layout, extras, city.props.mats);
+const dressing = buildDressing(scene, layout, extras, city.props.mats);
 const bridge = buildBridge(scene, layout.landHalf);
-const harbor = PAINTERLY ? buildHarbor(scene, layout.landHalf, city.props.mats) : null;
-const traffic = PAINTERLY ? new Traffic(scene, layout, city.props.mats) : null;
+const harbor = buildHarbor(scene, layout.landHalf, city.props.mats);
+const traffic = new Traffic(scene, layout, city.props.mats);
 // windows blown out by shock waves, and the glass raining down
 const glass = new GlassBreaker(scene, layout, city.glassUniforms, city.broken, makeSurfaceHeight(layout));
 // people on the sidewalks
@@ -135,24 +102,8 @@ let loadout = loadLoadout();
 applyLoadout(loadout);
 visual.applyLoadout(loadout);
 const suitDamage = new SuitDamage(scene, world, visual);
-// sky dome, and a reflection probe that follows the camera: glass, sea and armor
-// reflect the real city around you (the plain sky map is the fallback)
-const skyDome = PAINTERLY ? new PainterlySky() : new SkyDome(new THREE.Color(SKY), SUN_DIR);
+const skyDome = new PainterlySky();
 scene.add(skyDome.mesh);
-let probe: ReflectionProbe | null = null;
-if (PAINTERLY) {
-  // flat colours: nothing reflects
-} else if (CONFIG.graphics.reflections) {
-  probe = new ReflectionProbe(CONFIG.graphics.reflectionSize);
-  visual.setEnvironment(probe.texture);
-  city.setEnvironment(probe.texture);
-  glass.setEnvironment(probe.texture);
-} else {
-  const skyEnv = makeSkyEnvironment(renderer, SUN_DIR);
-  visual.setEnvironment(skyEnv);
-  city.setEnvironment(skyEnv);
-  glass.setEnvironment(skyEnv);
-}
 const cam = new FollowCamera(camera, world);
 const audio = new GameAudio();
 let paused = true;
@@ -216,17 +167,15 @@ const vapor = new VaporCone(scene);
 const shockwaves = new Shockwave(scene);
 const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
-const fireballs = PAINTERLY && SMOOTH ? new Fireballs(scene) : null;
+const fireballs = SMOOTH ? new Fireballs(scene) : null;
 const debris = new Debris(scene, world);
 const washRings = new DownwashRings(scene);
 const craters = new ImpactDecals(scene);
 
-// --- sun: cascaded shadows over the whole city, lens flare, glare
-if (PAINTERLY) {
-  restyleCity(scene, layout, city);
-  restyleHero(visual.root);
-}
-const sun = new Sun(scene, camera, world, !PAINTERLY);
+// --- the painted materials, then the sun's cascaded shadows over the whole city
+restyleCity(scene, layout, city);
+restyleHero(visual.root);
+const sun = new Sun(scene, camera);
 sun.setupMaterials(scene); // after everything that should receive shadows exists
 
 const _p = new THREE.Vector3();
@@ -236,7 +185,6 @@ const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _hit = makeRayHit();
-const _heroSphere = new THREE.Sphere(new THREE.Vector3(), 0.55);
 const _abPts: THREE.Vector3[] = [];
 let washTimer = 0;
 let wakeTimer = 0;
@@ -297,7 +245,7 @@ glass.onShatter = (amount, at) => {
 glass.onPane = (at, nx, nz) => dust.emit(at, _d.set(nx * 4, 0.5, nz * 4), 3, 3, 0.8, 2.0);
 glass.onLand = (count, at) => audio.glassTinkle(count, at.distanceTo(camera.position));
 /** rows of pixels the scene is rendered at */
-const viewRows = () => (pixels ? pixels.height : renderer.domElement.height);
+const viewRows = () => pixels.height;
 glass.setViewport(viewRows(), camera.fov);
 player.onIgnite = () => {
   visual.ignite();
@@ -338,35 +286,24 @@ function applySize() {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  if (composer) {
-    composer.setPixelRatio(renderer.getPixelRatio());
-    composer.setSize(window.innerWidth, window.innerHeight);
-  }
-  pixels?.resize(renderer, camera, scene);
+  pixels.resize(renderer, camera, scene);
   glass.setViewport(viewRows(), camera.fov);
 }
 window.addEventListener('resize', applySize);
 
-// adaptive quality: lowers render resolution (and turns AO off) when frames run slow,
-// and raises it again when there's headroom
-let probeEvery = 2;
-const LEVEL_NAMES = ['ultra', 'high', 'high (no AO)', 'medium', 'low', 'lowest'];
-// (painterly with big pixels renders so few that it isn't needed)
-if (pixels) applySize();
-const quality = pixels && !SMOOTH ? null : new AdaptiveQuality((q, i) => {
-  renderer.setPixelRatio(BASE_RATIO * q.scale);
-  if (aoPass) aoPass.enabled = q.ao;
-  probeEvery = q.probeEvery;
-  applySize();
-  if (hud.showDebug) hud.flash(`Quality ${LEVEL_NAMES[i]}`);
-}, PAINTERLY ? 0 : 1);
+// adaptive quality: lowers render resolution when frames run slow, and raises it again
+// when there's headroom (big pixels render so few that they don't need it)
+applySize();
+const quality = SMOOTH
+  ? new AdaptiveQuality((q) => {
+      renderer.setPixelRatio(BASE_RATIO * q.scale);
+      applySize();
+      if (hud.showDebug) hud.flash(`Quality ${q.name}`);
+    })
+  : null;
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
-  if (e.code === 'F2') {
-    e.preventDefault();
-    toggleStyle();
-  }
-  if (e.code === 'F3' && PAINTERLY) {
+  if (e.code === 'F3') {
     e.preventDefault();
     cyclePixels();
   }
@@ -382,10 +319,8 @@ let last = performance.now();
 const renderPos = new THREE.Vector3();
 let wasBoosting = false;
 
-let frameNo = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
-  frameNo++;
   quality?.update((now - last) / 1000);
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -545,10 +480,10 @@ function frame(now: number) {
 
   glass.update(fdt);
   city.props.update(performance.now() / 1000, camera.position);
-  dressing?.update(camera.position);
+  dressing.update(camera.position);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
-  if (!paused) traffic?.update(fdt, performance.now() / 1000, player.pos, people.people, camera.position);
-  harbor?.update(performance.now() / 1000, camera.position);
+  if (!paused) traffic.update(fdt, performance.now() / 1000, player.pos, people.people, camera.position);
+  harbor.update(performance.now() / 1000, camera.position);
   exhaust.update(fdt, camera, viewRows());
   spray.update(fdt);
   city.ocean.update(dt);
@@ -575,25 +510,16 @@ function frame(now: number) {
     airbrake: paused ? 0 : player.airbrake,
   });
 
-  _heroSphere.center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
-  sun.update(dt, renderPos, player.state === 'ragdoll' || cam.firstPerson ? undefined : _heroSphere);
+  sun.update(renderPos);
 
   if (hud.showDebug) {
     const r = renderer.info.render;
-    hud.debugExtra = `${quality ? `quality ${LEVEL_NAMES[quality.level]} (render ${renderer.getPixelRatio().toFixed(2)}x)` : `painterly, ${viewRows()} rows`}\ndraw calls ${r.calls} · ${(r.triangles / 1e6).toFixed(2)} M tris`;
+    hud.debugExtra = `${quality ? `quality ${LEVELS[quality.level].name} (render ${renderer.getPixelRatio().toFixed(2)}x)` : `${viewRows()} rows`}\ndraw calls ${r.calls} · ${(r.triangles / 1e6).toFixed(2)} M tris`;
   }
   renderer.info.reset(); // (after the line above has read the last frame's counts)
   hud.update(dt, player);
   skyDome.update(camera.position, performance.now() / 1000);
-  if (probe && frameNo % probeEvery === 0) probe.update(renderer, scene, camera.position);
-  if (film) {
-    film.uniforms.uTime.value = performance.now() / 1000;
-    film.uniforms.uAspect.value = camera.aspect;
-  }
-  if (pixels) pixels.render(renderer, scene, camera);
-  else if (composer) composer.render(dt);
-  else renderer.render(scene, camera);
-  sun.renderOverlay(renderer);
+  pixels.render(renderer, scene, camera);
 }
 requestAnimationFrame(frame);
 

@@ -144,7 +144,6 @@ export class GlassBreaker {
       vertexColors: true,
       metalness: 0.75,
       roughness: 0.03,
-      envMapIntensity: 1.4,
       side: THREE.DoubleSide,
     });
     this.mesh = new THREE.InstancedMesh(shardGeometry(), mat, MAX_SHARDS);
@@ -152,7 +151,6 @@ export class GlassBreaker {
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
-    this.mesh.userData.noAO = true;
     for (let i = 0; i < MAX_SHARDS; i++) {
       this.rot.push(new THREE.Quaternion());
       this.ang.push(new THREE.Vector3());
@@ -206,11 +204,6 @@ export class GlassBreaker {
     this.glitter.frustumCulled = false;
     g.setDrawRange(0, 0);
     scene.add(this.glitter);
-  }
-
-  setEnvironment(env: THREE.Texture) {
-    (this.mesh.material as THREE.MeshStandardMaterial).envMap = env;
-    (this.mesh.material as THREE.MeshStandardMaterial).needsUpdate = true;
   }
 
   /** pixel height of the viewport, so glitter keeps its size on screen */

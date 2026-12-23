@@ -1,5 +1,5 @@
 /**
- * The painterly look (DESIGN.md): takes the scene the game builds and re-dresses it.
+ * The look of the game (DESIGN.md): takes the scene the game builds and dresses it.
  *
  *  - installPainterlyShaders(): swaps three's physical lighting for flat light bands,
  *    its fog for dithered haze, soft shadows for hard dithered ones, and transparency
@@ -8,8 +8,6 @@
  *  - restyleCity(), and restyleHero() in hero.ts: painterly versions of the city's materials
  *  - PainterlySky, PixelPipeline: the sunset sky, and the low-resolution picture blown
  *    up in whole pixels
- *
- * None of this runs in the realistic style, whose code is unchanged.
  */
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -102,16 +100,14 @@ ${SMOOTH ? '' : `#ifndef OPAQUE
 }
 
 /**
- * Give a material a painterly fragment shader. Its original hook still runs for the
- * vertex shader and the uniforms (positions, wind, wakes, shattering); only the colour
- * code is ours. `glow` is light the surface gives off.
+ * Give a material its painterly colours. Its own hook runs first and sets up the vertex
+ * shader and the uniforms (positions, wind, wakes, shattering). `glow` is light the surface gives off.
  */
 function repaint(mat: THREE.Material, key: string, declare: string, color: string, vertex?: (v: string) => string) {
   const original = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader: Shader, renderer) => {
-    const probe = { ...shader, vertexShader: shader.vertexShader, fragmentShader: shader.fragmentShader } as Shader;
-    original.call(mat, probe, renderer);
-    shader.vertexShader = vertex ? vertex(probe.vertexShader) : probe.vertexShader;
+    original.call(mat, shader, renderer);
+    if (vertex) shader.vertexShader = vertex(shader.vertexShader);
     let f = swap(shader.fragmentShader, '#include <common>', `#include <common>\n${declare}`);
     f = swap(f, '#include <color_fragment>', `#include <color_fragment>\nvec3 glow = vec3(0.0);\nfloat shine = 0.0;\n${color}`);
     f = swap(f, '#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = shine;\nroughnessFactor = 0.25;');
@@ -284,7 +280,7 @@ export function restyleCity(scene: THREE.Object3D, layout: CityLayout, city: Ret
     else if (key === 'city-sidewalk') repaint(mat, 'sidewalk', WALK_DECL, WALK_COLOR.replace('HALF_CITY', layout.halfSize.toFixed(1)));
     else if (key === 'ocean') repaint(mat, 'ocean', OCEAN_DECL, OCEAN_COLOR);
     else if (key === 'props' || key === 'props-wind') repaint(mat, key, PROP_DECL, PROP_COLOR, (v) => swap(swap(v, 'varying float vKind;', 'varying float vKind;\nvarying vec3 vLeafP;'), 'vKind = aKind;', 'vKind = aKind;\nvLeafP = position;'));
-    else if (key === 'pedestrian' || o.name === 'debris') mat.defines = { ...mat.defines, TOON_BANDS: 2 };
+    else if (o.name === 'debris') mat.defines = { ...mat.defines, TOON_BANDS: 2 };
     else if (o.name === 'bridge') mat.defines = { ...mat.defines, TOON_BANDS: 4 };
   });
 }

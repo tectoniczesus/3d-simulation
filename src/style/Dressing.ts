@@ -7,12 +7,12 @@ import { districtAt, rnd } from './districts';
 import { BUSINESS, INDUSTRIAL, OLD_TOWN, PAL, RESIDENTIAL, WATERFRONT } from './palette';
 
 /**
- * What makes the painterly city look lived in: raised roof edges, machinery, sheds,
+ * What makes the city look lived in: raised roof edges, machinery, sheds,
  * gardens, solar panels, skylights and chimneys on the roofs; lit billboards and
  * vertical signs; grass and flowers in the parks.
  *
- * Only the painterly look has these. Everything is placed by hashing positions, so the
- * city's own random sequence (and with it the realistic look) stays exactly as it was.
+ * Everything is placed by hashing positions, so the city's own random sequence, and with
+ * it the layout of the city, stays exactly as it was.
  */
 type Kind = 'hvac' | 'vents' | 'pipes' | 'shed' | 'dish' | 'skylight' | 'solar' | 'garden' | 'chimney' | 'escape' | 'cooler' | `bill${number}` | `blade${number}`;
 interface Item {

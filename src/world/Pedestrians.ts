@@ -1,4 +1,4 @@
-import { PAINTERLY, SMOOTH } from '../style/Style';
+import { SMOOTH } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../config';
@@ -14,9 +14,9 @@ import { rnd } from '../style/districts';
  *  - get knocked over if he ploughs into them (and the closest ones by a blast),
  *    lie there a moment, get up and run
  *
- * One instanced mesh draws everyone near the camera. Each body is a few simple parts
- * tagged by limb; the vertex shader swings legs and arms from a per-person walk
- * phase, so animation costs nothing on the CPU.
+ * Up close each person is one of five body types (instanced), with hair, hats and bags
+ * switched on per person; further off everyone is one very cheap figure. The vertex
+ * shader poses the limbs (knees, elbows, head) from the walk phase and a gesture.
  */
 
 const enum S {
@@ -79,96 +79,13 @@ const COM = 0.95;
 const HALF = 0.68;
 const RAD = 0.2;
 
-const MAX_DRAWN = PAINTERLY ? (SMOOTH ? 300 : 60) : 900;
-const DRAW_RANGE = PAINTERLY ? (SMOOTH ? 150 : 100) : 190;
+const MAX_DRAWN = SMOOTH ? 300 : 60;
+const DRAW_RANGE = SMOOTH ? 150 : 100;
 
 const SHIRTS = [0xb8322c, 0x2c4f8a, 0xe8e4da, 0x2f2f33, 0x4f7a3a, 0xd9a632, 0x7a4a8c, 0x5a6d7a, 0xc56a2a, 0x1f6f6f, 0xa9a9ad, 0x8a2340];
 const PANTS = [0x2b3a55, 0x1d1f24, 0x8a7a5a, 0x4a4d52, 0x33415e, 0x6b5a45];
 const SKIN = [0xf1d0b5, 0xe0b090, 0xc68d65, 0x9c6a45, 0x6e4a32, 0x4b3326];
 const HAIR = [0x1a1410, 0x3b2414, 0x6b4426, 0xb08a52, 0x8a8a8a, 0x2a1a10];
-
-/** A person's body, standing at the origin facing +Z, parts tagged for the shader. */
-function bodyGeometry() {
-  const parts: THREE.BufferGeometry[] = [];
-  const add = (g: THREE.BufferGeometry, part: number, mat: number) => {
-    const n = g.getAttribute('position').count;
-    g.setAttribute('aPart', new THREE.Float32BufferAttribute(new Array(n).fill(part), 1));
-    g.setAttribute('aMat', new THREE.Float32BufferAttribute(new Array(n).fill(mat), 1));
-    if (g.getAttribute('uv')) g.deleteAttribute('uv');
-    parts.push(g);
-  };
-  // part: 0 body, 1 left leg, 2 right leg, 3 left arm, 4 right arm
-  // mat: 0 shirt, 1 trousers, 2 skin, 3 hair, 4 shoes
-  for (const [side, legPart, armPart] of [
-    [-1, 1, 3],
-    [1, 2, 4],
-  ]) {
-    add(new THREE.CapsuleGeometry(0.068, 0.72, 2, 6).translate(side * 0.095, 0.5, 0), legPart, 1);
-    add(new THREE.BoxGeometry(0.11, 0.08, 0.26).translate(side * 0.095, 0.04, 0.035), legPart, 4);
-    add(new THREE.CapsuleGeometry(0.056, 0.22, 2, 6).translate(side * 0.235, 1.29, 0), armPart, 0);
-    add(new THREE.CapsuleGeometry(0.044, 0.22, 2, 6).translate(side * 0.24, 1.03, 0.01), armPart, 2);
-    add(new THREE.SphereGeometry(0.05, 6, 4).scale(0.8, 1.2, 1).translate(side * 0.24, 0.86, 0.015), armPart, 2);
-  }
-  add(new THREE.BoxGeometry(0.33, 0.18, 0.2).translate(0, 0.93, 0), 0, 1); // hips
-  add(new THREE.CapsuleGeometry(0.15, 0.28, 3, 10).scale(1.28, 1, 0.74).translate(0, 1.2, 0), 0, 0); // torso
-  add(new THREE.CylinderGeometry(0.045, 0.05, 0.1, 6).translate(0, 1.52, 0), 0, 2); // neck
-  add(new THREE.SphereGeometry(0.105, 10, 7).scale(0.92, 1.1, 1).translate(0, 1.645, 0.005), 0, 2); // head
-  add(new THREE.SphereGeometry(0.113, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.55).scale(0.94, 1.05, 1.02).translate(0, 1.66, -0.01), 0, 3);
-  add(new THREE.BoxGeometry(0.06, 0.04, 0.03).translate(0, 1.63, 0.1), 0, 2); // nose
-  return mergeGeometries(parts)!;
-}
-
-function bodyMaterial() {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
-  mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        attribute float aPart;
-        attribute float aMat;
-        attribute vec3 aShirt;
-        attribute vec3 aPants;
-        attribute vec3 aSkin;
-        attribute vec3 aHair;
-        attribute vec2 aAnim;
-        varying vec3 vPCol;
-        vec3 pRotX(vec3 v, float a) { float c = cos(a); float s = sin(a); return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }`,
-      )
-      .replace(
-        '#include <beginnormal_vertex>',
-        `#include <beginnormal_vertex>
-        // legs swing from the hips, arms from the shoulders, opposite to the leg on their side
-        float pA = 0.0;
-        vec3 pPiv = vec3(0.0);
-        if (aPart > 0.5) {
-          bool leg = aPart < 2.5;
-          float side = (aPart < 1.5 || (aPart > 2.5 && aPart < 3.5)) ? 0.0 : 3.14159;
-          pPiv = vec3(0.0, leg ? 0.92 : 1.42, 0.0);
-          pA = leg ? aAnim.y * sin(aAnim.x + side) : -0.8 * aAnim.y * sin(aAnim.x + side);
-        }
-        objectNormal = pRotX(objectNormal, pA);
-        vPCol = aMat < 0.5 ? aShirt : aMat < 1.5 ? aPants : aMat < 2.5 ? aSkin : aMat < 3.5 ? aHair : vec3(0.04);`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        transformed = pPiv + pRotX(transformed - pPiv, pA);`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPCol;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vPCol;');
-  };
-  mat.customProgramCacheKey = () => 'pedestrian';
-  return mat;
-}
-
-// ------------------------------------------------------------------ painterly people
-/*
- * Up close each person is one of five body types (instanced), with hair, hats and bags
- * switched on per person; further off everyone is one very cheap figure. The vertex
- * shader poses the limbs (knees, elbows, head) from the walk phase and a gesture.
- */
 
 /** optional parts: a vertex tagged with one of these is only there if the person has it */
 export const enum Opt {
@@ -742,7 +659,7 @@ interface Batch {
   count: number;
 }
 
-/** Draws the painterly people: five near body types and one far one. */
+/** Draws the people: five near body types and one far one. */
 class Crowd {
   readonly batches: Batch[];
   private mats = crowdMaterials();
@@ -813,15 +730,12 @@ class Crowd {
 
 export class Pedestrians {
   readonly people: Person[] = [];
-  /** the realistic look's one mesh */
-  readonly mesh!: THREE.InstancedMesh;
-  /** the painterly look's bodies, and how each person looks */
-  readonly crowd: Crowd | null = null;
+  /** draws the bodies; and how each person looks */
+  readonly crowd: Crowd;
   readonly looks: Looks[] = [];
   private rects: Rect[];
   private grid = new Map<string, number>();
   private pitch: number;
-  private attrs: Record<'aShirt' | 'aPants' | 'aSkin' | 'aHair' | 'aAnim', THREE.InstancedBufferAttribute>;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private q2 = new THREE.Quaternion();
@@ -885,28 +799,8 @@ export class Pedestrians {
       }
     });
 
-    if (PAINTERLY) {
-      this.crowd = new Crowd(scene);
-      for (let i = 0; i < this.people.length; i++) this.looks.push(lookOf(i));
-      this.attrs = {} as Pedestrians['attrs'];
-      return;
-    }
-
-    const geo = bodyGeometry();
-    const mk = (size: number) => {
-      const a = new THREE.InstancedBufferAttribute(new Float32Array(MAX_DRAWN * size), size);
-      a.setUsage(THREE.DynamicDrawUsage);
-      return a;
-    };
-    this.attrs = { aShirt: mk(3), aPants: mk(3), aSkin: mk(3), aHair: mk(3), aAnim: mk(2) };
-    for (const [k, a] of Object.entries(this.attrs)) geo.setAttribute(k, a);
-    this.mesh = new THREE.InstancedMesh(geo, bodyMaterial(), MAX_DRAWN);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.count = 0;
-    this.mesh.frustumCulled = false;
-    this.mesh.castShadow = true;
-    this.mesh.receiveShadow = true;
-    scene.add(this.mesh);
+    this.crowd = new Crowd(scene);
+    for (let i = 0; i < this.people.length; i++) this.looks.push(lookOf(i));
   }
 
   private key(minX: number, minZ: number) {
@@ -1153,7 +1047,7 @@ export class Pedestrians {
     const range2 = DRAW_RANGE * DRAW_RANGE;
     const outer = dt;
     this.tick = (this.tick + 1) % 4;
-    this.crowd?.begin(outer);
+    this.crowd.begin(outer);
     for (let pi = 0; pi < this.people.length; pi++) {
       const p = this.people[pi];
       // people far from the camera (and the hero) aren't drawn: step them every 4th frame
@@ -1277,11 +1171,10 @@ export class Pedestrians {
       const cx = p.x - camPos.x;
       const cz = p.z - camPos.z;
       if (drawn >= MAX_DRAWN || cx * cx + cz * cz > range2) continue;
-      const i = drawn++;
+      drawn++;
       const look = this.looks[pi];
       const bob = amp > 0 && !p.body ? Math.abs(Math.sin(p.phase)) * (amp > 0.6 ? 0.06 : 0.025) : 0;
-      this.sc.setScalar(p.scale);
-      if (look) this.sc.set(p.scale * look.width, p.scale * look.height, p.scale * look.width);
+      this.sc.set(p.scale * look.width, p.scale * look.height, p.scale * look.width);
       if (p.body) {
         // body frame: centre of mass at b.pos, feet COM below it along the body axis
         this.m.compose(p.body.pos, p.body.rot, this.sc);
@@ -1291,25 +1184,10 @@ export class Pedestrians {
         this.v.set(p.x, p.y + bob, p.z);
         this.m.compose(this.v, this.q, this.sc);
       }
-      if (this.crowd) {
-        this.gesture(p, look, outer);
-        this.crowd.add(p, look, this.m, cx * cx + cz * cz + (p.y - camPos.y) ** 2, amp);
-        continue;
-      }
-      this.mesh.setMatrixAt(i, this.m);
-      p.shirt.toArray(this.attrs.aShirt.array, i * 3);
-      p.pants.toArray(this.attrs.aPants.array, i * 3);
-      p.skin.toArray(this.attrs.aSkin.array, i * 3);
-      p.hair.toArray(this.attrs.aHair.array, i * 3);
-      this.attrs.aAnim.setXY(i, p.phase, amp);
+      this.gesture(p, look, outer);
+      this.crowd.add(p, look, this.m, cx * cx + cz * cz + (p.y - camPos.y) ** 2, amp);
     }
-    if (this.crowd) {
-      this.crowd.end();
-      return;
-    }
-    this.mesh.count = drawn;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    for (const a of Object.values(this.attrs)) a.needsUpdate = true;
+    this.crowd.end();
   }
 
   /** Arms and head to match what they're doing; eases out of one gesture before the next. */

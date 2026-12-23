@@ -1,4 +1,3 @@
-import { PAINTERLY } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { World, AABB } from './Collision';
@@ -153,9 +152,9 @@ const STEEL_DARK = 0x3c4856;
 const CONCRETE = 0x8f8c86;
 const ROAD = 0x2e3034;
 
-// painterly: nothing thinner than a pixel or two, so ropes are thick and railings go
-const ROPE = PAINTERLY ? 0.5 : 0.16;
-const CABLE = PAINTERLY ? 1.6 : 1;
+// nothing thinner than a pixel or two, so ropes are thick and there are no railings
+const ROPE = 0.5;
+const CABLE = 1.6;
 
 export function buildBridge(scene: THREE.Scene, landHalf: number) {
   const L = bridgeLayout(landHalf);
@@ -193,16 +192,13 @@ export function buildBridge(scene: THREE.Scene, landHalf: number) {
       walk.translate(B.x + s * (hw - 1.3), ym + 0.1, z + seg / 2);
       steel.push(tinted(walk, 0x77746e));
     }
-    // over the water: the truss, its posts and diagonals, and a railing on top
+    // over the water: the truss, its posts and diagonals
     if (z >= L.z0 + 30 && z < L.z1 - 30) {
       for (const s of [-1, 1]) {
         const x = B.x + s * (hw - 0.3);
         steel.push(bar(v(x, ya - B.truss, z), v(x, yb - B.truss, z + seg), 0.6, STEEL_DARK)); // bottom chord
         steel.push(bar(v(x, ya - 0.6, z), v(x, ya - B.truss, z), 0.45, STEEL)); // post
         steel.push(bar(v(x, (z / seg) % 2 ? ya - 0.6 : ya - B.truss, z), v(x, (z / seg) % 2 ? yb - B.truss : yb - 0.6, z + seg), 0.35, STEEL)); // diagonal
-        if (PAINTERLY) continue;
-        steel.push(bar(v(x, ya + 1.1, z), v(x, yb + 1.1, z + seg), 0.12, STEEL_DARK)); // railing
-        steel.push(bar(v(x, ya, z), v(x, ya + 1.1, z), 0.1, STEEL_DARK));
       }
       // cross beams under the road
       steel.push(bar(v(B.x - hw, ya - B.truss, z), v(B.x + hw, ya - B.truss, z), 0.4, STEEL_DARK));
@@ -326,13 +322,12 @@ export function buildBridge(scene: THREE.Scene, landHalf: number) {
     scene.add(m);
     return m;
   };
-  const steelMesh = mk(steel, new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.5 }), true);
-  const concreteMesh = mk(concrete, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }), true);
+  mk(steel, new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.5 }), true);
+  mk(concrete, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }), true);
   const lightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff1d6, emissiveIntensity: 3.5 });
   mk(lights, lightMat, false);
   const redMat = new THREE.MeshStandardMaterial({ color: 0xff2010, emissive: 0xff1a08, emissiveIntensity: 6 });
   mk(red, redMat, false);
-  for (const m of [steelMesh, concreteMesh]) m.userData.noAO = false;
 
   return {
     /** aviation beacons on the tower tops blink */

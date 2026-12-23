@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import type { World } from '../world/Collision';
-import { PAINTERLY, SMOOTH } from '../style/Style';
+import { SMOOTH } from '../style/Style';
 
-/** painterly at full resolution: effects are see-through and hot ones glow */
-const SOFT = PAINTERLY && SMOOTH;
+/** at full resolution effects are see-through and hot ones glow */
+const SOFT = SMOOTH;
 
-// painterly: bursts step through flat colours, cream -> orange -> rust (linear rgb)
+// bursts step through flat colours, cream -> orange -> rust (linear rgb)
 const BURST = [0xffe7b0, 0xff8a3d, 0xb5452e].map((h) => new THREE.Color(h));
 const burst = (t: number) => BURST[t > 0.6 ? 0 : t > 0.25 ? 1 : 2]; // t: 1 = new, 0 = dead
-const DUST = new THREE.Color(PAINTERLY ? 0xb7aec8 : 0xffffff);
+const DUST = new THREE.Color(0xb7aec8);
 const FOAM = new THREE.Color(0xe8f1f7);
 
 const _v = new THREE.Vector3();
@@ -48,11 +48,11 @@ function glowMaterial(color: number, opacity: number, additive = true) {
 }
 
 // ------------------------------------------------------------------------------------------
-type ParticleMode = 'thrust' | 'spark' | 'dust' | 'mist';
+type ParticleMode = 'spark' | 'dust' | 'mist';
 
 /**
- * A pool of particles recycled in a ring. Each mode has its own color ramp:
- * thrust = white-hot -> cyan -> blue, spark = white -> orange, dust = grey puffs that fade in and out.
+ * A pool of particles recycled in a ring: sparks step through the burst colours, dust and
+ * sea mist are flat-coloured puffs that fade in and out.
  */
 export class Particles {
   readonly points: THREE.Points;
@@ -84,7 +84,6 @@ export class Particles {
       map: softDot(),
       vertexColors: true,
       transparent: true,
-      blending: PAINTERLY || mode === 'dust' || mode === 'mist' ? THREE.NormalBlending : THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.points = new THREE.Points(geo, mat);
@@ -142,35 +141,12 @@ export class Particles {
       this.pos[j] += this.vel[j] * dt;
       this.pos[j + 1] += this.vel[j + 1] * dt;
       this.pos[j + 2] += this.vel[j + 2] * dt;
-      if (PAINTERLY) {
-        // flat colours; the alpha becomes a dither pattern (see Painterly.ts)
-        const k = this.mode === 'dust' ? DUST : this.mode === 'mist' ? FOAM : burst(t);
-        k.toArray(this.col, c);
-        const puff = this.mode === 'dust' || this.mode === 'mist';
-        if (SOFT && !puff) for (let e = 0; e < 3; e++) this.col[c + e] *= 1 + t * 1.5; // sparks bloom
-        this.col[c + 3] = puff ? (SOFT ? 0.34 : 0.9) * Math.min(1, (1 - t) * 6) * t : Math.min(1, t * 4);
-      } else if (this.mode === 'thrust') {
-        this.col[c] = t * t * 0.9;
-        this.col[c + 1] = t * 0.85;
-        this.col[c + 2] = Math.min(1, t * 1.3);
-        this.col[c + 3] = 1;
-      } else if (this.mode === 'spark') {
-        this.col[c] = t;
-        this.col[c + 1] = t * (0.45 + 0.55 * t);
-        this.col[c + 2] = t * t * t;
-        this.col[c + 3] = 1;
-      } else if (this.mode === 'mist') {
-        // sea spray: white droplets that hang and thin out
-        this.col[c] = 0.86;
-        this.col[c + 1] = 0.9;
-        this.col[c + 2] = 0.93;
-        this.col[c + 3] = 0.5 * Math.min(1, (1 - t) * 6) * t;
-      } else {
-        this.col[c] = 0.62;
-        this.col[c + 1] = 0.6;
-        this.col[c + 2] = 0.56;
-        this.col[c + 3] = 0.45 * Math.min(1, (1 - t) * 5) * t; // fade in fast, out slow
-      }
+      // flat colours; the alpha becomes a dither pattern (see Painterly.ts)
+      const k = this.mode === 'dust' ? DUST : this.mode === 'mist' ? FOAM : burst(t);
+      k.toArray(this.col, c);
+      const puff = this.mode === 'dust' || this.mode === 'mist';
+      if (SOFT && !puff) for (let e = 0; e < 3; e++) this.col[c + e] *= 1 + t * 1.5; // sparks bloom
+      this.col[c + 3] = puff ? (SOFT ? 0.34 : 0.9) * Math.min(1, (1 - t) * 6) * t : Math.min(1, t * 4);
     }
     const g = this.points.geometry;
     g.attributes.position.needsUpdate = true;
@@ -380,7 +356,7 @@ export class Beams {
     geo.translate(0, 0.5, 0); // from the base (hand) up to the end
     for (let i = 0; i < 6; i++) {
       const group = new THREE.Group();
-      const outer = new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0x7fb8e0 : 0x34c8ff, 0.7));
+      const outer = new THREE.Mesh(geo, glowMaterial(0x7fb8e0, 0.7));
       const inner = new THREE.Mesh(geo, glowMaterial(0xf0fdff, 1));
       if (SOFT) (inner.material as THREE.MeshBasicMaterial).color.multiplyScalar(2);
       group.add(outer, inner);
@@ -424,19 +400,19 @@ export class ImpactFlashes {
   private light: THREE.PointLight;
   private lightT = 99;
   private lightPower = 0;
-  private readonly dur = SOFT ? 0.2 : PAINTERLY ? 0.5 : 0.3; // (soft: the fireball takes over)
+  private readonly dur = SOFT ? 0.2 : 0.5; // (soft: the fireball takes over)
 
   constructor(scene: THREE.Scene) {
     const geo = new THREE.SphereGeometry(1, 16, 12);
     for (let i = 0; i < 4; i++) {
       const mesh = SOFT
         ? new THREE.Sprite(new THREE.SpriteMaterial({ map: softDot(), transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending }))
-        : new THREE.Mesh(geo, glowMaterial(PAINTERLY ? 0xffe7b0 : 0xbff6ff, 1, !PAINTERLY));
+        : new THREE.Mesh(geo, glowMaterial(0xffe7b0, 1, false));
       mesh.visible = false;
       scene.add(mesh);
       this.items.push({ mesh, t: 99, size: 1 });
     }
-    this.light = new THREE.PointLight(PAINTERLY ? 0xffa860 : 0x7fe9ff, 0, 30, 2);
+    this.light = new THREE.PointLight(0xffa860, 0, 30, 2);
     scene.add(this.light);
   }
 
@@ -461,7 +437,7 @@ export class ImpactFlashes {
       const k = it.t / this.dur;
       it.mesh.scale.setScalar(it.size * (0.3 + 0.9 * Math.sqrt(k)) * (SOFT ? 2.6 : 1));
       (it.mesh.material as THREE.MeshBasicMaterial).opacity = SOFT ? (1 - k) ** 2 : 1 - k;
-      if (PAINTERLY) (it.mesh.material as THREE.MeshBasicMaterial).color.copy(burst(1 - k)).multiplyScalar(SOFT ? 2 : 1);
+      (it.mesh.material as THREE.MeshBasicMaterial).color.copy(burst(1 - k)).multiplyScalar(SOFT ? 2 : 1);
     }
     this.lightT += dt;
     this.light.intensity = this.lightT < 0.35 ? this.lightPower * (1 - this.lightT / 0.35) : 0;

@@ -1,42 +1,36 @@
 /**
  * Adaptive quality: keeps the frame rate up on whatever machine this runs on.
  *
- * It watches the average frame time. When frames run slow for a while it steps
- * quality down (render resolution first, then ambient occlusion, then more
- * resolution); when there's headroom for a good while it steps back up. Each level
- * is a render scale (fraction of the screen's pixel ratio) and whether AO is on.
+ * It watches the average frame time. When frames run slow for a while it lowers the
+ * render resolution a step; when there's headroom for a good while it steps back up.
  */
 export interface QualityLevel {
+  name: string;
+  /** render resolution, as a fraction of the screen's */
   scale: number;
-  ao: boolean;
-  /** reflection probe: render one cube face every N frames */
-  probeEvery: number;
 }
 
 export const LEVELS: QualityLevel[] = [
-  { scale: 1.0, ao: true, probeEvery: 2 },
-  { scale: 0.85, ao: true, probeEvery: 2 },
-  { scale: 0.85, ao: false, probeEvery: 2 },
-  { scale: 0.72, ao: false, probeEvery: 3 },
-  { scale: 0.62, ao: false, probeEvery: 4 },
-  { scale: 0.52, ao: false, probeEvery: 6 },
+  { name: 'ultra', scale: 1.0 },
+  { name: 'high', scale: 0.85 },
+  { name: 'medium', scale: 0.72 },
+  { name: 'low', scale: 0.62 },
+  { name: 'lowest', scale: 0.52 },
 ];
 
 export class AdaptiveQuality {
-  level: number;
+  level = 0;
   private avg = 16.7;
   private slowFor = 0;
   private fastFor = 0;
   private warm = 0;
 
   constructor(
-    private apply: (q: QualityLevel, index: number) => void,
-    start = 1,
+    private apply: (q: QualityLevel) => void,
     /** aim for this many frames per second */
     private targetFps = 55,
   ) {
-    this.level = start;
-    apply(LEVELS[start], start);
+    apply(LEVELS[0]);
   }
 
   /** call once per frame with the real (unclamped) frame time in seconds */
@@ -67,6 +61,6 @@ export class AdaptiveQuality {
     this.fastFor = 0;
     // give the new setting a moment before judging it
     this.warm = 2;
-    this.apply(LEVELS[i], i);
+    this.apply(LEVELS[i]);
   }
 }

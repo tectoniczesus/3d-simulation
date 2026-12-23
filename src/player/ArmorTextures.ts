@@ -1,11 +1,9 @@
 import * as THREE from 'three';
 
-import { PAINTERLY } from '../style/Style';
-
 /**
  * Procedural surface detail for the armor, painted on canvases at startup (no image
- * files): height maps of panel seams, rivets and vents are turned into normal maps,
- * plus roughness maps with brushing and scratches, and an energy-pulse strip.
+ * files): height maps of panel seams are turned into normal maps, plus brushed
+ * roughness maps and an energy-pulse strip.
  */
 export interface ArmorTextures {
   panelNormal: THREE.Texture;
@@ -82,7 +80,7 @@ function panels(rand: () => number, x: number, y: number, w: number, h: number, 
   }
 }
 
-function paintPanels(size: number, minPanel: number, seed: number, rivets: boolean, vents: boolean) {
+function paintPanels(size: number, minPanel: number, seed: number) {
   const rand = rng(seed);
   const [height, hg] = canvas(size);
   const [rough, rg] = canvas(size);
@@ -117,51 +115,6 @@ function paintPanels(size: number, minPanel: number, seed: number, rivets: boole
     rg.strokeStyle = 'rgb(255,255,255)'; // grime in the seams = rougher
     rg.lineWidth = 3;
     rg.strokeRect(x + 1, y + 1, w - 2, h - 2);
-    if (rivets && w > minPanel * 0.9 && h > minPanel * 0.9) {
-      for (const [cx, cy] of [
-        [x + 7, y + 7],
-        [x + w - 7, y + 7],
-        [x + 7, y + h - 7],
-        [x + w - 7, y + h - 7],
-      ]) {
-        const grad = hg.createRadialGradient(cx, cy, 0, cx, cy, 3.2);
-        grad.addColorStop(0, 'rgb(230,230,230)');
-        grad.addColorStop(1, `rgb(${lift},${lift},${lift})`);
-        hg.fillStyle = grad;
-        hg.beginPath();
-        hg.arc(cx, cy, 3.2, 0, Math.PI * 2);
-        hg.fill();
-      }
-    }
-    if (vents && rand() < 0.22 && w > 40 && h > 30) {
-      // a little row of vent slots
-      const n = 3 + Math.floor(rand() * 3);
-      const sw = Math.min(26, w * 0.5);
-      for (let i = 0; i < n; i++) {
-        const vy = y + h / 2 - (n * 6) / 2 + i * 6;
-        hg.fillStyle = 'rgb(40,40,40)';
-        hg.fillRect(x + w / 2 - sw / 2, vy, sw, 2.5);
-      }
-    }
-  }
-  // fine scratches: shallow in the height map, smoother (polished) in roughness
-  // (painterly: none; scratches and speckle turn to muddy patches in flat bands)
-  for (let i = 0; i < (PAINTERLY ? 0 : 70); i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const a = rand() * Math.PI;
-    const l = 8 + rand() * 40;
-    hg.strokeStyle = 'rgba(95,95,95,0.5)';
-    hg.lineWidth = 1;
-    hg.beginPath();
-    hg.moveTo(x, y);
-    hg.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
-    hg.stroke();
-    rg.strokeStyle = 'rgba(120,120,120,0.6)';
-    rg.beginPath();
-    rg.moveTo(x, y);
-    rg.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
-    rg.stroke();
   }
   return { height, rough };
 }
@@ -211,9 +164,9 @@ let cached: ArmorTextures | null | undefined;
 export function makeArmorTextures(): ArmorTextures | null {
   if (cached !== undefined) return cached;
   if (typeof document === 'undefined') return (cached = null);
-  // painterly: fewer, bigger panels; its slots and fasteners are real geometry
-  const red = paintPanels(512, PAINTERLY ? 120 : 52, 7, !PAINTERLY, !PAINTERLY);
-  const gold = paintPanels(512, 110, 21, false, false);
+  // few, big panels: slots and fasteners are real geometry (Detail in HeroModel.ts)
+  const red = paintPanels(512, 120, 7);
+  const gold = paintPanels(512, 110, 21);
   return (cached = {
     panelNormal: heightToNormal(red.height, 6),
     panelRough: finish(red.rough, false),
