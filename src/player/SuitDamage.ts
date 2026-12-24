@@ -232,7 +232,7 @@ export class SuitDamage {
     let sum = 0;
     let n = 0;
     this.visual.nozzles.forEach((noz, i) => {
-      const zone = noz.hand === -1 ? 2 : noz.hand === 1 ? 3 : noz.hand === 2 ? 6 : noz === this.visual.nozzles.find((m) => m.hand === 0) ? 4 : 5;
+      const zone = noz.hand === 1 ? 2 : noz.hand === -1 ? 3 : noz.hand === 2 ? 6 : noz === this.visual.nozzles.find((m) => m.hand === 0) ? 4 : 5;
       const hp = 1 - Math.max(0, this.zones[zone] - 0.35) * 1.35;
       this.visual.nozzleHealth[i] = hp;
       if (noz.hand !== 2) {

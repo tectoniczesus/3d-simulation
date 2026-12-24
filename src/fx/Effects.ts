@@ -362,54 +362,6 @@ export class Shockwave {
 }
 
 // ------------------------------------------------------------------------------------------
-/** Repulsor beams: a bright core inside a cyan glow, fading out in a fraction of a second. */
-export class Beams {
-  private items: { group: THREE.Group; outer: THREE.Mesh; inner: THREE.Mesh; t: number; w: number }[] = [];
-  private readonly dur = SOFT ? 0.26 : 0.18;
-
-  constructor(scene: THREE.Scene) {
-    const geo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
-    geo.translate(0, 0.5, 0); // from the base (hand) up to the end
-    for (let i = 0; i < 6; i++) {
-      const group = new THREE.Group();
-      const outer = new THREE.Mesh(geo, glowMaterial(0x7fb8e0, 0.7));
-      const inner = new THREE.Mesh(geo, glowMaterial(0xf0fdff, 1));
-      if (SOFT) (inner.material as THREE.MeshBasicMaterial).color.multiplyScalar(2);
-      group.add(outer, inner);
-      group.visible = false;
-      scene.add(group);
-      this.items.push({ group, outer, inner, t: 99, w: 1 });
-    }
-  }
-
-  fire(from: THREE.Vector3, to: THREE.Vector3, power: number) {
-    const it = this.items.reduce((a, b) => (a.t > b.t ? a : b));
-    _v.subVectors(to, from);
-    const len = _v.length();
-    it.group.position.copy(from);
-    it.group.quaternion.setFromUnitVectors(Y, _v.divideScalar(len));
-    it.group.scale.set(1, len, 1);
-    it.w = 0.1 + power * 0.25;
-    it.t = 0;
-    it.group.visible = true;
-  }
-
-  update(dt: number) {
-    for (const it of this.items) {
-      if (it.t >= this.dur) {
-        it.group.visible = false;
-        continue;
-      }
-      it.t += dt;
-      const k = 1 - it.t / this.dur;
-      it.outer.scale.set(it.w * k, 1, it.w * k);
-      it.inner.scale.set(it.w * 0.35 * k, 1, it.w * 0.35 * k);
-      (it.outer.material as THREE.MeshBasicMaterial).opacity = 0.7 * k;
-    }
-  }
-}
-
-// ------------------------------------------------------------------------------------------
 /** Bright flash ball + a real light at blast impacts. */
 export class ImpactFlashes {
   private items: { mesh: THREE.Mesh | THREE.Sprite; t: number; size: number }[] = [];

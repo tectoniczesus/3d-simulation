@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Controls } from '../core/Input';
 import type { Fireballs } from '../fx/Fireball';
+import { Rays } from '../fx/Rays';
 import type { View } from '../player/Player';
 import { makeRayHit, type World } from '../world/Collision';
 import { chest, type Fighter } from './Fighter';
@@ -57,6 +58,8 @@ interface Grenade {
   owner: Fighter;
   age: number;
   smoke: number;
+  /** drawn this far off, fading: it came out of the tube on the arm */
+  off: THREE.Vector3;
 }
 interface Tracer {
   from: THREE.Vector3;
@@ -68,7 +71,6 @@ interface Tracer {
 
 const MAX_TRACERS = 128;
 const MAX_GRENADES = 24;
-const MAX_BEAMS = 8;
 const TRACER_SPEED = 900;
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -77,19 +79,17 @@ const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _aim = new THREE.Vector3();
 const _hit = makeRayHit();
-const Z = new THREE.Vector3(0, 0, 1);
-const MINE = new THREE.Color(3.2, 2.4, 1.1);
-const THEIRS = new THREE.Color(3.4, 0.9, 0.5);
-const BEAM_MINE = new THREE.Color(1.6, 2.8, 3.4);
+/** what shots look like: rounds, energy, and everything the drones fire */
+export const MINE = new THREE.Color(3.2, 2.4, 1.1);
+export const THEIRS = new THREE.Color(3.4, 0.9, 0.5);
+export const BEAM_MINE = new THREE.Color(1.6, 2.8, 3.4);
 
 /** Everyone's cannon rounds, beams and shock grenades: firing, flying, hitting, drawing. */
 export class Guns {
   readonly grenades: Grenade[] = [];
   private tracers: Tracer[] = [];
-  private tracerMesh: THREE.InstancedMesh;
+  readonly rays: Rays;
   private grenadeMesh: THREE.InstancedMesh;
-  private core: THREE.InstancedMesh;
-  private halo: THREE.InstancedMesh;
   private domes: { m: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; age: number }[] = [];
   private nextDome = 0;
 
@@ -106,23 +106,14 @@ export class Guns {
     private world: World,
     private trail: Fireballs | null,
   ) {
-    const glow = (opacity = 1) =>
-      new THREE.MeshBasicMaterial({ transparent: opacity < 1, opacity, blending: opacity < 1 ? THREE.AdditiveBlending : THREE.NormalBlending, depthWrite: opacity === 1 });
-    const make = (g: THREE.BufferGeometry, mat: THREE.Material, n: number, name: string) => {
-      const m = new THREE.InstancedMesh(g, mat, n);
-      m.name = name;
-      for (let i = 0; i < n; i++) m.setColorAt(i, MINE);
-      m.frustumCulled = false;
-      m.count = 0;
-      m.visible = false;
-      scene.add(m);
-      return m;
-    };
-    this.tracerMesh = make(new THREE.CylinderGeometry(0.5, 0.15, 1, 6).rotateX(Math.PI / 2).translate(0, 0, -0.5), glow(), MAX_TRACERS, 'tracers');
-    this.grenadeMesh = make(new THREE.IcosahedronGeometry(1, 1), glow(), MAX_GRENADES, 'grenades');
-    const rod = () => new THREE.CylinderGeometry(1, 1, 1, 10, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5);
-    this.core = make(rod(), glow(), MAX_BEAMS, 'beam-core');
-    this.halo = make(rod(), glow(0.3), MAX_BEAMS, 'beam-halo');
+    this.rays = new Rays(scene);
+    this.grenadeMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial(), MAX_GRENADES);
+    this.grenadeMesh.name = 'grenades';
+    for (let i = 0; i < MAX_GRENADES; i++) this.grenadeMesh.setColorAt(i, MINE);
+    this.grenadeMesh.frustumCulled = false;
+    this.grenadeMesh.count = 0;
+    this.grenadeMesh.visible = false;
+    scene.add(this.grenadeMesh);
     for (let i = 0; i < 4; i++) {
       const m = new THREE.Mesh(
         new THREE.IcosahedronGeometry(1, 4) as THREE.BufferGeometry,
@@ -172,12 +163,9 @@ export class Guns {
         a.grenades++;
       }
     }
+    f.visual.handling.hold(a.kind, a.kind === CANNON ? a.heat : a.kind === BEAM ? 1 - a.energy : 0, a.beaming);
   }
 
-  /** the palm (left -1, right 1) */
-  private palm(f: Fighter, hand: number, out: THREE.Vector3) {
-    return f.visual.nozzles.find((n) => n.hand === hand)!.anchor.getWorldPosition(out);
-  }
   private point(f: Fighter, hand: number, at: THREE.Vector3) {
     const p = f.player;
     p.aimHand = hand;
@@ -218,10 +206,11 @@ export class Guns {
     const t = this.trace(f, from, dir, C.range);
     const end = from.clone().addScaledVector(dir, t.far);
     f.player.vel.addScaledVector(dir, -C.recoil);
-    this.palm(f, a.hand, _v);
+    f.visual.muzzle(CANNON, a.hand, end, _v);
     if (_v.distanceTo(from) > 3) _v.copy(from);
     if (this.tracers.length < MAX_TRACERS) this.tracers.push({ from: _v.clone(), dir: end.clone().sub(_v).normalize(), far: end.distanceTo(_v), gone: 0, hero: f.hero });
     this.onFire(CANNON, f, _v, dir);
+    f.visual.handling.fired(CANNON, a.hand, 1);
     if (t.normal) this.onStrike(CANNON, f, end, dir, t.normal, t.box, t.victim);
   }
 
@@ -248,6 +237,7 @@ export class Guns {
     if (a.burn > 0) return;
     a.burn += B.tick;
     this.onFire(BEAM, f, from, dir);
+    f.visual.handling.fired(BEAM, 1, 1);
     if (t.normal) this.onStrike(BEAM, f, a.to.clone(), dir, t.normal, t.box, t.victim);
   }
 
@@ -265,9 +255,13 @@ export class Guns {
     const time = Math.min(1.4, dir.length() / S.speed);
     dir.normalize().multiplyScalar(S.speed);
     dir.y += S.gravity * time * 0.5;
-    this.grenades.push({ pos: from.clone(), vel: dir.add(f.player.vel), owner: f, age: 0, smoke: 0 });
+    // (it flies from the chest, clear of any wall, but is seen to leave the tube)
+    const off = f.visual.muzzle(SHOCK, 1, _aim, new THREE.Vector3()).sub(from);
+    if (off.length() > 3) off.set(0, 0, 0);
+    this.grenades.push({ pos: from.clone(), vel: dir.add(f.player.vel), owner: f, age: 0, smoke: 0, off });
     if (this.grenades.length > MAX_GRENADES) this.grenades.shift();
-    this.onFire(SHOCK, f, from, view.forward);
+    this.onFire(SHOCK, f, _v.addVectors(from, off), view.forward);
+    f.visual.handling.fired(SHOCK, 1, 1);
   }
 
   step(dt: number, fighters: Fighter[]) {
@@ -298,7 +292,7 @@ export class Guns {
       g.smoke -= dt;
       if (this.trail && g.smoke <= 0) {
         g.smoke = 0.035;
-        this.trail.puff(g.pos, 0, 0.3, 0, 0, 0.45, 0.4, 0.1);
+        this.trail.puff(g.pos, 0, 0.3, 0, 0, 0.45, 0.4, -0.3);
       }
     }
   }
@@ -313,47 +307,49 @@ export class Guns {
   }
 
   draw(dt: number, fighters: Fighter[]) {
+    this.rays.begin(dt);
     // tracers race to where they hit
     for (let i = this.tracers.length - 1; i >= 0; i--) {
       const t = this.tracers[i];
       t.gone += TRACER_SPEED * Math.min(dt, 0.05);
-      if (t.gone > t.far + 14) this.tracers.splice(i, 1);
-    }
-    this.tracers.forEach((t, i) => {
+      if (t.gone > t.far + 14) {
+        this.tracers.splice(i, 1);
+        continue;
+      }
       const head = Math.min(t.gone, t.far);
       const len = Math.max(0.01, Math.min(14, head) - Math.max(0, t.gone - t.far));
       _v.copy(t.from).addScaledVector(t.dir, head);
-      this.tracerMesh.setMatrixAt(i, _m.compose(_v, _q.setFromUnitVectors(Z, t.dir), _s.set(0.09, 0.09, len)));
-      this.tracerMesh.setColorAt(i, t.hero ? MINE : THEIRS);
-    });
-    this.finish(this.tracerMesh, this.tracers.length);
+      _w.copy(_v).addScaledVector(t.dir, -len);
+      this.rays.tracer(_w, _v, 0.11, t.hero ? MINE : THEIRS);
+    }
 
     this.grenades.forEach((g, i) => {
       // beats faster and faster
       const beat = 0.75 + 0.35 * Math.sin(g.age * g.age * 14);
-      this.grenadeMesh.setMatrixAt(i, _m.compose(g.pos, _q.identity(), _s.setScalar(0.17 * beat + 0.04)));
+      _v.copy(g.pos).addScaledVector(g.off, Math.exp(-g.age * 11));
+      this.grenadeMesh.setMatrixAt(i, _m.compose(_v, _q.identity(), _s.setScalar(0.17 * beat + 0.04)));
       this.grenadeMesh.setColorAt(i, g.owner.hero ? BEAM_MINE : THEIRS);
     });
-    this.finish(this.grenadeMesh, this.grenades.length);
+    const n = (this.grenadeMesh.count = this.grenades.length);
+    this.grenadeMesh.visible = n > 0;
+    if (n) this.grenadeMesh.instanceMatrix.needsUpdate = this.grenadeMesh.instanceColor!.needsUpdate = true;
 
-    let n = 0;
-    for (const f of fighters) {
-      if (!f.arms.beaming || n >= MAX_BEAMS) continue;
-      this.palm(f, 1, _v);
+    this.wisp -= dt;
+    fighters.forEach((f, i) => {
+      if (f.arms.kind === CANNON) this.smoulder(f);
+      const p = f.player;
+      if (p.charging && p.charge > 0.1 && f.alive) {
+        f.visual.muzzle(REPULSOR, p.aimHand, p.aimTarget, _v);
+        this.rays.orb(_v, 0.14 + p.charge * 0.3, p.charge, f.hero ? BEAM_MINE : THEIRS);
+      }
+      if (!f.arms.beaming) return;
+      f.visual.muzzle(BEAM, 1, f.arms.to, _v);
       if (_v.distanceTo(f.arms.from) > 3) _v.copy(f.arms.from);
-      _w.subVectors(f.arms.to, _v);
-      const len = _w.length();
-      _q.setFromUnitVectors(Z, _w.divideScalar(len || 1));
-      const r = (0.06 + Math.random() * 0.03) * (f.hero ? 1 : 1.5);
-      this.core.setMatrixAt(n, _m.compose(_v, _q, _s.set(r, r, len)));
-      this.halo.setMatrixAt(n, _m.compose(_v, _q, _s.set(r * 3.4, r * 3.4, len)));
-      const c = f.hero ? BEAM_MINE : THEIRS;
-      this.core.setColorAt(n, c);
-      this.halo.setColorAt(n, c);
-      n++;
-    }
-    this.finish(this.core, n);
-    this.finish(this.halo, n);
+      const w = (0.34 + Math.random() * 0.05) * (f.hero ? 1 : 1.4);
+      this.rays.beam(_v, f.arms.to, w, 0.85 + Math.random() * 0.2, f.hero ? BEAM_MINE : THEIRS, i / 7);
+    });
+    this.rays.end();
+    if (this.wisp < 0) this.wisp = 0.045;
 
     for (const d of this.domes) {
       if (!d.m.visible) continue;
@@ -368,11 +364,14 @@ export class Guns {
     }
   }
 
-  private finish(m: THREE.InstancedMesh, n: number) {
-    m.count = n;
-    m.visible = n > 0;
-    if (!n) return;
-    m.instanceMatrix.needsUpdate = true;
-    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  /** hot barrels smoke once they stop */
+  private wisp = 0;
+  private smoulder(f: Fighter) {
+    if (!this.trail || this.wisp > 0 || f.arms.heat < 0.3 || f.arms.wait > 0) return;
+    for (const hand of [-1, 1]) {
+      f.visual.muzzle(CANNON, hand, f.player.aimTarget, _v);
+      const v = f.player.vel;
+      this.trail.puff(_v, v.x * 0.7, v.y * 0.7 + 1.2, v.z * 0.7, 0, 0.5 + f.arms.heat * 0.7, 0.16 + f.arms.heat * 0.24, -0.5);
+    }
   }
 }

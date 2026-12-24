@@ -50,10 +50,11 @@ export class DamagePanel {
     };
     part(1, -9, 0, 18, 20, 7); // helmet
     part(0, -15, 23, 30, 42, 6); // torso
-    part(2, -27, 25, 10, 40, 4); // left arm (screen left)
-    part(3, 17, 25, 10, 40, 4); // right arm
-    part(4, -14, 68, 12, 48, 4); // left leg
-    part(5, 2, 68, 12, 48, 4); // right leg
+    // (from behind, the way you see him; the model's -X side is his right)
+    part(3, -27, 25, 10, 40, 4); // left arm
+    part(2, 17, 25, 10, 40, 4); // right arm
+    part(5, -14, 68, 12, 48, 4); // left leg
+    part(4, 2, 68, 12, 48, 4); // right leg
     if (dmg.zones[6] > 0.01) part(6, -10, 30, 20, 8, 3); // pack
     c.textAlign = 'center';
     c.font = `${Math.round(11 * S)}px ui-monospace, Consolas, monospace`;

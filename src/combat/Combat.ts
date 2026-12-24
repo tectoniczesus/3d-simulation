@@ -7,7 +7,7 @@ import { DEFAULT_LOADOUT } from '../player/Loadout';
 import { PlayerVisual, type Livery } from '../player/PlayerVisual';
 import { SuitDamage } from '../player/SuitDamage';
 import { makeRayHit, type World } from '../world/Collision';
-import { Arms, BEAM, CANNON, Guns } from './Arms';
+import { Arms, BEAM, CANNON, Guns, REPULSOR } from './Arms';
 import { Bot } from './Bot';
 import { chest, rayMeets, type Fighter } from './Fighter';
 import { Flares } from './Flares';
@@ -301,6 +301,8 @@ export class Combat {
     this.onRam(at, into);
     this.hero.damage.hit(spH.lengthSq() > 1 ? spH : _n, into * 0.7, h);
     const push = _n.clone();
+    d.visual.flinch(push, Math.min(1, into / 30), at);
+    this.hero.visual.flinch(_w.copy(push).negate(), Math.min(1, into / 40), at);
     this.hurt(d, into * B.ramDamage, at, push);
     if (d.alive && into > 28) b.blow(_d.set(0, 1, 0), true);
   }
@@ -308,12 +310,14 @@ export class Combat {
   // ---------------------------------------------------------------- who gets hurt
   /** A repulsor shot found someone (call for your own shots; drones' come here by themselves). */
   shotLands(shot: RepulsorShot, by: Fighter) {
+    by.visual.handling.fired(REPULSOR, shot.hand, shot.power);
     const f = shot.victim as Fighter | null;
     if (!f || !f.alive) return;
     const dir = _d.subVectors(shot.end, shot.origin).normalize().clone();
     const power = shot.power * THREE.MathUtils.mapLinear(THREE.MathUtils.clamp(shot.end.distanceTo(shot.origin), B.shotRange[0], B.shotRange[1]), B.shotRange[0], B.shotRange[1], 1, 0.25);
     f.player.blow(_a.copy(dir).multiplyScalar(power * 9), !f.hero && power > 0.95);
     f.damage.strike(shot.end, dir, (f.hero ? B.fury : 0.9) * power, 0.35 + power * 0.45, f.player.vel);
+    f.visual.flinch(dir, 0.25 + power * 0.7, shot.end);
     if (f.hero) this.hurtYou(power * 0.5, shot.origin);
     else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : 0.4), shot.end, dir);
   }
@@ -328,6 +332,7 @@ export class Combat {
     // (health points to armor: what kills a drone strips a good part of its plates)
     f.damage.strike(at, dir, (amount / 26) * (f.hero ? B.fury : 1), kind === BEAM ? 0.45 : 0.3, f.player.vel);
     f.player.vel.addScaledVector(dir, amount * 0.06);
+    f.visual.flinch(dir, amount * 0.035, at);
     if (f.hero) this.hurtYou(amount * 0.03, by.player.pos);
     else this.hurt(f as Drone, amount * (by.hero ? 1 : 0.4), at, dir);
   }
@@ -344,6 +349,7 @@ export class Combat {
       const near = 1 - d / S.radius;
       const dir = _d.subVectors(_c, at).normalize().clone();
       const push = _a.copy(dir).multiplyScalar(8 * near);
+      f.visual.flinch(dir, 0.4 + near * 0.6);
       if (f.hero) {
         const out = near > 0.6 && f.knockRest <= 0;
         if (out) f.knockRest = R.knockRest;
@@ -379,6 +385,7 @@ export class Combat {
       const out = force > R.knockOut && f.knockRest <= 0;
       if (out) f.knockRest = R.knockRest;
       f.damage.strike(_b.copy(_c).addScaledVector(dir, -0.45), dir, (f.hero ? B.fury : 0.85) * force, 0.5 + force * 1.1, f.player.vel);
+      f.visual.flinch(dir, 0.3 + force * 0.9);
       f.player.blow(push, out);
       if (f.hero) this.hurtYou(force, at);
       else this.hurt(f as Drone, B.rocketDamage * force * (owner.hero ? 1 : 0.4), at, dir);

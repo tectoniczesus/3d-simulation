@@ -27,10 +27,14 @@ import {
   buildCapacitor,
   buildFlareRacks,
   buildLauncher,
+  LAUNCHER_ARM,
   damageUniforms,
   type LauncherHandles,
   tagZone,
 } from './HeroModel';
+import { buildGauntlet } from './Gauntlet';
+import { Handling, type Hand } from './Handling';
+import { Joint, Spring } from './Joint';
 import { bakeSuit, SuitMesh, type SuitModel } from './SuitMesh';
 import { PAINTS, type Loadout } from './Loadout';
 
@@ -80,12 +84,9 @@ function sprintStep(t: number, out: { x: number; y: number }) {
 }
 const _inv = new THREE.Quaternion();
 const _inv4 = new THREE.Matrix4();
-const _aimQ = new THREE.Quaternion();
 const _local = new THREE.Vector3();
 const _kick = new THREE.Vector3();
 const _look = new THREE.Vector3();
-const _shoulder = new THREE.Vector3();
-const _e = new THREE.Euler();
 
 /** A spot that shoots thruster flame along its local -Y axis. */
 export interface Nozzle {
@@ -96,80 +97,6 @@ export interface Nozzle {
   hand: number;
   /** flame currently drawn (the shooting hand's thruster is off) */
   active: boolean;
-}
-
-/**
- * A joint driven by a damped spring toward its pose target, so the body has
- * momentum: limbs overshoot and settle, lag behind sudden moves, and react to the
- * body's acceleration (inertia) instead of snapping into poses.
- */
-class Joint {
-  readonly angle = new THREE.Vector3();
-  readonly vel = new THREE.Vector3();
-  readonly target = new THREE.Vector3();
-  /**
-   * How a change in the body's velocity (body space, m/s) kicks this joint's
-   * angular velocity: rows are the x, y, z rotation axes, columns the velocity axes.
-   */
-  inertia: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-  /** limits on the x rotation (elbows / knees don't bend backwards) */
-  minX = -Infinity;
-  maxX = Infinity;
-
-  constructor(
-    readonly obj: THREE.Object3D,
-    private k: number,
-    private zeta: number,
-  ) {}
-
-  kick(dv: THREE.Vector3, scale: number) {
-    const m = this.inertia;
-    this.vel.x += (m[0] * dv.x + m[1] * dv.y + m[2] * dv.z) * scale;
-    this.vel.y += (m[3] * dv.x + m[4] * dv.y + m[5] * dv.z) * scale;
-    this.vel.z += (m[6] * dv.x + m[7] * dv.y + m[8] * dv.z) * scale;
-  }
-
-  step(dt: number, stiffness: number) {
-    const k = this.k * stiffness;
-    const c = 2 * Math.sqrt(k) * this.zeta;
-    const a = this.angle;
-    const v = this.vel;
-    const t = this.target;
-    v.x += (k * (t.x - a.x) - c * v.x) * dt;
-    v.y += (k * (t.y - a.y) - c * v.y) * dt;
-    v.z += (k * (t.z - a.z) - c * v.z) * dt;
-    a.addScaledVector(v, dt);
-    if (a.x < this.minX) {
-      a.x = this.minX;
-      if (v.x < 0) v.x *= -0.3;
-    } else if (a.x > this.maxX) {
-      a.x = this.maxX;
-      if (v.x > 0) v.x *= -0.3;
-    }
-  }
-
-  apply() {
-    this.obj.rotation.set(this.angle.x, this.angle.y, this.angle.z);
-  }
-
-  /** Put the joint straight at an angle (w < 1 blends from where it is). */
-  force(x: number, y: number, z: number, w: number) {
-    const a = this.angle;
-    a.set(a.x + (x - a.x) * w, a.y + (y - a.y) * w, a.z + (z - a.z) * w);
-    this.vel.set(0, 0, 0);
-    this.apply();
-  }
-
-  /** Take over whatever rotation the object was given from outside (e.g. aiming). */
-  sync() {
-    _e.setFromQuaternion(this.obj.quaternion);
-    this.angle.set(_e.x, _e.y, _e.z);
-    this.vel.multiplyScalar(0.5);
-  }
-
-  set(x: number, y = 0, z = 0) {
-    this.target.set(x, y, z);
-  }
 }
 
 /** One boot's place in the walk cycle. Positions are in the world, so a planted boot stays put. */
@@ -254,13 +181,6 @@ function anchorAt(parent: THREE.Object3D, x: number, y: number, z: number) {
   return o;
 }
 
-interface Hand {
-  side: number;
-  wrist: Joint;
-  fingers: THREE.Group[][];
-  curl: number;
-}
-
 /**
  * The armored hero (parts in HeroModel.ts) on a jointed rig: pelvis, spine, neck,
  * shoulders/elbows/wrists, fingers, hips/knees/ankles. Every joint is a spring, so
@@ -286,6 +206,10 @@ export class PlayerVisual {
   /** shoulder launchers, left and right, and how far they are out (0..1) */
   readonly launchers: LauncherHandles[] = [];
   launcherOut = 0;
+  /** the launchers' own springs: arm, pod up/down and sideways, and its recoil on the rail (m) */
+  private readonly pods = [0, 1].map(() => ({ arm: new Spring(STOWED, 40, 0.6), pitch: new Spring(-Math.PI / 2, 44, 0.7), yaw: new Spring(0, 30, 0.7), kick: new Spring(0, 34, 0.5) }));
+  /** what the arms do with the weapons */
+  readonly handling: Handling;
   /** how many times life size it is drawn (drones, so they can be seen from afar) */
   size = 1;
   /** standing, that much taller (m) */
@@ -373,7 +297,6 @@ export class PlayerVisual {
   private flameAmount = 0;
   /** extra flame right after ignition, decays quickly */
   private ignitionKick = 0;
-  private chargeGlow: THREE.Mesh;
 
   private pistons: Piston[] = [];
 
@@ -484,6 +407,7 @@ export class PlayerVisual {
       this.pistons.push(new Piston(anchorAt(spineObj, sd * 0.032, 0.49, -0.065), anchorAt(head, sd * 0.032, -0.085, -0.07), 0.1, 0.0075, M.under));
     }
     this.neck.inertia = [0, 0.015, -0.02, 0, 0, 0, 0.015, 0, 0];
+    this.handling = new Handling(M, this.spine, this.neck);
     this.addHalo(head, 0.22, 'body', 0, 0.03, 0.11);
 
     const arm = (side: number) => {
@@ -495,6 +419,7 @@ export class PlayerVisual {
       elbow.position.y = -RIG.upperArm;
       this.elbowObjs.push(elbow);
       elbow.add(buildForearm(M, side));
+      const gear = buildGauntlet(M, side, elbow);
       const wrist = new THREE.Group();
       wrist.position.y = -RIG.forearm;
       const hand = buildHand(M, side);
@@ -502,7 +427,7 @@ export class PlayerVisual {
       elbow.add(wrist);
       shoulder.add(elbow);
       spineObj.add(shoulder);
-      this.addNozzle(hand.palm, 0.4, side);
+      this.addNozzle(hand.palm, 0.4, -side);
       this.addHalo(hand.palm, 0.24, 'thrust', 0, -0.015, 0);
       this.pistons.push(new Piston(anchorAt(shoulder, 0, -0.16, -0.1), anchorAt(elbow, 0, -0.07, -0.084), 0.13, 0.01, M.under));
       const s = joint(shoulder, 90, 0.45);
@@ -512,7 +437,9 @@ export class PlayerVisual {
       e.maxX = 0.05;
       s.inertia = [0, 0, 0.06, 0, 0, 0, -0.05, 0, 0];
       e.inertia = [0, 0.02, 0.03, 0, 0, 0, 0, 0, 0];
-      this.hands.push({ side, wrist: w, fingers: hand.fingers, curl: 0.5 });
+      const h: Hand = { side, wrist: w, fingers: hand.fingers, curl: 0.5 };
+      this.hands.push(h);
+      this.handling.add(side, s, e, h, gear);
       return [s, e];
     };
     [this.shoulderL, this.elbowL] = arm(-1);
@@ -526,19 +453,12 @@ export class PlayerVisual {
     }
     scene.add(this.root);
 
-    // ball of energy that grows in the palm while charging a repulsor blast
-    this.chargeGlow = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xd8f6ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
-    this.chargeGlow.visible = false;
-    scene.add(this.chargeGlow);
-
     pelvisObj.add(buildFlareRacks(M));
     for (const side of [-1, 1]) this.launchers.push(buildLauncher(M, side, spineObj));
     this.buildModules(M);
     this.tagZones(pelvisObj);
     this.nozzleHealth = this.nozzles.map(() => 1);
+    this.handling.parts(0); // (folded away)
 
     // --- everything above is only a pattern: bake it, and draw the baked suit
     const modules = [this.pack, ...this.wings.map((w) => w.g), ...this.heavy, ...this.coils];
@@ -558,6 +478,7 @@ export class PlayerVisual {
       ...this.fins,
       ...this.wings.map((w) => w.g),
       ...this.launchers.flatMap((l) => [l.arm, l.pod, ...l.rockets]),
+      ...this.handling.moving,
     ].filter((b, i, all) => all.indexOf(b) === i);
     model ??= bakeSuit(this.root, M, bones, modules);
     const mats = new Set<THREE.Material>(Object.values(M));
@@ -663,6 +584,7 @@ export class PlayerVisual {
     for (const w of this.wings) w.g.visible = l.wings;
     for (const h of this.heavy) h.visible = l.armor === 'heavy';
     for (const c of this.coils) c.visible = l.gauntlets === 'capacitor';
+    this.handling.lift = l.armor === 'heavy' || l.gauntlets === 'capacitor' ? 0.02 : 0;
     const P = PAINTS[l.paint];
     this.M.armor.color.setHex(P.shell);
     this.M.armor.roughness = P.rough;
@@ -775,6 +697,7 @@ export class PlayerVisual {
     this.getUp = Infinity;
     this.hasLastVel = false;
     this.root.visible = true;
+    this.handling.reset();
   }
 
   /** Thrusters just lit: flare the flames for a moment. */
@@ -800,6 +723,7 @@ export class PlayerVisual {
       this.wasRagdoll = true;
       this.flameAmount = 0;
       this.launcherOut = 0;
+      this.handling.reset();
       for (const n of this.nozzles) n.active = false;
       if (this.glowLight) this.glowLight.intensity = 0;
       this.hasLastVel = false;
@@ -857,7 +781,7 @@ export class PlayerVisual {
     if (this.getUp < CONFIG.motion.getUpTime) this.getUp += dt;
     this.updateFeet(dt, player, renderPos);
 
-    this.pose(player);
+    this.pose(dt, player);
     this.headLook(player, look);
     this.breathe(dt, player);
     this.simulate(dt, player);
@@ -866,12 +790,11 @@ export class PlayerVisual {
     this.root.position.add(_v);
     this.risingFromRagdoll();
     this.placeLegs(player);
-    this.aimArm(dt, player);
+    this.handling.aim(dt, player, this.root, this.spineObj);
     this.updateLaunchers(dt);
     this.updateHands(dt);
     this.updateFlames(dt, player);
     this.updateSuit(dt, player);
-    this.updateCharge(player);
     // hydraulic rams follow the joints and flaps as they ended up this frame
     this.root.updateMatrixWorld(true);
     for (const pst of this.pistons) pst.update();
@@ -954,7 +877,7 @@ export class PlayerVisual {
 
   // ---------------------------------------------------------------- poses
   /** Sets every joint's target for the current state (the springs then move toward them). */
-  private pose(player: Player) {
+  private pose(dt: number, player: Player) {
     const L = THREE.MathUtils.lerp;
     // relaxed defaults; each state overrides
     this.pelvis.set(0);
@@ -1186,24 +1109,8 @@ export class PlayerVisual {
     this.spine.target.y += this.turnLead * 0.3;
     this.neck.target.y += this.turnLead * 0.55;
 
-    // the shooting hand: arm straight, palm open toward the target
-    if (player.aimTime > 0) {
-      const right = player.aimHand > 0;
-      (right ? this.elbowR : this.elbowL).set(0);
-      this.hands[right ? 1 : 0].curl = 0.05;
-      if (right) flexR = 1;
-      else flexL = 1;
-    }
-    // both arms up under whatever is carried, palms against it
-    if (player.hold) {
-      this.elbowL.set(0);
-      this.elbowR.set(0);
-      this.hands[0].curl = this.hands[1].curl = 0.3;
-      flexL = flexR = 0.9;
-    }
-    // wrist: bend the hand back so the palm faces along the forearm (thruster out)
-    this.hands[0].wrist.set(0.05, 0, -(Math.PI / 2) * flexL);
-    this.hands[1].wrist.set(0.05, 0, (Math.PI / 2) * flexR);
+    // weapons and loads; a hand that has neither bends back so its thruster points along the arm
+    this.handling.pose(dt, player, flexL, flexR);
   }
 
   // ---------------------------------------------------------------- balance and feet
@@ -1543,26 +1450,6 @@ export class PlayerVisual {
     }
   }
 
-  /** The shooting arm points at the target (overrides the pose for that arm). */
-  private aimArm(dt: number, player: Player) {
-    if (player.hold) {
-      this.pointArm(dt, this.shoulderL, player.hold, -0.55);
-      this.pointArm(dt, this.shoulderR, player.hold, 0.55);
-    } else if (player.aimTime > 0) this.pointArm(dt, player.aimHand > 0 ? this.shoulderR : this.shoulderL, player.aimTarget, 0);
-  }
-
-  /** One arm straight at a place (side: that far off it, to the body's right). */
-  private pointArm(dt: number, joint: PlayerVisual['shoulderL'], at: THREE.Vector3, side: number) {
-    const arm = joint.obj;
-    arm.getWorldPosition(_shoulder);
-    _local.set(side, 0, 0).applyQuaternion(this.root.quaternion).add(at).sub(_shoulder);
-    arm.parent!.getWorldQuaternion(_inv).invert();
-    _local.applyQuaternion(_inv).normalize();
-    _aimQ.setFromUnitVectors(DOWN_Y, _local);
-    arm.quaternion.slerp(_aimQ, 1 - Math.exp(-30 * dt));
-    joint.sync(); // the spring carries on from here when aiming ends
-  }
-
   /** what the launchers point at (null: folded away) */
   launcherAim: THREE.Vector3 | null = null;
   /** The launchers swing up over the shoulders on stiff rams and train on the target. */
@@ -1578,13 +1465,71 @@ export class PlayerVisual {
       pitch = clamp(Math.atan2(-_local.y, _local.z), -1.9, 0.45);
       yaw = clamp(Math.atan2(_local.x, Math.hypot(_local.y, _local.z)), -0.7, 0.7);
     }
-    for (const l of this.launchers) {
+    this.launchers.forEach((l, i) => {
+      const S = this.pods[i];
       // up beside the head standing; laid back over the shoulder when aiming along the body
-      const arm = THREE.MathUtils.lerp(STOWED, clamp(pitch * 0.42, -0.72, 0), k);
+      const arm = S.arm.step(dt, THREE.MathUtils.lerp(STOWED, clamp(pitch * 0.42, -0.72, 0), k));
       l.arm.rotation.x = arm;
-      const want = THREE.MathUtils.lerp(-Math.PI / 2, pitch, k) - arm;
-      l.pod.rotation.set(want, yaw * k, 0);
+      l.pod.rotation.set(S.pitch.step(dt, THREE.MathUtils.lerp(-Math.PI / 2, pitch, k)) - arm, S.yaw.step(dt, yaw * k), 0);
+      // fired, the whole box runs back on its rail
+      l.pod.position.set(0, 0, -S.kick.step(dt, 0)).applyQuaternion(l.pod.quaternion).y += LAUNCHER_ARM;
+    });
+  }
+
+  /** A rocket left that shoulder's launcher. */
+  launched(side: number) {
+    const S = this.pods[side < 0 ? 0 : 1];
+    S.kick.v += 3.2;
+    S.pitch.v -= 7;
+    S.arm.v -= 3.5;
+    // it leans on the shoulder under it
+    this.spine.vel.y += side * 2.2;
+    this.spine.vel.x -= 1.8;
+    this.neck.vel.z -= side * 1.5;
+    (side < 0 ? this.shoulderL : this.shoulderR).vel.x += 2.5;
+  }
+
+  /**
+   * Hit at `at`, going `dir` (world): what was hit gives way, the head and the limbs whip after
+   * it. force 1 = nearly knocked out.
+   */
+  flinch(dir: THREE.Vector3, force: number, at?: THREE.Vector3) {
+    if (this.suit.limp) return;
+    _inv.copy(this.root.quaternion).invert();
+    _kick.copy(dir).applyQuaternion(_inv).multiplyScalar(Math.min(1.2, force));
+    const { x, z } = _kick;
+    // off centre it turns him round
+    let turn = (Math.random() - 0.5) * force;
+    if (at) {
+      _local.subVectors(at, this.root.position).applyQuaternion(_inv);
+      turn = clamp((_local.z * x - _local.x * z) * 3, -1, 1);
     }
+    const any = () => 0.6 + Math.random() * 0.8;
+    this.spine.vel.x += z * 9;
+    this.spine.vel.z -= x * 8;
+    this.spine.vel.y += turn * 9;
+    this.pelvis.vel.x -= z * 4;
+    this.pelvis.vel.y += turn * 4;
+    this.neck.vel.x -= z * 9;
+    this.neck.vel.z += x * 9;
+    this.neck.vel.y -= turn * 6;
+    for (const [s, e, side] of [[this.shoulderL, this.elbowL, -1], [this.shoulderR, this.elbowR, 1]] as const) {
+      s.vel.x += z * 13 * any();
+      s.vel.z += side * force * 5 * any() - x * 6;
+      e.vel.x -= force * 7 * any();
+    }
+    for (const [h, k] of [[this.hipL, this.kneeL], [this.hipR, this.kneeR]]) {
+      h.vel.x += z * 8 * any();
+      h.vel.z -= x * 4;
+      k.vel.x += force * 7 * any();
+    }
+  }
+
+  /**
+   * Where a shot of that weapon and hand leaves (see ARMS), on its way to `toward`.
+   */
+  muzzle(kind: number, hand: number, toward: THREE.Vector3, out: THREE.Vector3) {
+    return this.handling.mouth(kind, hand, this.nozzles.find((n) => n.hand === hand)!.anchor, toward, out);
   }
 
   /** Mouth of a tube: where a rocket leaves, and which way. */
@@ -1669,16 +1614,6 @@ export class PlayerVisual {
     this.M.core.emissiveIntensity = (2.6 + level * 0.7) * (1 + 0.14 * Math.sin(this.time * 2.4));
   }
 
-  private updateCharge(player: Player) {
-    const show = player.charging && player.charge > 0.15 && player.state !== 'ragdoll';
-    this.chargeGlow.visible = show;
-    if (!show) return;
-    const hand = this.nozzles.find((n) => n.hand === 1)!;
-    hand.anchor.getWorldPosition(this.chargeGlow.position);
-    const pulse = 1 + Math.sin(this.time * 30) * 0.12;
-    this.chargeGlow.scale.setScalar((0.04 + player.charge * 0.16) * pulse);
-  }
-
   private updateFlames(dt: number, player: Player) {
     this.ignitionKick = Math.max(0, this.ignitionKick - dt * 3.5);
     const target = player.powered ? Math.max(0.35, player.thrust) : 0;
@@ -1689,7 +1624,7 @@ export class PlayerVisual {
     for (let ni = 0; ni < this.nozzles.length; ni++) {
       const n = this.nozzles[ni];
       // the hand that's aiming a blast isn't thrusting; the pack only lights on boost
-      n.active = on && !(n.hand !== 0 && n.hand !== 2 && player.aimTime > 0 && n.hand === player.aimHand) && !(player.hold && (n.hand === 1 || n.hand === -1)) && (n.hand !== 2 || packOn);
+      n.active = on && !((n.hand === 1 || n.hand === -1) && this.handling.busy(n.hand)) && (n.hand !== 2 || packOn);
       // a damaged thruster sputters: drops out for a moment now and then
       const hp = this.nozzleHealth[ni] ?? 1;
       if (n.active && hp < 0.7 && Math.random() < (0.7 - hp) * 0.35) n.active = false;

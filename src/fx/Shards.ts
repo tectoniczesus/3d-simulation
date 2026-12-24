@@ -6,6 +6,8 @@ const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3();
 const _c = new THREE.Color();
 const _p = new THREE.Vector3();
+const BRASS = new THREE.Color(0xd9a441).multiplyScalar(1.3);
+const SHELL = Math.fround(0.055);
 
 /** Small bits thrown out when something is smashed: torn metal, plastic, cubes of car glass. */
 export class Shards {
@@ -65,6 +67,24 @@ export class Shards {
     this.mesh.visible = true;
   }
 
+  /** a spent shell case thrown out of a gun */
+  shell(at: THREE.Vector3, vel: THREE.Vector3) {
+    const i = this.next;
+    this.next = (i + 1) % this.max;
+    at.toArray(this.pos, i * 3);
+    vel.toArray(this.vel, i * 3);
+    this.size.set([0.016, 0.016, SHELL], i * 3);
+    _s.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().toArray(this.axis, i * 3);
+    this.turn.set([Math.random() * 6, 18 + Math.random() * 20], i * 2);
+    this.life[i] = 2.6;
+    this.mesh.setColorAt(i, BRASS);
+    this.mesh.instanceColor!.needsUpdate = true;
+    this.live = Math.max(this.live, 2.7);
+    this.mesh.visible = true;
+  }
+  /** a shell case rang on the ground */
+  onShell: (at: THREE.Vector3) => void = () => {};
+
   update(dt: number) {
     if (this.live <= 0) return;
     this.live -= dt;
@@ -84,6 +104,7 @@ export class Shards {
         const floor = p[j + 1] < 0.6 && v[j + 1] < 0 ? (this.world.floorY(p[j], p[j + 2], 0.01, p[j + 1] + 0.4, 9) ?? -9) + 0.02 : -9;
         if (p[j + 1] < floor) {
           p[j + 1] = floor;
+          if (this.size[j + 2] === SHELL && v[j + 1] < -1.5) this.onShell(_p.fromArray(p, j));
           if (v[j + 1] < -2.5) {
             v[j + 1] *= -0.3;
             v[j] *= 0.6;

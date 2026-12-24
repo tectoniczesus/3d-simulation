@@ -126,11 +126,11 @@ export class Fireballs {
     }
   }
 
-  /** the flash at the palm */
-  muzzle(at: THREE.Vector3, dir: THREE.Vector3, power: number) {
+  /** the flash at the palm (of someone moving that fast) */
+  muzzle(at: THREE.Vector3, dir: THREE.Vector3, power: number, vel?: THREE.Vector3) {
     for (let i = 0; i < 3; i++) {
       const f = 4 + i * 6;
-      this.puff(at, dir.x * f, dir.y * f, dir.z * f, 0, 0.12 + i * 0.04, 0.5 + power * 0.9 - i * 0.12, 1);
+      this.puff(at, dir.x * f + (vel?.x ?? 0), dir.y * f + (vel?.y ?? 0), dir.z * f + (vel?.z ?? 0), 0, 0.12 + i * 0.04, 0.5 + power * 0.9 - i * 0.12, 1);
     }
   }
 

@@ -11,7 +11,7 @@ import { Hud } from './ui/Hud';
 import { GameAudio } from './audio/GameAudio';
 import { makeRayHit } from './world/Collision';
 import { Sun } from './fx/Sun';
-import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
+import { Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from './fx/Effects';
 import { GasParticles } from './fx/Exhaust';
 import { AdaptiveQuality, LEVELS } from './fx/Quality';
 import { addBridgeCollision, buildBridge } from './world/Bridge';
@@ -30,10 +30,11 @@ import { restyleHero } from './style/hero';
 import { buildHarbor } from './style/Harbor';
 import { Traffic } from './world/Traffic';
 import { Wreckage } from './physics/Wreckage';
+import { BEAM_MINE, THEIRS } from './combat/Arms';
 import { Moves } from './combat/Moves';
 import { BILL, prepareNext, SIGNAL, TANK } from './physics/models';
 import { Shards, Streaks } from './fx/Shards';
-import { ARMS, BEAM, CANNON, Combat, level, SHOCK } from './combat/Combat';
+import { ARMS, BEAM, CANNON, Combat, level, REPULSOR, SHOCK } from './combat/Combat';
 
 const app = document.getElementById('app')!;
 installPainterlyShaders(); // the DESIGN.md look: before anything renders
@@ -178,7 +179,6 @@ const contrails = visual.nozzles.map((n) => new Contrail(scene, n.hand === 0 ? 0
 const droneTrails = fight.drones.map(() => new Contrail(scene, 0.34));
 const vapor = new VaporCone(scene);
 const shockwaves = new Shockwave(scene);
-const beams = new Beams(scene);
 const flashes = new ImpactFlashes(scene);
 const fireballs = SMOOTH ? new Fireballs(scene) : null;
 const debris = new Debris(scene, world);
@@ -202,6 +202,7 @@ const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
 const DOWN = new THREE.Vector3(0, -1, 0);
+const FLAME = new THREE.Color(2.0, 0.85, 0.22);
 const _hit = makeRayHit();
 const _abPts: THREE.Vector3[] = [];
 let washTimer = 0;
@@ -357,12 +358,11 @@ player.onIgnite = () => {
 };
 player.onRepulsor = (shot) => {
   // beam from the actual palm on the model
-  const hand = visual.nozzles.find((n) => n.hand === shot.hand)!;
-  hand.anchor.getWorldPosition(_p);
-  beams.fire(_p, shot.end, shot.power);
+  visual.muzzle(REPULSOR, shot.hand, shot.end, _p);
+  fight.guns.rays.blast(_p, shot.end, shot.power, BEAM_MINE, player.vel);
   if (fireballs) {
     _d.subVectors(shot.end, _p).normalize();
-    fireballs.muzzle(_p, _d, shot.power);
+    fireballs.muzzle(_p, _d, shot.power, player.vel);
     shockwaves.trigger(_p, _d, 0.8 + shot.power * 1.6, 0.22);
   }
   audio.repulsor(shot.power);
@@ -395,10 +395,9 @@ function shotHits(shot: RepulsorShot) {
 
 // --- the fight
 fight.onShot = (shot, by) => {
-  const hand = by.visual.nozzles.find((n) => n.hand === shot.hand)!;
-  hand.anchor.getWorldPosition(_p);
-  beams.fire(_p, shot.end, shot.power);
-  fireballs?.muzzle(_p, _d.subVectors(shot.end, _p).normalize(), shot.power);
+  by.visual.muzzle(REPULSOR, shot.hand, shot.end, _p);
+  fight.guns.rays.blast(_p, shot.end, shot.power, THEIRS, by.player.vel);
+  fireballs?.muzzle(_p, _d.subVectors(shot.end, _p).normalize(), shot.power, by.player.vel);
   audio.shotAt(shot.power, _p.distanceTo(camera.position));
   shotHits(shot);
 };
@@ -406,7 +405,7 @@ fight.onLaunch = (at, dir, by) => {
   audio.rocketLaunch(at.distanceTo(camera.position));
   // the back-blast
   dust.emit(at, _v.copy(dir).multiplyScalar(-7).addScaledVector(by.player.vel, 0.6), 7, 3, 0.4, 0.9);
-  fireballs?.muzzle(at, dir, 0.4);
+  fireballs?.muzzle(at, dir, 0.4, by.player.vel);
   if (by.hero) cam.shake(9);
 };
 fight.rockets.onIgnite = (r) => fireballs?.muzzle(r.pos, _d.copy(r.dir).negate(), 0.8);
@@ -438,13 +437,23 @@ fight.onPick = (kind) => {
   audio.pick();
   hud.flash(ARMS[kind][0] + ARMS[kind].slice(1).toLowerCase());
 };
+shards.onShell = (at) => audio.shell(at.distanceTo(camera.position));
 fight.guns.onEmpty = (_kind, by) => by.hero && audio.hiss();
 fight.guns.onFire = (kind, by, at, dir) => {
   const far = at.distanceTo(camera.position);
   if (kind === CANNON) {
     audio.round(far);
-    fireballs?.muzzle(at, dir, 0.12);
     if (by.hero) cam.shake(2.2);
+    // flame out of the barrels, a breath of smoke, and the empty case thrown out to the side
+    const rays = fight.guns.rays;
+    rays.flash(at, dir, 0.42 + Math.random() * 0.25, FLAME, by.player.vel);
+    rays.flash(at, dir, 0.22, FLAME, by.player.vel, 1.6);
+    if (far > 40) return;
+    const v = by.player.vel;
+    fireballs?.puff(at, v.x + dir.x * 4, v.y + dir.y * 4 + 0.5, v.z + dir.z * 4, 0.02, 0.4, 0.3, 0.1);
+    _d.set(-dir.z, 0, dir.x).multiplyScalar(by.arms.hand * (2 + Math.random())).addScaledVector(v, 0.95);
+    _d.y += 1.6 + Math.random();
+    shards.shell(_p.copy(at).addScaledVector(dir, -0.4), _d);
   } else if (kind === BEAM) {
     audio.beam(far, by.arms.energy);
     if (by.hero) cam.shake(1.5);
@@ -812,7 +821,6 @@ function frame(now: number) {
   shards.update(fdt);
   streaks.update(fdt);
   shockwaves.update(fdt);
-  beams.update(fdt);
   flashes.update(fdt);
   fireballs?.update(fdt);
   debris.update(fdt);
@@ -831,6 +839,7 @@ function frame(now: number) {
     charge: player.charge,
     airbrake: paused ? 0 : player.airbrake,
     scrape: paused ? 0 : player.scrape * Math.min(1, speed / 25),
+    whirl: paused ? 0 : visual.handling.whirl,
   });
 
   sun.update(renderPos);

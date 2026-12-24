@@ -27,6 +27,8 @@ export interface HeroMaterials {
   pulse: THREE.MeshStandardMaterial;
   /** metal around the thrusters: glows orange when it gets hot */
   heat: THREE.MeshPhysicalMaterial;
+  /** gun barrels and the beam's claws: the same metal, hot from firing instead */
+  barrel: THREE.MeshPhysicalMaterial;
   // painterly fine detail (see "fine detail" below)
   /** vent slots and engraved panel lines */
   groove: THREE.MeshStandardMaterial;
@@ -72,6 +74,7 @@ export function makeHeroMaterials(damage = damageUniforms()): HeroMaterials {
       emissive: 0xff5a14,
       emissiveIntensity: 0,
     }),
+    barrel: new THREE.MeshPhysicalMaterial({ color: 0x4a4650, metalness: 1, roughness: 0.35, emissive: 0xff5a14, emissiveIntensity: 0 }),
     groove: new THREE.MeshStandardMaterial({ color: 0x0e0c12, roughness: 0.9, side: THREE.DoubleSide }),
     stud: new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: 0.28 }),
     seam: new THREE.MeshStandardMaterial({ color: 0x14333d, emissive: 0x6fd6f2, emissiveIntensity: 0.55, side: THREE.DoubleSide }),
@@ -92,7 +95,7 @@ export function makeHeroMaterials(damage = damageUniforms()): HeroMaterials {
     M.plate.normalScale.set(0.25, 0.25);
     M.accent.normalMap = T.plateNormal;
     M.accent.normalScale.set(0.3, 0.3);
-    M.heat.normalMap = T.panelNormal;
+    M.heat.normalMap = M.barrel.normalMap = T.panelNormal;
     M.under.normalMap = T.meshNormal;
     M.under.normalScale.set(0.5, 0.5);
     M.pulse.emissiveMap = T.pulse.clone();
@@ -207,7 +210,7 @@ function addFinish(mat: THREE.MeshPhysicalMaterial, damage: DamageUniforms) {
 
 // ------------------------------------------------------------------ shape helpers
 /** Rounded (beveled) box; bottomScale < 1 narrows it toward -Y (tapered armor). */
-function rbox(w: number, h: number, d: number, r: number, bottomScale = 1) {
+export function rbox(w: number, h: number, d: number, r: number, bottomScale = 1) {
   const g = new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2, h / 2, d / 2));
   if (bottomScale !== 1) {
     const pos = g.attributes.position;
@@ -798,7 +801,7 @@ function core(m: THREE.Mesh) {
   m.userData.core = true;
   return m;
 }
-function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) {
+export function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) {
   if (!geo.attributes.wear) geo.setAttribute('wear', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count), 1));
   if (!geo.attributes.pvar) geo.setAttribute('pvar', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(Math.random()), 1));
   const m = new THREE.Mesh(geo, mat);
@@ -1398,10 +1401,12 @@ export interface LauncherHandles {
   rockets: THREE.Group[];
 }
 
+/** shoulder to rocket box (m) */
+export const LAUNCHER_ARM = 0.185;
 /** Rocket launcher folded against the back, one per shoulder: an arm carrying three tubes. In spine space. */
 export function buildLauncher(M: HeroMaterials, side: number, parent: THREE.Object3D): LauncherHandles {
   const x = side * 0.2;
-  const L = 0.185;
+  const L = LAUNCHER_ARM;
   parent.add(part(rbox(0.05, 0.07, 0.05, 0.012), M.under, x, 0.4, -0.15)); // the mount
   const arm = new THREE.Group();
   arm.position.set(x, 0.4, -0.178);

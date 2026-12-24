@@ -145,6 +145,7 @@ export class Weapons {
     }
     this.rockets.launch(me, _at, _d, target, Math.random() * Math.PI * 2);
     this.onLaunch(_at, _d);
+    me.visual.launched(real);
   }
 
   /** Auto-lock: picks whoever is nearest the crosshair and in plain sight, and holds on. */

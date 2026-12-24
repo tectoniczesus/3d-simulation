@@ -251,6 +251,7 @@ export class Moves {
     p.aimHand = 1;
     p.aimTime = 0.35;
     p.aimTarget.copy(from).addScaledVector(dir, 60);
+    this.fight.hero.visual.handling.threw();
     this.onThrow(from, dir);
   }
 

@@ -16,6 +16,8 @@ export interface AudioState {
   airbrake?: number;
   /** armour grinding along a wall or the road, 0..1 */
   scrape?: number;
+  /** the arm cannons turning, 0..1 */
+  whirl?: number;
 }
 
 export class GameAudio {
@@ -32,6 +34,8 @@ export class GameAudio {
   private scrapeGain!: GainNode;
   private scrapeFilter!: BiquadFilterNode;
   private gritGain!: GainNode;
+  private whirlGain!: GainNode;
+  private whirlFilter!: BiquadFilterNode;
   private chargeGain!: GainNode;
   private chargeOsc!: OscillatorNode;
   private chargeOsc2!: OscillatorNode;
@@ -74,6 +78,9 @@ export class GameAudio {
     // metal on stone: a screech whose pitch jumps about, over a coarse grinding
     [this.scrapeFilter, this.scrapeGain] = this.noiseLoop('bandpass', 2600, 7);
     [, this.gritGain] = this.noiseLoop('bandpass', 620, 1.1);
+
+    // the cannons' motors: teeth meshing faster and faster
+    [this.whirlFilter, this.whirlGain] = this.noiseLoop('bandpass', 300, 9);
 
     // repulsor charge whine: two detuned saws
     this.chargeGain = ctx.createGain();
@@ -145,6 +152,10 @@ export class GameAudio {
     set(this.scrapeGain.gain, sc * 1.1 * judder, 0.015);
     set(this.scrapeFilter.frequency, 1900 + sc * 1500 + Math.sin(this.time * 37) * 420 + Math.random() * 300, 0.02);
     set(this.gritGain.gain, sc * 0.75 * judder, 0.015);
+
+    const wh = s.whirl ?? 0;
+    set(this.whirlGain.gain, wh * wh * 0.8, 0.03);
+    set(this.whirlFilter.frequency, 220 + wh * 640, 0.03);
 
     set(this.chargeGain.gain, s.charging ? 0.02 + s.charge * 0.06 : 0, 0.03);
     set(this.chargeOsc.frequency, 180 + s.charge * 700);
@@ -383,7 +394,22 @@ export class GameAudio {
   }
   pick() {
     this.tone('triangle', 620, 880, 0.06, 0.12);
-    this.burst('highpass', 3200, 2400, 0.03, 0.12, 0.001);
+    this.gear();
+  }
+  /** parts unfolding out of the armor: a servo runs up and they latch home one by one */
+  gear() {
+    this.tone('sawtooth', 170, 520, 0.17, 0.035);
+    this.burst('bandpass', 900, 2600, 0.16, 0.12, 0.03);
+    for (const [ms, f] of [[60, 2100], [125, 1700], [205, 1250]]) {
+      setTimeout(() => {
+        this.burst('bandpass', f * 1.6, f * 0.7, 0.035, 0.3, 0.001);
+        this.tone('triangle', f, f * 0.8, 0.04, 0.05);
+      }, ms);
+    }
+  }
+  /** a brass case on the pavement */
+  shell(distance: number) {
+    if (distance < 25) this.ring(2700 + Math.random() * 1300, [1, 1.52, 2.7], 0.16, 0.035 / (1 + distance / 8));
   }
 
   /** the launchers have nothing to fire */

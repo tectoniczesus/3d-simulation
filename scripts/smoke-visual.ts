@@ -8,7 +8,8 @@ import { PlayerVisual } from '../src/player/PlayerVisual';
 import { FollowCamera } from '../src/camera/FollowCamera';
 import { Sun } from '../src/fx/Sun';
 import { GasParticles } from '../src/fx/Exhaust';
-import { Beams, Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from '../src/fx/Effects';
+import { Contrail, Debris, ImpactFlashes, Particles, Shockwave, VaporCone } from '../src/fx/Effects';
+import { Rays } from '../src/fx/Rays';
 
 const layout = generateCity();
 const world = buildCityCollision(layout);
@@ -23,7 +24,8 @@ const dust = new Particles(scene, 300, 3, 'dust', 1.6, -1.5);
 const contrails = visual.nozzles.map(() => new Contrail(scene, 0.3));
 const vapor = new VaporCone(scene);
 const shock = new Shockwave(scene);
-const beams = new Beams(scene);
+const rays = new Rays(scene);
+const BLUE = new THREE.Color(1, 2, 3);
 const flashes = new ImpactFlashes(scene);
 const debris = new Debris(scene, world);
 const cam = new FollowCamera(new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 3500), world);
@@ -47,7 +49,8 @@ player.onImpact = (s) => cam.shake(s);
 player.onIgnite = () => visual.ignite();
 player.onRepulsor = (s) => {
   shots++;
-  beams.fire(s.origin, s.end, s.power);
+  rays.blast(s.origin, s.end, s.power, BLUE, player.vel);
+  rays.flash(s.origin, s.end.clone().sub(s.origin).normalize(), 0.5, BLUE, player.vel, 1);
   if (s.normal) {
     debrisHits++;
     flashes.trigger(s.end, s.power);
@@ -108,7 +111,9 @@ for (let i = 0; i < 21 / dt; i++) {
     contrails[k].update(dt, cam.position);
   });
   vapor.update(dt, player.pos, player.vel, 0.5);
-  for (const fx of [exhaust, spentGas, sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
+  for (const fx of [exhaust, spentGas, sparks, dust, shock, flashes, debris]) fx.update(dt);
+  rays.begin(dt);
+  rays.end();
   cam.camera.updateMatrixWorld();
   sun.update(player.pos);
   seen.add(player.state);
@@ -119,7 +124,7 @@ for (let i = 0; i < 21 / dt; i++) {
 }
 // a direct blast against the ground and a wall: exercise sparks / debris bouncing on the city
 player.onRepulsor!({ origin: new THREE.Vector3(0, 3, 0), end: new THREE.Vector3(0, 0, 0), normal: new THREE.Vector3(0, 1, 0), power: 1, hand: 1, box: -1, victim: null });
-for (let i = 0; i < 4 / dt; i++) for (const fx of [sparks, dust, shock, beams, flashes, debris]) fx.update(dt);
+for (let i = 0; i < 4 / dt; i++) for (const fx of [sparks, dust, shock, flashes, debris]) fx.update(dt);
 console.log('states visited:', [...seen].join(', '), `| sonic booms: ${booms} | repulsor shots: ${shots} (${debrisHits} hit something)`);
 console.log(`cascaded shadows on ${csmMaterials} meshes`);
 if (csmMaterials < 3) throw new Error('cascaded shadows were not set up on the city materials');
