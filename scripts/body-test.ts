@@ -205,7 +205,7 @@ for (const [where, height] of [['standing', 0], ['hovering', 60]] as const) {
   s.down.add('KeyW').add('ShiftLeft');
   s.run(6);
   const far = s.cam.position.distanceTo(p.pos.clone().setY(p.pos.y + CONFIG.camera.targetHeight));
-  check('at top speed the camera stays near', p.speed > 100 && far > 5 && far < 7.5, `${far.toFixed(1)} m at ${p.speed.toFixed(0)} m/s`);
+  check('at top speed the camera hangs back and the view is wide', p.speed > 100 && far > 12 && far < 18 && s.cam.camera.fov > 105, `${far.toFixed(1)} m at ${p.speed.toFixed(0)} m/s, ${s.cam.camera.fov.toFixed(0)} degrees`);
 }
 
 // ---------------------------------------------------------------- effects round him

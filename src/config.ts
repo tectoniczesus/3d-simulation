@@ -350,17 +350,13 @@ export const CONFIG = {
 
   camera: {
     distance: 6,
-    // (the view widens with speed, which makes him smaller: it moves in to make up for that)
-    closerPerSpeed: 0.012,
-    minDistance: 4.8,
-    maxTrail: 1.5, // at speed the view falls behind by at most this much on top (m)
+    distancePerSpeed: 0.06, // further back the faster you go...
+    maxExtraDistance: 6, // ...up to this much (m)
     targetHeight: 1.9,
     shoulderOffset: 0.9,
-    // (a wide view makes everything far away tiny)
-    fov: 74,
-    fovPerSpeed: 0.3,
-    maxFov: 100,
-    fightFov: 84, // never wider than this with a drone about, so you can see it
+    fov: 72,
+    fovPerSpeed: 0.4, // wider the faster you go, drones about or not
+    maxFov: 108,
     sensitivity: 0.0022,
     follow: 30, // how tightly the camera follows you (1/s)
     stepEase: 12, // how quickly a sudden step up or down is smoothed out (1/s)

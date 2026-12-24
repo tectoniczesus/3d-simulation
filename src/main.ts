@@ -787,8 +787,7 @@ function frame(now: number) {
   // in the garage the camera slowly circles the suit
   // through the helmet: not while the suit is limp or on show in the garage
   cam.firstPerson = helmetView && player.state !== 'ragdoll' && !garage.open;
-  // a drone within reach keeps the view narrow; holding fire swings it after the one you mean
-  cam.fighting = fight.drones.some((d) => d.alive && d.player.pos.distanceToSquared(player.pos) < 350 * 350);
+  // holding fire swings it after the one you mean
   if (!paused && fight.hero.arms.kind !== SHOCK && input.isDown('Mouse0') && player.state !== 'ragdoll') {
     const meant = fight.meant(cam);
     const own = Math.min(1, Math.hypot(mx, my) / 60); // your own hand comes first

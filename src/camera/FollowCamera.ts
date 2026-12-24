@@ -37,8 +37,6 @@ export class FollowCamera implements View {
   aiming = false;
   /** look out through the helmet instead of following behind */
   firstPerson = false;
-  /** there is a fight on: keep the view narrow enough to see who is out there */
-  fighting = false;
   /** roll the view this much (radians) to lean with the hero in banked turns */
   roll = 0;
   private rollNow = 0;
@@ -107,17 +105,15 @@ export class FollowCamera implements View {
       _want.y += this.stepOffset;
       // follow tightly, the same at any frame rate: the exact answer for a target that
       // moved in a straight line during the frame
-      // (it may trail behind him only so far, or he shrinks to a dot at top speed)
-      const follow = Math.max(C.follow, speed / C.maxTrail);
-      const e = Math.exp(-follow * dt);
-      _aim.subVectors(_want, this.lastWant).multiplyScalar((1 - e) / (follow * dt));
+      const e = Math.exp(-C.follow * dt);
+      _aim.subVectors(_want, this.lastWant).multiplyScalar((1 - e) / (C.follow * dt));
       this.target.sub(this.lastWant).multiplyScalar(e).add(_want).sub(_aim);
       this.lastWant.copy(_want);
     }
 
     this.aimBlend += ((this.aiming ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-10 * dt));
     const wantDist =
-      Math.max(C.minDistance, C.distance - speed * C.closerPerSpeed) * (1 - 0.45 * this.aimBlend);
+      (C.distance + Math.min(speed * C.distancePerSpeed, C.maxExtraDistance)) * (1 - 0.45 * this.aimBlend);
     this.distance += (wantDist - this.distance) * (1 - Math.exp(-3 * dt));
 
     // desired camera spot: behind and over the right shoulder
@@ -157,7 +153,7 @@ export class FollowCamera implements View {
       this.camera.rotateZ(n(0.7, 4.1) * 0.08 * amt);
     }
 
-    const wantFov = Math.min(this.fighting ? C.fightFov : C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed) - 14 * this.aimBlend;
+    const wantFov = Math.min(C.maxFov, C.fov + Math.max(0, speed - 10) * C.fovPerSpeed) - 14 * this.aimBlend;
     this.baseFov += (wantFov - this.baseFov) * (1 - Math.exp(-4 * dt));
     this.fovKick *= Math.exp(-4 * dt);
     this.camera.fov = this.baseFov + this.fovKick;
