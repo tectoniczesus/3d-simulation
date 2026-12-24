@@ -387,6 +387,12 @@ export class GameAudio {
     for (let i = 0; i < 5; i++) setTimeout(() => this.burst('bandpass', 500 + Math.random() * 700, 250, 0.07, 0.35 * att, 0.002), i * 45); // staves cracking
   }
 
+  /** the suit letting its heat out through the back */
+  vent() {
+    this.burst('bandpass', 1500, 700, 0.04, 0.16, 0.001);
+    this.burst('highpass', 3400, 5600, 1.3, 0.13, 0.05);
+  }
+
   /** overheated, or empty */
   hiss() {
     this.burst('highpass', 4200, 2200, 0.5, 0.2, 0.01);

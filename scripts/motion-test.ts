@@ -239,7 +239,118 @@ check('and only the one in use', Math.abs(gunAgain - away[0]) < 0.004 && away[0]
   run(1.5);
 }
 
-// ---------------------------------------------------------------- 9. all at once, moving, then limp
+// ---------------------------------------------------------------- 9. the armor gives way
+{
+  const v = visual as unknown as {
+    guards: { side: number; shoulder: THREE.Object3D; lames: THREE.Object3D[] }[];
+    plates: { update(dt: number): void; hips: { pivot: THREE.Object3D; thigh: THREE.Object3D }[] };
+  };
+  const g = v.guards[1];
+  const own = g.shoulder.quaternion.clone();
+  const chest = g.shoulder.parent!;
+  /** how far a lame has turned from hanging straight, seen from the chest (degrees) */
+  const turned = (o: THREE.Object3D) => {
+    const q = g.shoulder.quaternion.clone().multiply(o.quaternion);
+    return deg(new THREE.Vector3(0, -1, 0).angleTo(new THREE.Vector3(0, -1, 0).applyQuaternion(q)));
+  };
+  const fan: number[][] = [];
+  for (const up of [30, 60, 90, 120]) {
+    g.shoulder.rotation.set(0, 0, THREE.MathUtils.degToRad(up));
+    v.plates.update(FRAME);
+    fan.push(g.lames.map(turned));
+  }
+  const even = fan.every((f, i) => f[0] < f[1] && f[1] < f[2] && f[2] < [30, 60, 90, 120][i]);
+  check('the shoulder rings fan out as the arm lifts', even && !!chest, fan.map((f) => f.map((a) => a.toFixed(0)).join('/')).join('  ') + '° at 30, 60, 90, 120°');
+  // round and round, in small steps: no plate may ever flip over
+  let jump = 0;
+  const last = g.lames.map((l) => l.quaternion.clone());
+  for (let i = 0; i <= 720; i++) {
+    const a = (i / 720) * Math.PI * 2;
+    g.shoulder.rotation.set(-Math.PI * (0.55 + 0.5 * Math.sin(a)), 0.4 * Math.sin(a * 3), 0.9 * Math.cos(a));
+    v.plates.update(FRAME);
+    const seen = g.lames.map((l) => g.shoulder.quaternion.clone().multiply(l.quaternion));
+    if (i) seen.forEach((q, j) => (jump = Math.max(jump, deg(q.angleTo(last[j])))));
+    seen.forEach((q, j) => last[j].copy(q));
+  }
+  check('and never flip over, whatever the arm does', jump < 12, `at most ${jump.toFixed(1)}° in a step`);
+  g.shoulder.quaternion.copy(own);
+  const hip = v.plates.hips[1];
+  const leg = hip.thigh.quaternion.clone();
+  hip.thigh.rotation.set(0, 0, 0.6);
+  for (let i = 0; i < 90; i++) v.plates.update(FRAME);
+  const open = deg(2 * Math.acos(Math.min(1, Math.abs(hip.pivot.quaternion.w))));
+  hip.thigh.quaternion.copy(leg);
+  check('the hip plate is pushed out by the thigh', open > 10 && open < 40, `${open.toFixed(0)}°`);
+}
+
+// ---------------------------------------------------------------- 10. the body in a turn
+pinned = false;
+{
+  const v = visual as unknown as Record<string, { angle: THREE.Vector3; obj: THREE.Object3D }> & { airbrakes: { angle: number }[]; flaps: THREE.Object3D[] };
+  let yaw = 0;
+  /** flies on at 70 m/s, turning at so many rad/s; returns what the body does by the end */
+  const fly = (rate: number, climb: number, seconds: number) => {
+    let up = 0;
+    run(seconds, () => {
+      yaw += rate * FRAME;
+      up = THREE.MathUtils.clamp(up + climb * FRAME, -1, 1);
+      target.set(-Math.sin(yaw) * Math.cos(up), Math.sin(up), -Math.cos(yaw) * Math.cos(up)).multiplyScalar(500).add(player.pos);
+      player.vel.setLength(70);
+    });
+    return { out: [-v.shoulderL.angle.z, v.shoulderR.angle.z], spine: v.spine.angle.x, legs: (v.hipL.angle.x + v.hipR.angle.x) / 2, flaps: v.airbrakes.map((b) => b.angle), steer: visual.air.steer };
+  };
+  const start = (dir = new THREE.Vector3(0, 0, -70)) => {
+    yaw = 0;
+    player.launch(HOME.clone().setY(300), dir);
+    keys.down.add('KeyW');
+    return fly(0, 0, 1.2);
+  };
+  const level = start();
+  const left = fly(1.0, 0, 0.9);
+  start();
+  const right = fly(-1.0, 0, 0.9);
+  // index 0 is his right arm
+  check('in a turn the outer arm comes out, the inner one tucks in', left.out[0] > left.out[1] + 0.08 && right.out[1] > right.out[0] + 0.08, `left turn ${left.out.map((a) => deg(a).toFixed(0)).join('/')}°, right turn ${right.out.map((a) => deg(a).toFixed(0)).join('/')}°, level ${level.out.map((a) => deg(a).toFixed(0)).join('/')}°`);
+  const lifted = (f: number[]) => [Math.max(f[0], f[2]), Math.max(f[1], f[3])];
+  const [l, r] = [lifted(left.flaps), lifted(right.flaps)];
+  check('and the flaps on the inside lift', left.steer * right.steer < 0 && (l[0] - l[1]) * (r[0] - r[1]) < 0, `${l.map((a) => deg(a).toFixed(0)).join('/')}° and ${r.map((a) => deg(a).toFixed(0)).join('/')}°`);
+  start();
+  const pulled = fly(0, 1.4, 0.55);
+  check('pulling up, the chest leads and the legs trail', pulled.spine < level.spine - 0.06 && pulled.legs > level.legs + 0.06, `chest ${deg(level.spine - pulled.spine).toFixed(0)}° back, legs ${deg(pulled.legs - level.legs).toFixed(0)}° behind`);
+  // flat out, then off the gas: the back opens and steams, for a while
+  start();
+  keys.down.add('ShiftLeft');
+  run(3);
+  keys.down.delete('ShiftLeft');
+  keys.down.delete('KeyW');
+  let steam = 0;
+  let open = 0;
+  run(7, () => {
+    if (visual.venting > 0) steam += FRAME;
+    open = Math.max(open, v.airbrakes[0].angle, v.airbrakes[2].angle);
+  });
+  check('after a hard run he lets the heat out', steam > 0.4 && steam < 4 && visual.venting === 0, `for ${steam.toFixed(1)} s, flaps ${deg(open).toFixed(0)}° open`);
+}
+
+// ---------------------------------------------------------------- 11. nothing to do
+{
+  keys.down.clear();
+  pinned = true;
+  let most = 0;
+  let turned = 0;
+  run(24, () => {
+    player.stateTime = 10;
+    most = Math.max(most, visual.idle.amount);
+    turned = Math.max(turned, Math.abs((visual as unknown as { neck: { angle: THREE.Vector3 } }).neck.angle.y));
+  });
+  check('left alone, he looks about', most > 0.9 && deg(turned) > 15, `head turned ${deg(turned).toFixed(0)}°`);
+  keys.press('Mouse0');
+  run(0.7);
+  keys.down.clear();
+  check('and stops at once when there is something to do', visual.idle.amount === 0);
+}
+
+// ---------------------------------------------------------------- 12. all at once, moving, then limp
 pinned = false;
 player.launch(HOME, new THREE.Vector3(0, 0, -60));
 keys.down.add('KeyW');

@@ -455,7 +455,7 @@ export class Combat {
       d.visual.suit.keep = far < 50 ? 0.6 : far < 120 ? 0.4 : 0.2;
       for (const m of d.visual.suit.meshes) {
         const n = m.name;
-        m.visible = far < 900 && (far < 60 || (n !== 'suit-groove' && n !== 'suit-stud' && n !== 'suit-seam' && n !== 'suit-heat'));
+        m.visible = far < 900 && (far < 60 || (n !== 'suit-groove' && n !== 'suit-stud' && n !== 'suit-seam' && n !== 'suit-heat' && n !== 'suit-barrel'));
         m.castShadow = far < 60 && (n === 'suit-armor' || n === 'suit-plate' || n === 'suit-under');
       }
     }

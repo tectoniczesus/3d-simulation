@@ -827,18 +827,8 @@ export interface Flap {
   ram: number;
 }
 
-function hingedFlap(
-  parent: THREE.Object3D,
-  secs: Section[],
-  y0: number,
-  y1: number,
-  a0: number,
-  a1: number,
-  off: number,
-  mat: THREE.Material,
-  max: number,
-  trim?: THREE.Material,
-): Flap {
+/** A plate that hangs from its top edge: `axis` is the way round that opens it. */
+function hinged(parent: THREE.Object3D, secs: Section[], y0: number, y1: number, a0: number, a1: number, off: number, mat: THREE.Material) {
   const asc = secs[0].y < secs[secs.length - 1].y ? secs : [...secs].reverse();
   const t = 0.008;
   const top = sectionAtY(asc, y1);
@@ -851,12 +841,26 @@ function hingedFlap(
   const outward = new THREE.Vector3(Math.sin(mid), 0, Math.cos(mid));
   const moved = bottom.clone().applyAxisAngle(axis, 0.1).sub(bottom);
   if (moved.dot(outward) < 0) axis.negate();
-
   const pivot = new THREE.Group();
   pivot.position.copy(hinge);
   parent.add(pivot);
-  const geo = plate(slice(secs, y0, y1), { a0, a1, off, t }).translate(-hinge.x, -hinge.y, -hinge.z);
-  pivot.add(part(geo, mat));
+  pivot.add(part(plate(slice(secs, y0, y1), { a0, a1, off, t }).translate(-hinge.x, -hinge.y, -hinge.z), mat));
+  return { pivot, axis, hinge, asc, mid, t };
+}
+
+function hingedFlap(
+  parent: THREE.Object3D,
+  secs: Section[],
+  y0: number,
+  y1: number,
+  a0: number,
+  a1: number,
+  off: number,
+  mat: THREE.Material,
+  max: number,
+  trim?: THREE.Material,
+): Flap {
+  const { pivot, axis, hinge, asc, mid, t } = hinged(parent, secs, y0, y1, a0, a1, off, mat);
   if (trim) {
     // gold trailing edge
     const tg = plate(slice(secs, y0, y0 + (y1 - y0) * 0.14), { a0: a0 + 0.04, a1: a1 - 0.04, off: off + t, t: 0.004 });
@@ -874,7 +878,9 @@ function hingedFlap(
   return { pivot, axis, max, base, tip, ram };
 }
 
-export function buildPelvis(M: HeroMaterials): THREE.Group {
+/** plates: over the hips, hung from their top edges (his right one first) */
+export function buildPelvis(M: HeroMaterials): { group: THREE.Group; plates: { pivot: THREE.Group; axis: THREE.Vector3 }[] } {
+  const plates = [];
   const g = new THREE.Group();
   g.add(part(loft(PELVIS), M.under));
   g.add(part(plate(slice(PELVIS, -0.045, 0.02), { off: 0.013 }), M.armor)); // belt
@@ -882,7 +888,7 @@ export function buildPelvis(M: HeroMaterials): THREE.Group {
   g.add(part(plate(slice(PELVIS, -0.175, -0.05), { a0: -0.55, a1: 0.55, off: 0.012 }), M.plate)); // front plate
   for (const s of [-1, 1]) {
     const [a0, a1] = s > 0 ? [0.95, 2.05] : [-2.05, -0.95];
-    g.add(part(plate(slice(PELVIS, -0.15, -0.05), { a0, a1, off: 0.015 }), M.armor)); // hip plates
+    plates.push(hinged(g, PELVIS, -0.15, -0.05, a0, a1, 0.015, M.armor));
   }
   g.add(part(plate(slice(PELVIS, -0.165, -0.05), { a0: Math.PI - 0.85, a1: Math.PI + 0.85, off: 0.012 }), M.armor));
   g.add(part(hex(0.024, 0.012), M.accent, 0, -0.012, 0.126)); // buckle
@@ -890,11 +896,11 @@ export function buildPelvis(M: HeroMaterials): THREE.Group {
   d.ring(PELVIS, 0.027);
   for (const sd of [-1, 1]) {
     d.line(PELVIS, sd * 0.2, -0.158, sd * 0.44, -0.075, 0.0195);
-    d.studs(PELVIS, 0.022, [[sd * 1.15, -0.072], [sd * 1.82, -0.072], [sd * 0.4, -0.07]]);
+    d.studs(PELVIS, 0.022, [[sd * 0.4, -0.07]]);
     for (const y of [-0.13, -0.112, -0.094]) d.line(PELVIS, sd * (Math.PI - 0.55), y, sd * (Math.PI - 0.22), y, 0.02, 0.0035);
   }
   d.addTo(g);
-  return g;
+  return { group: g, plates };
 }
 
 export interface TorsoHandles {
@@ -1062,23 +1068,32 @@ export function buildHead(M: HeroMaterials): THREE.Group {
   return g;
 }
 
-export function buildUpperArm(M: HeroMaterials, side: number): THREE.Group {
+/** lames: the shoulder's cap and the two rings under it, each free to turn about the joint */
+export function buildUpperArm(M: HeroMaterials, side: number): { group: THREE.Group; lames: THREE.Group[] } {
   const g = new THREE.Group();
   const secs = sided(UPPER_ARM, side);
-  g.add(part(loft(secs), M.under));
+  // a ball in the joint, small enough to turn freely inside the cap
+  g.add(part(loft(slice(secs, -0.312, -0.078)), M.under));
+  g.add(part(new THREE.SphereGeometry(0.069, 18, 14), M.under, side * 0.007, -0.004, 0));
+  g.add(part(new THREE.CylinderGeometry(0.056, 0.062, 0.08, 16), M.under, side * 0.006, -0.055, 0.002));
   // shoulder guard: a cap and two overlapping lames, like segmented plate armor
-  g.add(part(plate(slice(secs, -0.035, 0.065), { off: 0.014 }), M.armor));
-  g.add(part(plate(slice(secs, -0.08, -0.025), { off: 0.021 }), M.armor));
-  g.add(part(plate(slice(secs, -0.125, -0.07), { off: 0.028 }), M.armor));
-  g.add(part(plate(slice(secs, -0.128, -0.113), { off: 0.036, t: 0.004 }), M.plate)); // gold edge
+  const lames = [0, 1, 2].map(() => new THREE.Group());
+  g.add(...lames);
+  lames[0].add(part(plate(slice(secs, -0.035, 0.065), { off: 0.014 }), M.armor));
+  lames[1].add(part(plate(slice(secs, -0.08, -0.025), { off: 0.021 }), M.armor));
+  lames[2].add(part(plate(slice(secs, -0.125, -0.07), { off: 0.028 }), M.armor));
+  lames[2].add(part(plate(slice(secs, -0.128, -0.113), { off: 0.036, t: 0.004 }), M.plate)); // gold edge
+  lames[0].add(part(new THREE.SphereGeometry(0.03, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.42, 1), M.plate, 0, 0.069, 0)); // boss on top
+  const rivets = new Detail(M);
+  rivets.studs(secs, 0.022, [[side * 1.2, -0.01], [side * 2.0, -0.01]]);
+  rivets.addTo(lames[0]);
   g.add(part(plate(slice(secs, -0.235, -0.135), { off: 0.011 }), M.armor)); // bicep band
   g.add(part(plate(slice(secs, -0.305, -0.245), { a0: Math.PI - 0.95, a1: Math.PI + 0.95, off: 0.011 }), M.plate)); // elbow guard
   const d = new Detail(M);
   d.ring(secs, -0.245);
-  d.studs(secs, 0.022, [[side * 1.2, -0.01], [side * 2.0, -0.01]]);
   for (const y of [-0.205, -0.188, -0.171]) d.line(secs, side * 1.2, y, side * 1.9, y, 0.019, 0.0045);
   d.addTo(g);
-  return g;
+  return { group: g, lames };
 }
 
 export function buildForearm(M: HeroMaterials, side: number): THREE.Group {

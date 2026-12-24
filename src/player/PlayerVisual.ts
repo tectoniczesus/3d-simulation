@@ -32,9 +32,12 @@ import {
   type LauncherHandles,
   tagZone,
 } from './HeroModel';
+import { AirMotion } from './AirMotion';
 import { buildGauntlet } from './Gauntlet';
 import { Handling, type Hand } from './Handling';
+import { Idle } from './Idle';
 import { Joint, Spring } from './Joint';
+import { Plates, type HipPlate, type ShoulderGuard } from './Plates';
 import { bakeSuit, SuitMesh, type SuitModel } from './SuitMesh';
 import { PAINTS, type Loadout } from './Loadout';
 
@@ -210,6 +213,15 @@ export class PlayerVisual {
   private readonly pods = [0, 1].map(() => ({ arm: new Spring(STOWED, 40, 0.6), pitch: new Spring(-Math.PI / 2, 44, 0.7), yaw: new Spring(0, 30, 0.7), kick: new Spring(0, 34, 0.5) }));
   /** what the arms do with the weapons */
   readonly handling: Handling;
+  /** the body in the air: weight, trailing legs, arms that steer */
+  readonly air: AirMotion;
+  /** what he does while nothing happens */
+  readonly idle: Idle;
+  /** armor that slides and gives way as he bends */
+  private readonly plates: Plates;
+  private readonly guards: ShoulderGuard[] = [];
+  /** letting heat out after a hard run, 0..1 */
+  venting = 0;
   /** how many times life size it is drawn (drones, so they can be seen from afar) */
   size = 1;
   /** standing, that much taller (m) */
@@ -337,7 +349,8 @@ export class PlayerVisual {
 
     // --- pelvis -> legs
     const pelvisObj = new THREE.Group();
-    pelvisObj.add(buildPelvis(M));
+    const waist = buildPelvis(M);
+    pelvisObj.add(waist.group);
     this.root.add(pelvisObj);
     this.pelvis = joint(pelvisObj, 220, 0.8);
 
@@ -413,7 +426,9 @@ export class PlayerVisual {
     const arm = (side: number) => {
       const shoulder = new THREE.Group();
       shoulder.position.set(side * RIG.shoulderX, RIG.shoulderY, 0);
-      shoulder.add(buildUpperArm(M, side));
+      const upper = buildUpperArm(M, side);
+      shoulder.add(upper.group);
+      this.guards.push({ side, shoulder, lames: upper.lames });
       this.shoulderObjs.push(shoulder);
       const elbow = new THREE.Group();
       elbow.position.y = -RIG.upperArm;
@@ -444,6 +459,20 @@ export class PlayerVisual {
     };
     [this.shoulderL, this.elbowL] = arm(-1);
     [this.shoulderR, this.elbowR] = arm(1);
+    this.plates = new Plates(this.guards, waist.plates.map((p, i): HipPlate => ({ ...p, side: i ? 1 : -1, thigh: this.hipObjs[i] })));
+    const rig = {
+      pelvis: this.pelvis,
+      spine: this.spine,
+      neck: this.neck,
+      shoulders: [this.shoulderL, this.shoulderR],
+      elbows: [this.elbowL, this.elbowR],
+      hips: [this.hipL, this.hipR],
+      knees: [this.kneeL, this.kneeR],
+      ankles: [this.ankleL, this.ankleR],
+      hands: this.hands,
+    };
+    this.air = new AirMotion(rig);
+    this.idle = new Idle(rig);
 
     if (light) {
       this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
@@ -479,6 +508,8 @@ export class PlayerVisual {
       ...this.wings.map((w) => w.g),
       ...this.launchers.flatMap((l) => [l.arm, l.pod, ...l.rockets]),
       ...this.handling.moving,
+      ...this.plates.moving,
+      ...this.guards.map((g) => g.shell!),
     ].filter((b, i, all) => all.indexOf(b) === i);
     model ??= bakeSuit(this.root, M, bones, modules);
     const mats = new Set<THREE.Material>(Object.values(M));
@@ -532,7 +563,7 @@ export class PlayerVisual {
       this.wings.push({ g: hinge, side });
     }
     this.shoulderObjs.forEach((sh, i) => {
-      const g = buildHeavyPauldron(M, i === 0 ? -1 : 1);
+      const g = (this.guards[i].shell = buildHeavyPauldron(M, i === 0 ? -1 : 1));
       sh.add(g);
       this.heavy.push(g);
     });
@@ -576,6 +607,11 @@ export class PlayerVisual {
       b.flap.tip.getWorldPosition(out[n++]);
     }
     return n;
+  }
+
+  /** Where the steam comes out: under the two flaps on his back. */
+  vent(i: number, out: THREE.Vector3): THREE.Vector3 {
+    return this.airbrakes[2 + i].flap.tip.getWorldPosition(out);
   }
 
   /** Shows the loadout's hardware on the suit and paints it. */
@@ -766,8 +802,7 @@ export class PlayerVisual {
       }
       // cutting the thrusters: the body comes upright over a moment rather than whipping round
       const falling = player.state === 'airborne' || player.state === 'freefall';
-      const rate = player.state === 'flight' ? 8 : grounded ? 4.5 : falling ? Math.min(12, 3 + player.stateTime * 18) : 12;
-      this.baseQ.slerp(_q, 1 - Math.exp(-rate * dt));
+      this.air.turn(dt, this.baseQ, _q, player, grounded ? 4.5 : falling ? Math.min(12, 3 + player.stateTime * 18) : 12);
     }
     this.leanBody(dt, player);
     const onFeet = player.state === 'grounded' || player.state === 'landing';
@@ -779,6 +814,7 @@ export class PlayerVisual {
     this.root.position.copy(_center);
     this.root.position.y += this.stepOffset - this.crouchDepth(player);
     if (this.getUp < CONFIG.motion.getUpTime) this.getUp += dt;
+    this.air.float(dt, player, this.root);
     this.updateFeet(dt, player, renderPos);
 
     this.pose(dt, player);
@@ -791,6 +827,7 @@ export class PlayerVisual {
     this.risingFromRagdoll();
     this.placeLegs(player);
     this.handling.aim(dt, player, this.root, this.spineObj);
+    this.plates.update(dt);
     this.updateLaunchers(dt);
     this.updateHands(dt);
     this.updateFlames(dt, player);
@@ -857,10 +894,16 @@ export class PlayerVisual {
     if (!player.powered && player.state !== 'grounded' && player.state !== 'landing') return;
     _inv.copy(this.root.quaternion).invert();
     _look.copy(look).applyQuaternion(_inv);
-    const yaw = THREE.MathUtils.clamp(Math.atan2(_look.x, _look.z), -1.2, 1.2);
-    const pitch = THREE.MathUtils.clamp(Math.atan2(_look.y, Math.hypot(_look.x, _look.z)), -0.6, 0.95);
+    const { x, y, z } = _look;
+    const flat = Math.hypot(x, z);
+    const a = Math.atan2(x, z);
+    // (looking out along his own spine, as in flight, there is no left and right round it, and
+    // nobody can look straight behind)
+    const yaw = clamp(a, -1.2, 1.2) * THREE.MathUtils.smoothstep(flat, 0.2, 0.55) * (1 - THREE.MathUtils.smoothstep(Math.abs(a), 2.3, 3));
+    const pitch = clamp(Math.atan2(y, flat), -0.6, 0.95);
     this.neck.target.y += yaw * 0.75;
     this.neck.target.x += -pitch * 0.7;
+    this.neck.target.z -= Math.asin(clamp(x, -1, 1)) * 0.6 * Math.max(0, y);
     this.spine.target.y += yaw * 0.07; // locked core: the neck does most of the turning
   }
 
@@ -1108,6 +1151,8 @@ export class PlayerVisual {
     // turn-in inertia: chest and head turn toward the new heading before the hips
     this.spine.target.y += this.turnLead * 0.3;
     this.neck.target.y += this.turnLead * 0.55;
+    this.air.bend(player);
+    this.idle.pose(dt, player, player.charging || this.handling.busy(1) || this.handling.busy(-1));
 
     // weapons and loads; a hand that has neither bends back so its thruster points along the arm
     this.handling.pose(dt, player, flexL, flexR);
@@ -1495,6 +1540,7 @@ export class PlayerVisual {
    */
   flinch(dir: THREE.Vector3, force: number, at?: THREE.Vector3) {
     if (this.suit.limp) return;
+    this.idle.wake();
     _inv.copy(this.root.quaternion).invert();
     _kick.copy(dir).applyQuaternion(_inv).multiplyScalar(Math.min(1.2, force));
     const { x, z } = _kick;
@@ -1555,18 +1601,25 @@ export class PlayerVisual {
     // buffet in the airflow when open at speed
     const ab = player.airbrake;
     const buffet = ab * Math.min(1, player.speed / 80) + (player.stalling ? 0.6 : 0);
-    for (const b of this.airbrakes) {
-      const target = ab * b.flap.max + Math.sin(this.time * 41 + b.seed) * 0.025 * buffet + Math.sin(this.time * 23 + b.seed * 2) * 0.02 * buffet;
+    // in between they trim: the ones on the inside of a turn lift, more so the harder he pulls,
+    // and the ones on the back open a crack to let the heat out after a hard run
+    const { steer, pull } = this.air;
+    const eased = player.powered && !player.boosting && this.flameAmount < 1.7;
+    this.venting = eased && this.heat > (this.venting ? 0.32 : 0.55) ? this.heat : 0;
+    const trim = (i: number, most: number) => Math.max(0, (i % 2 ? 1 : -1) * steer) * most + pull * most * 0.3;
+    this.airbrakes.forEach((b, bi) => {
+      const crack = bi < 2 ? trim(bi, 0.4) : Math.max(trim(bi, 0.3), this.venting * 0.3);
+      const target = Math.max(ab * b.flap.max, crack) + Math.sin(this.time * 41 + b.seed) * 0.025 * buffet + Math.sin(this.time * 23 + b.seed * 2) * 0.02 * buffet;
       const n = Math.max(1, Math.ceil(dt * 120));
       for (let i = 0; i < n; i++) {
         b.vel += (420 * (target - b.angle) - 2 * Math.sqrt(420) * 0.75 * b.vel) * (dt / n);
         b.angle = Math.max(0, b.angle + b.vel * (dt / n));
       }
       b.flap.pivot.quaternion.setFromAxisAngle(b.flap.axis, b.angle);
-    }
+    });
     // calf flaps open with them (and sit slightly open while hovering)
     const flap = Math.max(ab * 1.05, player.state === 'hover' ? 0.12 : 0);
-    for (const f of this.flaps) f.rotation.x += (flap + (player.stalling ? Math.random() * 0.15 : 0) - f.rotation.x) * k;
+    this.flaps.forEach((f, i) => (f.rotation.x += (flap + trim(i, 0.55) + (player.stalling ? Math.random() * 0.15 : 0) - f.rotation.x) * k));
 
     // suit lights: bright when the thrusters run, dim when they're off
     const target = player.powered ? 1.4 + this.flameAmount * 0.45 + this.ignitionKick : 0.55;
@@ -1590,7 +1643,7 @@ export class PlayerVisual {
 
     // nozzle rims heat up orange under hard thrust and take a while to cool
     const hot = player.powered ? THREE.MathUtils.clamp((this.flameAmount - 0.7) / 2.2, 0, 1) : 0;
-    this.heat += (hot - this.heat) * Math.min(1, dt * (hot > this.heat ? 0.9 : 0.3));
+    this.heat += (hot - this.heat) * Math.min(1, dt * (hot > this.heat ? 0.9 : this.venting ? 0.7 : 0.3));
     this.M.heat.emissiveIntensity = this.heat * this.heat * 3;
     for (const h of this.halos) {
       const mat = h.sprite.material;

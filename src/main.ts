@@ -625,6 +625,7 @@ let acc = 0;
 let last = performance.now();
 const renderPos = new THREE.Vector3();
 let wasBoosting = false;
+let venting = false;
 
 function frame(now: number) {
   requestAnimationFrame(frame);
@@ -695,6 +696,16 @@ function frame(now: number) {
       spentGas.emit(_abPts[i], _v.copy(player.vel).multiplyScalar(0.8), 1, 1.0, 0.25, 0.6, 0.08, 0.7, player.vel, fdt);
     }
   }
+
+  // after a hard run the back opens and lets the heat out
+  if (!paused && visual.venting > 0) {
+    if (!venting) audio.vent();
+    _v.set(0, 0, -1).applyQuaternion(visual.root.quaternion).multiplyScalar(2.6).addScaledVector(player.vel, 0.9);
+    for (let i = 0; i < 2; i++) {
+      if (Math.random() < visual.venting) spentGas.emit(visual.vent(i, _p), _v, 1, 0.8, 0.35, 0.8, 0.07, 0.62, player.vel, fdt);
+    }
+  }
+  venting = visual.venting > 0;
 
   // thruster exhaust from each active nozzle (hands and boots)
   const flame = visual.flame;
