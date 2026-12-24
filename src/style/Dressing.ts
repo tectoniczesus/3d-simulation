@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
+import { Batch } from '../world/Batch';
 import type { AABB, World } from '../world/Collision';
 import type { CityLayout } from '../world/City';
 import { box, ChunkedSet, cyl, LAMP, LEAF, MATTE, merge, METAL, NEON, PAINT, part, GLASS, BEACON, type PropMaterials } from '../world/Props';
@@ -428,6 +429,7 @@ function tuft(flowers: boolean) {
 /** Builds the meshes. Call before restyleCity, so they get the painterly materials too. */
 export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressing, mats: PropMaterials) {
   const sets: ChunkedSet[] = [];
+  const still = mats.stillBatch;
   /** sign -> the set that draws it, and its number there */
   const drawn = new Map<Item, { set: ChunkedSet; k: number }>();
   const up = new THREE.Vector3(0, 1, 0);
@@ -446,13 +448,12 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
     const placed = list.map((i) => at(i.x, i.y, i.z, i.yaw, i.s, i.s, i.s, i.c));
     const v = +kind.slice(-1);
     const sign = kind.startsWith('bill') || kind.startsWith('blade');
-    if (kind.startsWith('bill')) sets.push(new ChunkedSet(scene, billGeometry(v, false), billGeometry(v, true), mats.still, placed, 180, 1000, true, 480));
-    else if (kind.startsWith('blade')) sets.push(new ChunkedSet(scene, bladeGeometry(v), null, mats.still, placed, 420, 0, false, 480));
+    if (kind.startsWith('bill')) sets.push(new ChunkedSet(still, [[billGeometry(v, false), 180], [billGeometry(v, true), 1000]], placed, 4, 240));
+    else if (kind.startsWith('blade')) sets.push(new ChunkedSet(still, [[bladeGeometry(v), 420]], placed, 2, 480));
     else {
-      // the same shape near and far, but only near ones cast shadows (each shadow costs a few more draws)
       const g = geometry(kind as 'hvac');
-      if (kind === 'cooler') sets.push(new ChunkedSet(scene, g, null, mats.still, placed, 110, 0, false, 160));
-      else sets.push(new ChunkedSet(scene, g, g, mats.still, placed, kind === 'chimney' ? 150 : 60, kind === 'chimney' ? 500 : 210, true, 240));
+      if (kind === 'cooler') sets.push(new ChunkedSet(still, [[g, 110]], placed, 2, 120));
+      else sets.push(new ChunkedSet(still, [[g, kind === 'chimney' ? 500 : 210]], placed, kind === 'chimney' ? 4 : 3, 160));
     }
     if (sign) list.forEach((it, k) => drawn.set(it, { set: sets[sets.length - 1], k }));
   }
@@ -474,8 +475,11 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
     }
   }
   const edge = new THREE.BoxGeometry(1, 1, 1);
-  const edgeMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
-  sets.push(new ChunkedSet(scene, edge, edge, edgeMat, edges, 120, 650, true, 240));
+  edge.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edge.attributes.position.count * 3).fill(1), 3));
+  const trimMat = new THREE.MeshStandardMaterial({ roughness: 0.9, vertexColors: true });
+  trimMat.customProgramCacheKey = () => 'roof-trim';
+  const trim = new Batch(scene, trimMat, [['normal', 3], ['color', 3]]);
+  sets.push(new ChunkedSet(trim, [[edge, 650]], edges, 3, 240));
 
   // grass and flowers in the parks
   const grass: ReturnType<typeof at>[] = [];
@@ -494,6 +498,6 @@ export function buildDressing(scene: THREE.Scene, layout: CityLayout, d: Dressin
       (bloom ? flowers : grass).push(at(x, CONFIG.city.curbHeight, z, rnd(x, z, 6) * 6.28, s, s, s, c));
     }
   }
-  sets.push(new ChunkedSet(scene, tuft(false), null, mats.wind, grass, 90, 0, false, 70), new ChunkedSet(scene, tuft(true), null, mats.wind, flowers, 90, 0, false, 70));
-  return { sets, drawn, update: (cam: THREE.Vector3) => sets.forEach((s) => s.update(cam)) };
+  sets.push(new ChunkedSet(mats.windBatch, [[tuft(false), 90]], grass, 0, 70), new ChunkedSet(mats.windBatch, [[tuft(true), 90]], flowers, 0, 70));
+  return { sets, drawn, update: (cam: THREE.Vector3) => trim.update(cam) };
 }

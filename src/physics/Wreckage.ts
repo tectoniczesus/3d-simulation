@@ -128,7 +128,7 @@ export class Wreckage {
     private scene: THREE.Object3D,
     private world: World,
     private layout: CityLayout,
-    private props: { drawn: Map<Prop, { set: ChunkedSet; k: number }>; lamps: ChunkedSet; mats: PropMaterials },
+    private props: { drawn: Map<Prop, { set: ChunkedSet; k: number }>; lamps: ChunkedSet; mats: Pick<PropMaterials, 'still'> },
     private traffic: Traffic | null,
     private signs: { items: { kind: string; x: number; y: number; z: number; yaw: number }[]; drawn: Map<object, { set: ChunkedSet; k: number }> } | null = null,
   ) {

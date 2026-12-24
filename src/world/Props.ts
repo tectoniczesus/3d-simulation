@@ -2,6 +2,7 @@ import { SMOOTH } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../config';
+import { Batch } from './Batch';
 import type { AABB } from './Collision';
 import type { CityLayout } from './City';
 import { lampSpots } from './Streets';
@@ -17,8 +18,8 @@ import { paintedCar } from './Cars';
  * tests see the same props as the renderer). Drawing uses one shared material:
  * every vertex carries a "kind" (paint, glass, matte, lamp, metal, leaf, signal
  * lamps, beacon) that sets its roughness, metalness and glow; paint and leaves take
- * the per-instance colour. Many-of-a-kind props are instanced in 128 m chunks so the
- * GPU skips what's off screen or too far, with a low-detail version further out.
+ * the per-instance colour. Many-of-a-kind props are drawn all together (see Batch.ts), in
+ * patches so that what's off screen or too far is skipped, with a low-detail version further out.
  */
 
 export type PropKind =
@@ -356,8 +357,8 @@ function foliageBlob(r: number, x: number, y: number, z: number, dark: number, l
   return g;
 }
 
-/** sprays of leaves standing out from a canopy, so its outline isn't a smooth lump */
-function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: number) {
+/** sprays of leaves standing out from a canopy, so its outline isn't a smooth lump (share: fewer, bigger ones) */
+function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: number, share = 1) {
   const pos: number[] = [];
   const nor: number[] = [];
   const col: number[] = [];
@@ -365,7 +366,7 @@ function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: 
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Color();
-  const count = Math.round(75 * r);
+  const count = Math.round(75 * r * share);
   for (let i = 0; i < count; i++) {
     // spread evenly over the ball
     const h = 1 - (2 * (i + 0.5)) / count;
@@ -376,7 +377,7 @@ function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: 
     const wob = lump(i * 1.7, x * 9 + i, z * 7);
     a.set(-n.z, wob * 0.8, n.x).normalize();
     b.crossVectors(n, a).addScaledVector(n, 0.55 + 0.5 * wob).normalize();
-    const s = 0.15 + 0.05 * wob;
+    const s = (0.15 + 0.05 * wob) / Math.sqrt(share);
     const [px, py, pz] = [n.x * r * k * 0.97 + x, n.y * r * k * 0.88 + y, n.z * r * k * 0.97 + z];
     const v = THREE.MathUtils.clamp((py - y0) / (y1 - y0), 0, 1);
     c.set(0x2a461b).lerp(new THREE.Color(0x7aa04a), v * v).multiplyScalar(1.15 + wob * 0.35);
@@ -399,7 +400,9 @@ function leafSprays(r: number, x: number, y: number, z: number, y0: number, y1: 
   return g;
 }
 
-function treeGeometry(kind: 'tree' | 'oak' | 'pine', low: boolean) {
+/** level: 0 close up, 1 across the street, 2 far away */
+function treeGeometry(kind: 'tree' | 'oak' | 'pine', level: 0 | 1 | 2) {
+  const low = level === 2;
   const parts: THREE.BufferGeometry[] = [];
   const bark = 0x4a3b2e;
   if (kind === 'pine') {
@@ -438,8 +441,8 @@ function treeGeometry(kind: 'tree' | 'oak' | 'pine', low: boolean) {
     [0.1, 2.4, 0.1, 0.95],
   ];
   for (const [x, y, z, r] of blobs) {
-    parts.push(foliageBlob(r * k, x * k, th + y * k, z * k, 0x2a461b, 0x7aa04a, th - 0.2, th + 3.6 * k, SMOOTH ? 2 : 1));
-    if (SMOOTH) parts.push(leafSprays(r * k, x * k, th + y * k, z * k, th - 0.2, th + 3.6 * k));
+    parts.push(foliageBlob(r * k, x * k, th + y * k, z * k, 0x2a461b, 0x7aa04a, th - 0.2, th + 3.6 * k, SMOOTH && !level ? 2 : 1));
+    if (SMOOTH) parts.push(leafSprays(r * k, x * k, th + y * k, z * k, th - 0.2, th + 3.6 * k, level ? 0.26 : 1));
   }
   return merge(parts);
 }
@@ -449,22 +452,27 @@ const THICK = SMOOTH ? 1.4 : 1.9;
 /** with big pixels, things vanish into the haze much sooner */
 const REACH = SMOOTH ? 1 : 0.6;
 
-export function signalGeometry() {
+/** far: the same outline with a fraction of the triangles */
+export function signalGeometry(far = false) {
   const parts: THREE.BufferGeometry[] = [];
   const metal = 0x34373b;
-  parts.push(part(cyl(0.2, 0.26, 0.4, 10, 0, 0.2, 0), metal, METAL));
-  parts.push(part(cyl(0.09 * THICK, 0.12 * THICK, 5.6, 8, 0, 2.8, 0), metal, METAL));
-  parts.push(part(new THREE.CylinderGeometry(0.06 * THICK, 0.08 * THICK, 6.0, 6).rotateZ(Math.PI / 2).translate(3.0, 5.45, 0), metal, METAL));
+  if (!far) parts.push(part(cyl(0.2, 0.26, 0.4, 10, 0, 0.2, 0), metal, METAL));
+  parts.push(part(cyl(0.09 * THICK, 0.12 * THICK, 5.6, far ? 4 : 8, 0, 2.8, 0), metal, METAL));
+  parts.push(part(new THREE.CylinderGeometry(0.06 * THICK, 0.08 * THICK, 6.0, far ? 3 : 6).rotateZ(Math.PI / 2).translate(3.0, 5.45, 0), metal, METAL));
   // a head hanging from the arm over the lanes, and one on the pole
   const head = (x: number, y: number, z: number) => {
     parts.push(part(box(0.62, 1.32, 0.04, x, y, z - 0.17), 0x101112, MATTE)); // backplate
-    parts.push(part(box(0.38, 1.08, 0.3, x, y, z), 0x1a1b1d, MATTE));
+    if (!far) parts.push(part(box(0.38, 1.08, 0.3, x, y, z), 0x1a1b1d, MATTE));
     const lens = [
       [0.34, 0xff2b1c, SIG_RED],
       [0, 0xffa216, SIG_AMBER],
       [-0.34, 0x2cff8a, SIG_GREEN],
     ];
     for (const [dy, c, kind] of lens) {
+      if (far) {
+        parts.push(part(new THREE.CircleGeometry(0.14, 5).translate(x, y + dy, z - 0.1), c, kind));
+        continue;
+      }
       parts.push(part(new THREE.CylinderGeometry(0.12, 0.12, 0.05, 12).rotateX(Math.PI / 2).translate(x, y + dy, z + 0.16), c, kind));
       // visor over each lamp
       parts.push(part(box(0.3, 0.03, 0.2, x, y + dy + 0.15, z + 0.25), 0x1a1b1d, MATTE));
@@ -475,11 +483,18 @@ export function signalGeometry() {
   return merge(parts);
 }
 
-export function lampGeometry() {
+export function lampGeometry(far = false) {
   const curb = CONFIG.city.curbHeight;
   const H = 6.6;
   const top = H + curb;
   const metal = 0x2b2e33;
+  if (far)
+    return merge([
+      part(new THREE.CylinderGeometry(0.06 * THICK, 0.09 * THICK, H, 4, 1, true).translate(0, H / 2 + curb, 0), metal, METAL),
+      part(new THREE.CylinderGeometry(0.045 * THICK, 0.045 * THICK, 1.7, 3, 1, true).rotateZ(Math.PI / 2 - 0.12).translate(0.8, top, 0), metal, METAL),
+      part(new THREE.CylinderGeometry(0.16, 0.32, 0.22, 5, 1, true).translate(1.75, top, 0), metal, METAL),
+      part(new THREE.CircleGeometry(0.29, 5).rotateX(Math.PI / 2).translate(1.75, top - 0.12, 0), 0xffe2b8, LAMP),
+    ]);
   const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, top - 0.5, 0), new THREE.Vector3(0, top + 0.25, 0), new THREE.Vector3(1.6, top + 0.1, 0));
   return merge([
     part(cyl(0.16, 0.2, 0.5, 10, 0, 0.25 + curb, 0), metal, METAL),
@@ -524,10 +539,17 @@ function binGeometry() {
 }
 
 /** A water tank on its legs, for the roofs. */
-export function tankGeometry(): THREE.BufferGeometry {
+export function tankGeometry(far = false): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const wood = 0x6a4a32;
   const steel = 0x2e3033;
+  if (far) {
+    for (const [x, z] of [[-1.3, -1.3], [1.3, -1.3], [-1.3, 1.3], [1.3, 1.3]]) parts.push(part(new THREE.CylinderGeometry(0.13, 0.13, 3, 4, 1, true).translate(x, 1.5, z), steel, METAL));
+    parts.push(part(box(3.2, 0.15, 3.2, 0, 3.05, 0), steel, METAL));
+    parts.push(part(new THREE.CylinderGeometry(2.0, 2.1, 3.2, 10, 1, true).translate(0, 4.7, 0), wood, MATTE));
+    parts.push(part(new THREE.ConeGeometry(2.25, 1.0, 10).translate(0, 6.8, 0), 0x4a3424, MATTE));
+    return merge(parts);
+  }
   for (const [x, z] of [
     [-1.3, -1.3],
     [1.3, -1.3],
@@ -633,42 +655,11 @@ function landmarkGeometry(p: Prop): THREE.BufferGeometry[] {
 /** Thruster downwash pushing on trees: ground point (x, y, z) and strength (w, 0..1). */
 export const WASH = { value: new THREE.Vector4(0, 0, 0, 0) };
 
-function propMaterial(time: { value: number }, wind = false) {
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
-  if (wind) mat.defines = { WIND: '' };
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = time;
-    sh.uniforms.uWash = WASH;
-    sh.vertexShader = sh.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        attribute float aKind;
-        varying float vKind;
-        varying vec3 vInst;
-        uniform float uTime;
-        uniform vec4 uWash;
-        attribute float aBrake;
-        varying float vBrake;`,
-      )
-      .replace(
-        '#include <color_vertex>',
-        `vColor = vec4(1.0); // (three's vColor is a vec4)
-        #ifdef USE_COLOR
-          vColor.rgb = color.rgb;
-        #endif
-        vKind = aKind;
-        vBrake = aBrake; // (0 where a mesh has none: parked cars)
-        vInst = vec3(1.0);
-        #ifdef USE_INSTANCING_COLOR
-          vInst = instanceColor.rgb;
-          // paint and leaves take the instance colour
-          if (aKind < 0.5 || (aKind > 4.5 && aKind < 5.5)) vColor.rgb *= instanceColor.rgb;
-        #endif`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
+const WIND_DECL = /* glsl */ `
+attribute float aKind;
+uniform float uTime;
+uniform vec4 uWash;`;
+const WIND_MOVE = /* glsl */ `#include <begin_vertex>
         #if defined(WIND) && defined(USE_INSTANCING)
           // trees sway from the trunk up, leaves flutter
           float hgt = max(0.0, transformed.y - 1.0);
@@ -693,106 +684,106 @@ function propMaterial(time: { value: number }, wind = false) {
               if (aKind > 4.5 && aKind < 5.5) transformed += normal * sin(uTime * 19.0 + position.y * 5.0 + ip.x) * 0.08 * wf;
             }
           }
+        #endif`;
+
+function propMaterial(time: { value: number }, wind = false) {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
+  if (wind) mat.defines = { WIND: '' };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = time;
+    sh.uniforms.uWash = WASH;
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        ${WIND_DECL}
+        varying float vKind;
+        varying vec3 vInst;
+        attribute float aBrake;
+        varying float vBrake;`,
+      )
+      .replace(
+        '#include <color_vertex>',
+        `vColor = vec4(1.0); // (three's vColor is a vec4)
+        #ifdef USE_COLOR
+          vColor.rgb = color.rgb;
+        #endif
+        vKind = aKind;
+        vBrake = aBrake; // (0 where a mesh has none: parked cars)
+        vInst = vec3(1.0);
+        #ifdef USE_INSTANCING_COLOR
+          vInst = instanceColor.rgb;
+          // paint and leaves take the instance colour
+          if (aKind < 0.5 || (aKind > 4.5 && aKind < 5.5)) vColor.rgb *= instanceColor.rgb;
         #endif`,
-      );
+      )
+      .replace('#include <begin_vertex>', WIND_MOVE);
   };
   mat.customProgramCacheKey = () => (wind ? 'props-wind' : 'props');
   return mat;
 }
 
-const NOWHERE = new THREE.Matrix4().makeScale(0, 0, 0);
-
-interface Chunk {
-  x: number;
-  z: number;
-  half: number;
-  hi: THREE.InstancedMesh;
-  lo: THREE.InstancedMesh | null;
-}
-
-/** Instances of one prop geometry, split into chunks for culling, with an optional far version. */
+/** Copies of one thing, split into patches for culling, in simpler and simpler versions further out. */
 export class ChunkedSet {
-  private chunks: Chunk[] = [];
-  /** where each item went */
-  private slots: { chunk: Chunk; i: number; m: THREE.Matrix4 }[] = [];
+  /** which of the batch's copies each item is */
+  private copy: Int32Array;
 
   constructor(
-    scene: THREE.Scene,
-    hi: THREE.BufferGeometry,
-    lo: THREE.BufferGeometry | null,
-    mat: THREE.Material,
+    private batch: Batch,
+    /** its shapes and how far out each is drawn (m) */
+    versions: [shape: THREE.BufferGeometry, range: number][],
     items: { m: THREE.Matrix4; c: THREE.Color }[],
-    private hiRange: number,
-    private loRange: number,
-    shadows: boolean,
+    /** goes into this many of the four shadow maps, the sharpest first */
+    casts: number,
     size = 160,
   ) {
-    const groups = new Map<string, { m: THREE.Matrix4; c: THREE.Color; k?: number }[]>();
+    this.copy = new Int32Array(items.length);
+    const groups = new Map<string, { x: number; z: number; list: number[] }>();
     const pos = new THREE.Vector3();
     items.forEach((it, k) => {
       pos.setFromMatrixPosition(it.m);
-      const key = `${Math.floor(pos.x / size)},${Math.floor(pos.z / size)}`;
+      const x = Math.floor(pos.x / size);
+      const z = Math.floor(pos.z / size);
+      const key = `${x},${z}`;
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = []));
-      g.push({ ...it, k });
+      if (!g) groups.set(key, (g = { x, z, list: [] }));
+      g.list.push(k);
     });
-    for (const [key, list] of groups) {
-      const [gx, gz] = key.split(',').map(Number);
-      const make = (geo: THREE.BufferGeometry) => {
-        const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-        list.forEach((it, i) => {
-          mesh.setMatrixAt(i, it.m);
-          mesh.setColorAt(i, it.c);
-        });
-        mesh.computeBoundingSphere();
-        mesh.castShadow = shadows;
-        mesh.receiveShadow = true;
-        scene.add(mesh);
-        return mesh;
-      };
-      const chunk = { x: (gx + 0.5) * size, z: (gz + 0.5) * size, half: size / 2, hi: make(hi), lo: lo ? make(lo) : null };
-      this.chunks.push(chunk);
-      list.forEach((it, i) => (this.slots[it.k!] = { chunk, i, m: it.m }));
+    const levels = versions.map(([g, range]) => ({ shape: batch.shape(g), range }));
+    // neighbours next to each other: the batch draws a run of them as one
+    for (const { x, z, list } of [...groups.values()].sort((a, b) => a.x - b.x || a.z - b.z)) {
+      const first = batch.add(list.map((k) => items[k]));
+      list.forEach((k, i) => (this.copy[k] = first + i));
+      batch.patches.push({ levels, first, count: list.length, x: (x + 0.5) * size, z: (z + 0.5) * size, half: size / 2, casts });
     }
   }
 
   /** Take one item away (smashed), or put it back. */
   show(k: number, on: boolean) {
-    const s = this.slots[k];
-    for (const mesh of [s.chunk.hi, s.chunk.lo]) {
-      if (!mesh) continue;
-      mesh.setMatrixAt(s.i, on ? s.m : NOWHERE);
-      mesh.instanceMatrix.needsUpdate = true;
-    }
-  }
-
-  update(cam: THREE.Vector3) {
-    for (const c of this.chunks) {
-      // distance to the nearest point of the chunk's square
-      const dx = Math.max(0, Math.abs(c.x - cam.x) - c.half);
-      const dz = Math.max(0, Math.abs(c.z - cam.z) - c.half);
-      const d = Math.hypot(dx, dz);
-      c.hi.visible = d < this.hiRange;
-      if (c.lo) {
-        c.lo.visible = !c.hi.visible && d < this.loRange;
-        c.lo.castShadow = false;
-      }
-    }
+    this.batch.show(this.copy[k], on);
   }
 }
 
 /** the shared materials: for things that stand still, and for leaves in the wind */
 export interface PropMaterials {
   still: THREE.Material;
-  wind: THREE.Material;
+  /** what draws the thousands of copies of each */
+  stillBatch: Batch;
+  windBatch: Batch;
 }
 
 /** Builds the meshes for all props; call update every frame. */
 export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
   const time = { value: 0 };
   const mat = propMaterial(time);
-  const windMat = propMaterial(time, true);
-  const sets: ChunkedSet[] = [];
+  const attributes: [string, number][] = [['normal', 3], ['color', 3], ['aKind', 1]];
+  const still = new Batch(scene, propMaterial(time), attributes);
+  // (their shadows move in the wind with them)
+  const wind = new Batch(scene, propMaterial(time, true), attributes, (sh) => {
+    sh.uniforms.uTime = time;
+    sh.uniforms.uWash = WASH;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${WIND_DECL}`).replace('#include <begin_vertex>', WIND_MOVE);
+  });
   /** prop -> the set that draws it, and its number there */
   const drawn = new Map<Prop, { set: ChunkedSet; k: number }>();
   const by = new Map<string, Prop[]>();
@@ -810,28 +801,27 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
       // signals keep their axis in the instance colour (red = axis, green = phase)
       c: p.kind === 'signal' ? new THREE.Color(p.v, 0, 0) : new THREE.Color(p.c),
     }));
-  const set = (key: string, hi: THREE.BufferGeometry, lo: THREE.BufferGeometry | null, hiR: number, loR: number, shadows: boolean, m = mat) => {
+  const set = (key: string, versions: [THREE.BufferGeometry, number][], casts: number, size = 160, batch = still) => {
     const list = by.get(key);
     if (!list?.length) return;
-    const s = new ChunkedSet(scene, hi, lo, m, items(list), hiR * REACH, loR * REACH, shadows);
-    sets.push(s);
+    const s = new ChunkedSet(batch, versions.map(([g, r]) => [g, r * REACH]), items(list), casts, size);
     list.forEach((p, k) => drawn.set(p, { set: s, k }));
   };
-  for (const t of ['tree', 'oak', 'pine'] as const) set(t, treeGeometry(t, false), treeGeometry(t, true), SMOOTH && t !== 'pine' ? 90 : 200, 1300, true, windMat);
-  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, paintedCar(v, false), paintedCar(v, true), 160, 650, true);
-  set('signal', signalGeometry(), null, 320, 0, true);
-  set('bench', benchGeometry(), null, 130, 0, false);
-  set('hydrant', hydrantGeometry(), null, 110, 0, false);
-  set('bin', binGeometry(), null, 110, 0, false);
-  const tank = tankGeometry();
-  set('tank', tank, tank, 220, 1500, true);
+  // (thin things only throw a shadow you can see close by: a pole is thinner than a texel of the far maps)
+  for (const t of ['tree', 'oak'] as const) set(t, SMOOTH ? [[treeGeometry(t, 0), 42], [treeGeometry(t, 1), 130], [treeGeometry(t, 2), 1300]] : [[treeGeometry(t, 0), 200], [treeGeometry(t, 2), 1300]], 4, 64, wind);
+  set('pine', [[treeGeometry('pine', 0), 170], [treeGeometry('pine', 2), 1300]], 4, 96, wind);
+  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, [[paintedCar(v, false), 120], [paintedCar(v, true), 650]], 3, 80);
+  set('signal', [[signalGeometry(), 90], [signalGeometry(true), 340]], 2);
+  set('bench', [[benchGeometry(), 130]], 2, 96);
+  set('hydrant', [[hydrantGeometry(), 110]], 2, 96);
+  set('bin', [[binGeometry(), 110]], 2, 96);
+  set('tank', [[tankGeometry(), 130], [tankGeometry(true), 1500]], 4);
   // street lamps
   const lampItems = lampSpots(layout).map((s) => ({
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  const lamps = new ChunkedSet(scene, lampGeometry(), null, mat, lampItems, SMOOTH ? 500 : 170, 0, true);
-  sets.push(lamps);
+  const lamps = new ChunkedSet(still, SMOOTH ? [[lampGeometry(), 70], [lampGeometry(true), 500]] : [[lampGeometry(), 170]], lampItems, 2);
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];
@@ -848,10 +838,11 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     landmarks,
     drawn,
     lamps,
-    mats: { still: mat, wind: windMat } as PropMaterials,
+    mats: { still: mat, stillBatch: still, windBatch: wind } as PropMaterials,
     update(t: number, cam: THREE.Vector3) {
       time.value = t;
-      for (const s of sets) s.update(cam);
+      still.update(cam);
+      wind.update(cam);
     },
   };
 }

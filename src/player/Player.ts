@@ -805,8 +805,10 @@ export class Player {
     this.vel.y -= CONFIG.gravity * dt;
     this.pos.addScaledVector(this.vel, dt);
     this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, this.contacts);
-    if (!this.contacts.ground) this.setState('airborne');
-    else if (this.stateTime > CONFIG.flight.heroLandingTime) this.setState('grounded');
+    if (!this.contacts.ground) {
+      // (if what he came down on gives way, he drops the last bit still in his crouch)
+      if (this.world.floorY(this.pos.x, this.pos.z, P.radius, this.pos.y, P.vaultHeight) === null) this.setState('airborne');
+    } else if (this.stateTime > CONFIG.flight.heroLandingTime) this.setState('grounded');
   }
 
   // ---------------------------------------------------------------- repulsors

@@ -126,7 +126,7 @@ export class Guns {
     for (let i = 0; i < 4; i++) {
       const m = new THREE.Mesh(
         new THREE.IcosahedronGeometry(1, 4) as THREE.BufferGeometry,
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.5, 2.4), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.5, 2.4), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }),
       );
       m.visible = false;
       scene.add(m);

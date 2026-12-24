@@ -22,7 +22,7 @@ function check(name: string, ok: boolean, detail = '') {
 
 const layout = generateCity();
 const mat = new THREE.MeshStandardMaterial();
-const mats = { still: mat, wind: mat };
+const mats = { still: mat };
 /** a fresh city, hero and wreckage */
 function city(traffic = false) {
   const scene = new THREE.Scene();

@@ -541,7 +541,7 @@ function gullGeometry(landHalf: number) {
 
 // ------------------------------------------------------------------ the harbour
 /** Boats, cranes, buoys and gulls around the city (painterly look only). landHalf: where the sea begins. */
-export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: PropMaterials) {
+export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: Pick<PropMaterials, 'still'>) {
   const root = new THREE.Group();
   root.name = 'harbor';
   scene.add(root);
@@ -626,6 +626,7 @@ export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: PropMate
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,

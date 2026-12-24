@@ -285,8 +285,9 @@ function flyTop(keys: string[], secs: number) {
     const bal = (t: string) => diff(t) === (t === vs ? baseV : baseF);
     // every uniform the patch reads is declared, and handed a value
     const used = [...new Set((all.match(/\bu[A-Z]\w*/g) ?? []))];
-    const undeclared = used.filter((u) => !new RegExp(`uniform\\s+\\w+\\s+${u}\\b`).test(all));
-    const unbound = used.filter((u) => !(u in sh.uniforms) && !['uv'].includes(u));
+    const undeclared = used.filter((u) => !new RegExp(`uniform\\s+(?:highp\\s+)?\\w+\\s+${u}\\b`).test(all));
+    // (uDraw: only where the browser can't draw a batch in one call; set draw by draw)
+    const unbound = used.filter((u) => !(u in sh.uniforms) && !['uv', 'uDraw'].includes(u));
     const chunkMiss = /MISSING_CHUNK/.test(all);
     const good = !missing.length && bal(vs) && bal(fs) && !undeclared.length && !unbound.length && !chunkMiss;
     if (!good) ok = false;

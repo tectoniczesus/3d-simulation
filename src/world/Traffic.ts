@@ -152,7 +152,7 @@ export class Traffic {
   private m = new THREE.Matrix4();
   private counts = new Int32Array(TYPES.length * 2);
 
-  constructor(scene: THREE.Scene, layout: CityLayout, mats: PropMaterials) {
+  constructor(scene: THREE.Scene, layout: CityLayout, mats: Pick<PropMaterials, 'still'>) {
     this.half = layout.halfSize;
     this.side = Math.round((this.half * 2) / PITCH) + 1;
 

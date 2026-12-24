@@ -938,6 +938,9 @@ if (import.meta.env.DEV) {
     fight,
     moves,
     audio,
+    renderer,
+    sun,
+    pixels,
     unpause() {
       paused = false;
       hud.setPaused(false);

@@ -17,7 +17,7 @@ const PITCH = CONFIG.city.blockSize + CONFIG.city.streetWidth;
 const HW = CONFIG.city.streetWidth / 2;
 const half = layout.halfSize;
 const mat = new THREE.MeshStandardMaterial();
-const build = () => new Traffic(new THREE.Scene(), layout, { still: mat, wind: mat });
+const build = () => new Traffic(new THREE.Scene(), layout, { still: mat });
 
 // ---------------------------------------------------------------- models
 const tris = TYPES.map((_, t) => (t === 5 ? busGeometry(false) : t === 6 ? truckGeometry(false) : paintedCar(t, false)));

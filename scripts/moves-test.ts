@@ -32,11 +32,10 @@ const extras = dressCity(layout);
 
 function game(drones = 1) {
   const scene = new THREE.Scene();
-  const mat = new THREE.MeshStandardMaterial();
   const world = buildCityCollision(layout);
   addDressingCollision(world, extras);
   const props = buildPropMeshes(layout, scene);
-  const dressing = buildDressing(scene, layout, extras, { still: mat, wind: mat });
+  const dressing = buildDressing(scene, layout, extras, props.mats);
   const wreckage = new Wreckage(scene, world, layout, props, null, { items: extras.items, drawn: dressing.drawn });
   const player = new Player(world, layout.spawn);
   const visual = new PlayerVisual(scene);

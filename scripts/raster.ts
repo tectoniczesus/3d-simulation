@@ -4,6 +4,7 @@
  * the caller. Slow, but it needs no GPU.
  */
 import * as THREE from 'three';
+import type { Batch } from '../src/world/Batch';
 
 export interface Hit {
   mesh: THREE.Mesh;
@@ -133,6 +134,22 @@ export function rasterize(scene: THREE.Scene, cam: THREE.PerspectiveCamera, W: n
     const mesh = o as THREE.InstancedMesh;
     const mat = mesh.material as THREE.MeshStandardMaterial;
     if (!mesh.isMesh || Array.isArray(mat) || !(mat as THREE.Material as THREE.MeshStandardMaterial).isMeshStandardMaterial || mat.transparent) return;
+    const batch = mesh.userData.batch as Batch | undefined;
+    if (batch) {
+      const proxies = new Map<number, THREE.Mesh>();
+      for (const [shape, copy] of batch.inRange()) {
+        let one = proxies.get(shape);
+        if (!one) proxies.set(shape, (one = new THREE.Mesh(batch.geometryOf(shape), mat)));
+        if (!one.geometry.boundingSphere) one.geometry.computeBoundingSphere();
+        batch.matrixOf(copy, m);
+        sphere.copy(one.geometry.boundingSphere!).applyMatrix4(m);
+        if (!(sphere.radius > 0) || !frustum.intersectsSphere(sphere)) continue;
+        if (sphere.radius < 8 && sphere.center.distanceTo(cam.position) > maxInstance) continue;
+        batch.colorOf(copy, c);
+        draw({ mesh: one, mat, inst: copy }, [c.r, c.g, c.b]);
+      }
+      return;
+    }
     if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
     const count = mesh.isInstancedMesh ? mesh.count : 1;
     for (let k = 0; k < count; k++) {

@@ -332,7 +332,7 @@ export const CONFIG = {
     /** 'smooth' (full resolution), 'fine' (~540 rows) or 'chunky' (~270 rows, as in DESIGN.md); F3 cycles */
     pixels: 'smooth' as 'smooth' | 'fine' | 'chunky',
     cascadedShadows: true, // sun shadows across the whole visible city (turn off if it runs slow)
-    shadowCascades: 3,
+    shadowSplits: [18, 70, 230], // each shadow map reaches this far (m), the last one all the way out
     shadowMapSize: 2048,
     shadowDistance: 650, // how far out buildings still cast shadows
     heatHaze: false, // shimmering air behind the thrusters (costs a whole extra render of the city: off)

@@ -45,6 +45,7 @@ function glowMaterial(color: number, opacity: number, additive = true) {
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true, // (or three draws it twice, looking its shader up both times)
   });
 }
 
@@ -198,6 +199,7 @@ export class Contrail {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
       }),
     );
     this.mesh.frustumCulled = false;

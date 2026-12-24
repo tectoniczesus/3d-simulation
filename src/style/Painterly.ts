@@ -295,6 +295,7 @@ export class PainterlySky {
       void main() {
         vDir = position;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position.z = gl_Position.w * 0.9999995; // behind everything
       }`,
     fragmentShader: /* glsl */ `
       uniform float uTime;
@@ -312,7 +313,7 @@ export class PainterlySky {
   constructor() {
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(2600, 48, 24), this.mat);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -10;
+    this.mesh.renderOrder = 100; // after all solid things: only the sky you can see gets painted
   }
 
   update(camera: THREE.Vector3, time: number) {
