@@ -75,6 +75,12 @@ export class Weapons {
   /** Fires a salvo: at the locked target, or straight at what you aim at. False: nothing to fire. */
   fire(): boolean {
     if (this.wait > 0 || this.salvo.length || !this.ready) return false;
+    // pressed while the seeker is still closing in: they go the moment it has locked
+    if (this.me().hero && this.target && this.lock < 1 && this.asked <= 0) {
+      this.asked = (1 - this.lock) * R.lockTime + 0.25;
+      return true;
+    }
+    this.asked = 0;
     const kind = this.kind;
     const S = SPECS[kind];
     // (a heavy or a cluster rocket is put together from several tubes)
@@ -103,8 +109,17 @@ export class Weapons {
     return true;
   }
 
+  /** fire is waiting for the lock, for this long at most (s) */
+  private asked = 0;
   step(dt: number, view: View, fighters: Fighter[]) {
     const me = this.me();
+    if (this.asked > 0) {
+      this.asked -= dt;
+      if (this.locked || !this.target || this.asked <= 0) {
+        this.asked = 1;
+        this.fire();
+      }
+    }
     this.wait -= dt;
     this.flareWait -= dt;
     this.armed -= dt;

@@ -190,6 +190,9 @@ export const CONFIG = {
     // between buildings the seeker takes a wall for its target:
     cityMiss: [0.4, 0.8], // chance of that, hovering and at 30 m/s or more
     cityLook: 110, // decided this close to the target (m)
+    // your own rockets are better than theirs: times the turn rate, the guidance error, the
+    // chance to take a wall for the target, and the chance to fall for flares
+    yours: { turn: 2.5, wander: 0.1, city: 0.5, flares: 0.25 },
     losesSight: 0.15, // hidden behind something this long (s): it has lost you
     life: 7.5,
     fuse: 2.0, // goes off this close to its target (m)

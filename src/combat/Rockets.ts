@@ -166,7 +166,7 @@ export class Rockets {
     }
     if (near < 2 || !walls.length) return;
     const quick = Math.min(1, t.player.speed / 30);
-    if (Math.random() < R.cityMiss[0] + (R.cityMiss[1] - R.cityMiss[0]) * quick) r.target = walls[Math.floor(Math.random() * walls.length)];
+    if (Math.random() < (R.cityMiss[0] + (R.cityMiss[1] - R.cityMiss[0]) * quick) * (r.owner.hero ? R.yours.city : 1)) r.target = walls[Math.floor(Math.random() * walls.length)];
   }
 
   /** Where it is steering for. */
@@ -183,7 +183,7 @@ export class Rockets {
       const time = Math.min(1.6, out.distanceTo(r.pos) / Math.max(60, r.speed));
       out.addScaledVector(t.player.vel, time * 0.85);
       // never quite on: the faster you fly, the further off
-      const off = Math.min(R.maxWander, t.player.speed * R.wander) * SPECS[r.kind].wander;
+      const off = Math.min(R.maxWander, t.player.speed * R.wander) * SPECS[r.kind].wander * (r.owner.hero ? R.yours.wander : 1);
       const a = r.age * 1.3 + r.phase;
       out.x += Math.sin(a) * off;
       out.y += Math.sin(a * 1.4 + r.phase * 2) * off * 0.7;
@@ -215,7 +215,7 @@ export class Rockets {
       if (f.pos.distanceTo(r.pos) < CONFIG.flares.range && _v.subVectors(f.pos, r.pos).normalize().dot(r.dir) > 0.2 && (!fresh || Math.random() < 0.4)) fresh = f;
     }
     // (one roll per charge, not per flare)
-    if (fresh && Math.random() < CONFIG.flares.chance) r.target = fresh;
+    if (fresh && Math.random() < CONFIG.flares.chance * (r.owner.hero ? R.yours.flares : 1)) r.target = fresh;
   }
 
   /** The dart's one look: straight at where its target will be. */
@@ -299,7 +299,7 @@ export class Rockets {
         _w.crossVectors(_u, _v);
         const a = r.age * 7 + r.phase;
         _v.addScaledVector(_u, Math.cos(a) * wide).addScaledVector(_w, Math.sin(a) * wide).normalize();
-        turnToward(r.dir, _v, S.turn * dt);
+        turnToward(r.dir, _v, S.turn * (r.owner.hero ? R.yours.turn : 1) * dt);
       }
       r.vel.copy(r.dir).multiplyScalar(r.speed);
     }

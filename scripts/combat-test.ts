@@ -229,6 +229,71 @@ if (part('kinds')) {
   CONFIG.bots.level = 3;
 }
 
+// ---------------------------------------------------------------- your lock, on real drones that dodge
+if (part('lock')) {
+  CONFIG.bots.level = 3;
+  const layout = generateCity();
+  const city = buildCityCollision(layout);
+  const mid = layout.blocks[Math.floor(layout.blocks.length / 2)];
+  const street = mid.maxX + CONFIG.city.streetWidth / 2;
+  /** you hover and keep the crosshair on one drone (a quarter second behind), firing whenever it is locked */
+  const duel = (world: World, at: THREE.Vector3, secs: number) => {
+    const a = arena(world, 4, at.clone());
+    a.player.launch(at.clone(), new THREE.Vector3(0, 0, -1));
+    a.player.step = () => {
+      // (nothing knocks you over here)
+      a.player.state = 'hover';
+      a.player.pos.copy(at);
+      a.player.vel.set(0, 0, 0);
+    };
+    const w = a.fight.hero.weapons;
+    const aim = at.clone().add(new THREE.Vector3(0, 0, -100));
+    let on: (typeof a.fight.drones)[number] | null = null;
+    let looked = 0;
+    let right = 0;
+    let wrong = 0;
+    let fired = 0;
+    let hit = 0;
+    a.fight.onLaunch = (_at, _d, by) => by.hero && fired++;
+    a.fight.onBlast = (p, _n, by) => by.hero && a.fight.drones.some((d) => d.alive && d.player.pos.distanceTo(p) < 7) && hit++;
+    for (let i = 0; i < secs / dt; i++) {
+      if (!on || !on.alive || on.player.pos.distanceTo(at) > 240) {
+        on = a.fight.drones.filter((d) => d.alive && d.player.pos.distanceTo(at) < 240).sort((p, q) => p.player.pos.distanceTo(at) - q.player.pos.distanceTo(at))[0] ?? null;
+      }
+      if (on) {
+        aim.lerp(on.player.pos, 1 - Math.exp(-dt / 0.25));
+        looked++;
+        if (w.locked) w.target === on ? right++ : wrong++;
+        if (w.locked && w.loaded >= 2 && i % 12 === 0) a.keys.pressed.add('KeyQ');
+      }
+      a.step(aim);
+    }
+    return { right: right / looked, wrong: wrong / looked, fired, hit: hit / Math.max(1, fired) };
+  };
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const say = (r: ReturnType<typeof duel>) => `locked on the one you look at ${pct(r.right)} of the time, on another ${pct(r.wrong)}; ${pct(r.hit)} of ${r.fired} rockets hit`;
+  const open = duel(empty(), new THREE.Vector3(0, 150, 0), 150);
+  const town = duel(city, new THREE.Vector3(street, 45, 150), 150);
+  check('in the open your lock holds and about half your rockets hit or more', open.right > 0.6 && open.wrong < 0.1 && open.hit > 0.38, say(open));
+  check('between buildings a good part of them hit, not all', town.wrong < 0.1 && town.hit > 0.22 && town.hit < 0.8, say(town));
+}
+
+if (part('lock')) {
+  // fire pressed before the seeker is done: they wait for it, then go for him
+  const a = arena(empty(), 1);
+  a.player.launch(new THREE.Vector3(0, 60, 0), new THREE.Vector3(0, 0, -20));
+  const at = new THREE.Vector3(20, 70, -150);
+  const d = still(a, 0, at);
+  const w = a.fight.hero.weapons;
+  for (let i = 0; i < 3 / dt && w.lock < 0.4; i++) a.step(at);
+  const early = w.lock;
+  const guided: boolean[] = [];
+  a.fight.onLaunch = (_at, _d, by) => by.hero && guided.push(a.fight.rockets.live.at(-1)!.target === d);
+  a.keys.pressed.add('KeyQ');
+  for (let i = 0; i < 2 / dt; i++) a.step(at);
+  check('rockets fired a moment too early wait for the lock', early < 1 && guided.length === 2 && guided.every(Boolean), `pressed at ${Math.round(early * 100)}%, ${guided.length} rockets, ${guided.filter(Boolean).length} guided`);
+}
+
 // ---------------------------------------------------------------- 3. flares
 if (part('flares')) {
   const hits = (flares: boolean) => {
