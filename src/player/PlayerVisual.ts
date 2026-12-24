@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ThrustPlume } from '../fx/Exhaust';
+import type { Glows } from '../fx/Glows';
 import { CONFIG } from '../config';
 import { BODY_CENTER, type Player } from './Player';
 import { J } from './Ragdoll';
@@ -45,6 +46,7 @@ const AXIS_X = new THREE.Vector3(1, 0, 0);
 const DOWN_Y = new THREE.Vector3(0, -1, 0);
 const _v = new THREE.Vector3();
 const _center = new THREE.Vector3();
+const _shine = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _rollQ = new THREE.Quaternion();
 const _leanQ = new THREE.Quaternion();
@@ -272,7 +274,6 @@ export class PlayerVisual {
   readonly zoneRoots: THREE.Object3D[] = [];
   /** thruster metal temperature 0..1 (heats under hard thrust, cools slowly) */
   private heat = 0;
-  private glowLight: THREE.PointLight | null = null;
   private runPhase = 0;
   private time = 0;
 
@@ -335,11 +336,7 @@ export class PlayerVisual {
   private wasRagdoll = false;
   private head!: THREE.Object3D;
 
-  /**
-   * light: the jets light up what's around. Only the hero's do: every light costs every
-   * surface in the city a little.
-   */
-  constructor(scene: THREE.Scene, light = true) {
+  constructor(scene: THREE.Scene) {
     const M = (this.M = makeHeroMaterials(this.damage));
     const joint = (obj: THREE.Object3D, k: number, zeta: number) => {
       const j = new Joint(obj, k, zeta);
@@ -474,12 +471,6 @@ export class PlayerVisual {
     this.air = new AirMotion(rig);
     this.idle = new Idle(rig);
 
-    if (light) {
-      this.glowLight = new THREE.PointLight(0x9fdcff, 0, 9, 2);
-      // not inside root, which is hidden when he goes limp: a light coming or going makes every
-      // material in the game rebuild its shader, a freeze of seconds
-      scene.add(this.glowLight);
-    }
     scene.add(this.root);
 
     pelvisObj.add(buildFlareRacks(M));
@@ -761,7 +752,6 @@ export class PlayerVisual {
       this.launcherOut = 0;
       this.handling.reset();
       for (const n of this.nozzles) n.active = false;
-      if (this.glowLight) this.glowLight.intensity = 0;
       this.hasLastVel = false;
       // knocked out: the suit's lights stutter
       const flick = Math.sin(this.time * 23) + Math.sin(this.time * 7.3) > 0.9 ? 0.05 : 0.45 + Math.random() * 0.25;
@@ -1692,10 +1682,16 @@ export class PlayerVisual {
       const power = (0.55 + a * 0.4) * flicker;
       n.plume.set(len, power, player.boosting ? 1 : 0, width, this.time);
     }
-    // the jets light up the suit and the ground, flickering with them
-    if (!this.glowLight) return;
-    this.glowLight.position.set(0, -1, 0).applyQuaternion(this.root.quaternion).add(this.root.position);
-    this.glowLight.intensity = on ? (2 + a * 4) * (0.9 + Math.random() * 0.2) : 0;
+  }
+
+  /** The light of the jets on the suit and whatever is near, flickering with them. */
+  shine(glows: Glows, r: number, g: number, b: number) {
+    let lit = 0;
+    for (const n of this.nozzles) if (n.active) lit++;
+    if (!lit) return;
+    const k = Math.min(1, 0.45 + this.flameAmount * 0.35) * (0.88 + Math.random() * 0.12) * Math.min(1, lit / 2);
+    _shine.set(0, -1.1, 0).applyQuaternion(this.root.quaternion).add(this.root.position);
+    glows.lamp(_shine, r * k, g * k, b * k, 9 + this.flameAmount * 3);
   }
 
   // ---------------------------------------------------------------- ragdoll

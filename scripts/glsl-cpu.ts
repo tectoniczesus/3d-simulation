@@ -156,6 +156,7 @@ export function compileGLSL(src: string, given: Record<string, string> = {}): Re
     }
     // pipeline functions: checked for their types only
     if (name === 'fwidth' && args.length === 1 && (ts === 'float' || /^vec\d$/.test(ts))) return { t: ts, js: `$.fwidth(${js})` };
+    if (name === 'texture' && ts === 'sampler2D, vec2') return { t: 'vec4', js: `$.texture(${js})` };
     if (name === 'texelFetch' && ts === 'sampler2D, ivec2, int') return { t: 'vec4', js: `$.texelFetch(${js})` };
     if (name === 'sRGBTransferOETF' && ts === 'vec4') return { t: 'vec4', js: `$.oetf(${js})` };
     if (name === 'inverseTransformDirection' && ts === 'vec3, mat4') return { t: 'vec3', js: `$.itd(${js})` };

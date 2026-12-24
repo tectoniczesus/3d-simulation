@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Glows } from './Glows';
 import type { World } from '../world/Collision';
 import { SMOOTH } from '../style/Style';
 
@@ -362,15 +363,16 @@ export class Shockwave {
 }
 
 // ------------------------------------------------------------------------------------------
-/** Bright flash ball + a real light at blast impacts. */
+const _glow = new THREE.Vector3();
+/** Bright flash ball at blast impacts (the light it throws: Glows.ts). */
 export class ImpactFlashes {
   private items: { mesh: THREE.Mesh | THREE.Sprite; t: number; size: number }[] = [];
-  private light: THREE.PointLight;
-  private lightT = 99;
-  private lightPower = 0;
   private readonly dur = SOFT ? 0.2 : 0.5; // (soft: the fireball takes over)
 
-  constructor(scene: THREE.Scene) {
+  constructor(
+    scene: THREE.Scene,
+    private glows?: Glows,
+  ) {
     const geo = new THREE.SphereGeometry(1, 16, 12);
     for (let i = 0; i < 4; i++) {
       const mesh = SOFT
@@ -380,19 +382,17 @@ export class ImpactFlashes {
       scene.add(mesh);
       this.items.push({ mesh, t: 99, size: 1 });
     }
-    this.light = new THREE.PointLight(0xffa860, 0, 30, 2);
-    scene.add(this.light);
   }
 
-  trigger(pos: THREE.Vector3, power: number) {
+  /** blue: electric, not fire */
+  trigger(pos: THREE.Vector3, power: number, blue = false) {
+    if (blue) this.glows?.flash(pos, 1.1, 2.2, 3.4, 12 + power * 18, 0.45);
+    else this.glows?.flash(_glow.copy(pos).setY(pos.y + 1 + power * 2.5), 3.6, 1.75, 0.6, 9 + power * 25, 0.3 + power * 0.75);
     const it = this.items.reduce((a, b) => (a.t > b.t ? a : b));
     it.mesh.position.copy(pos);
     it.t = 0;
     it.size = 0.8 + power * 2.6;
     it.mesh.visible = true;
-    this.light.position.copy(pos);
-    this.lightT = 0;
-    this.lightPower = 30 + power * 120;
   }
 
   update(dt: number) {
@@ -407,8 +407,6 @@ export class ImpactFlashes {
       (it.mesh.material as THREE.MeshBasicMaterial).opacity = SOFT ? (1 - k) ** 2 : 1 - k;
       (it.mesh.material as THREE.MeshBasicMaterial).color.copy(burst(1 - k)).multiplyScalar(SOFT ? 2 : 1);
     }
-    this.lightT += dt;
-    this.light.intensity = this.lightT < 0.35 ? this.lightPower * (1 - this.lightT / 0.35) : 0;
   }
 }
 

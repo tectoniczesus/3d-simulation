@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { col, G_CORE } from '../style/glsl';
+import type { Glows } from './Glows';
 
 const VERT = /* glsl */ `
 attribute vec3 aStart;
@@ -76,6 +77,7 @@ export class Fireballs {
   constructor(
     scene: THREE.Scene,
     private max = 160,
+    private glows?: Glows,
   ) {
     const MAX = max;
     this.start = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
@@ -128,6 +130,7 @@ export class Fireballs {
 
   /** the flash at the palm (of someone moving that fast) */
   muzzle(at: THREE.Vector3, dir: THREE.Vector3, power: number, vel?: THREE.Vector3) {
+    this.glows?.flash(at, 2, 1.5, 1, 4 + power * 9, 0.13);
     for (let i = 0; i < 3; i++) {
       const f = 4 + i * 6;
       this.puff(at, dir.x * f + (vel?.x ?? 0), dir.y * f + (vel?.y ?? 0), dir.z * f + (vel?.z ?? 0), 0, 0.12 + i * 0.04, 0.5 + power * 0.9 - i * 0.12, 1);

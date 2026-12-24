@@ -157,7 +157,7 @@ export class Combat {
   private build(scene: THREE.Scene, i: number) {
     const player = new Player(this.world, new THREE.Vector3(0, 300, 0));
     player.quick = B.speed;
-    const visual = new PlayerVisual(scene, false);
+    const visual = new PlayerVisual(scene);
     visual.applyLoadout({ ...DEFAULT_LOADOUT, armor: i % 2 ? 'standard' : 'heavy', pack: 'booster', wings: i % 2 === 1 });
     visual.applyLivery(LIVERY[i % LIVERY.length]);
     const damage = new SuitDamage(this.world, visual, () => 0.8);

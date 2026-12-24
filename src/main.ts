@@ -18,6 +18,7 @@ import { addBridgeCollision, buildBridge } from './world/Bridge';
 import { WASH } from './world/Props';
 import { ALARM, blastFrom, SOUND, stepBlasts } from './world/Blasts';
 import { Litter } from './fx/Litter';
+import { Glows } from './fx/Glows';
 import { applyLoadout, damageTaken, loadLoadout, saveLoadout } from './player/Loadout';
 import { SuitDamage } from './player/SuitDamage';
 import { DamagePanel } from './ui/DamagePanel';
@@ -181,8 +182,9 @@ const contrails = visual.nozzles.map((n) => new Contrail(scene, n.hand === 0 ? 0
 const droneTrails = fight.drones.map(() => new Contrail(scene, 0.34));
 const vapor = new VaporCone(scene);
 const shockwaves = new Shockwave(scene);
-const flashes = new ImpactFlashes(scene);
-const fireballs = SMOOTH ? new Fireballs(scene) : null;
+const glows = new Glows();
+const flashes = new ImpactFlashes(scene, glows);
+const fireballs = SMOOTH ? new Fireballs(scene, 160, glows) : null;
 const debris = new Debris(scene, world);
 const shards = new Shards(scene, world);
 const streaks = new Streaks(scene);
@@ -495,6 +497,7 @@ fight.guns.onFire = (kind, by, at, dir) => {
     const rays = fight.guns.rays;
     rays.flash(at, dir, 0.42 + Math.random() * 0.25, FLAME, by.player.vel);
     rays.flash(at, dir, 0.22, FLAME, by.player.vel, 1.6);
+    glows.flash(at, 2, 1, 0.35, 8, 0.06);
     if (far > 40) return;
     const v = by.player.vel;
     fireballs?.puff(at, v.x + dir.x * 4, v.y + dir.y * 4 + 0.5, v.z + dir.z * 4, 0.02, 0.4, 0.3, 0.1);
@@ -544,7 +547,7 @@ fight.onShock = (at) => {
     cam.shake(30 / (1 + d / 20));
   });
   wave(at, 0.7);
-  flashes.trigger(at, 0.8);
+  flashes.trigger(at, 0.8, true);
   shockwaves.trigger(at, _d.set(0, 1, 0), CONFIG.arms.shock.radius, 0.45);
   streaks.emit(at, _v.set(0, 3, 0), 70, 34, 0.2, 0.7);
   people.scare(at, 45, 5);
@@ -946,8 +949,12 @@ function frame(now: number) {
   skyDome.update(camera.position, performance.now() / 1000);
   // (not on the very first frame: three only knows how many lights there are after it, and
   // would build the shadows' shaders for none)
+  shine();
+  glows.update(fdt, camera.position);
   if (frames++ === 1) warmUp();
   place();
+  // (a breath of it from fast flight on, more at the speed of sound)
+  pixels.rush = paused ? 0 : THREE.MathUtils.smoothstep(speed, 70, 260);
   pixels.render(renderer, scene, camera);
   // behind the start menu: cut the cars and lights into their pieces, ready for the first crash
   if (paused && ++idle % 6 === 0) prepareNext();
@@ -961,6 +968,16 @@ function place() {
 }
 let frames = 0;
 let idle = 0;
+/** everything that burns throws its light around: jets, rocket motors, flares, burning wrecks */
+function shine() {
+  visual.shine(glows, 0.75, 1.15, 1.5);
+  for (const d of fight.drones) {
+    if (d.alive) d.visual.shine(glows, 1.5, 0.75, 0.4);
+    else if (!d.visual.suit.gone && d.downTime < 4) glows.lamp(_center.copy(d.player.pos).setY(d.player.pos.y + BODY_CENTER), 1.7, 0.75, 0.25, 9);
+  }
+  for (const r of fight.rockets.live) if (r.speed > 0) glows.lamp(r.pos, 2.2, 1.1, 0.4, 11);
+  for (const f of fight.flares.live) glows.lamp(f.pos, 1.8, 1.3, 0.75, 12);
+}
 /** Draws everything once, hidden effects too, so nothing has to be built in the middle of a crash. */
 function warmUp() {
   const was: [THREE.Object3D, boolean, boolean][] = [];

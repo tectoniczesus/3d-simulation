@@ -13,8 +13,10 @@ import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { CONFIG } from '../config';
+import { G_GLOW } from '../fx/Glows';
 import { SHATTER_N, type CityLayout, type buildCityMeshes } from '../world/City';
 import { WAKE_N } from '../world/Ocean';
+import { Air } from './Air';
 import { districtAt, rnd, styleBuilding } from './districts';
 import { col, G_CORE, G_FACADE, G_GRADE, G_POOLS, G_SKY, G_STREET } from './glsl';
 import { G_METAL } from './metal';
@@ -32,6 +34,15 @@ function swap(src: string, find: string, put: string) {
   return src.replace(find, () => put);
 }
 
+/** light besides the sun's own: clouds passing in front of it (1 = clear), and what burns nearby */
+export const G_LIGHT = /* glsl */ `${G_GLOW}
+float pClouds(vec3 w) {
+  vec2 p = (w.xz - ${SUN}.xz / ${SUN}.y * w.y) * 0.0046 + uDrift;
+  float c = pNoise(p) * 0.68 + pNoise(p * 2.7 + 7.3) * 0.32;
+  return 1.0 - 0.72 * smoothstep(0.52, 0.66, c);
+}
+`;
+
 let installed = false;
 export function installPainterlyShaders() {
   if (installed) return;
@@ -41,6 +52,7 @@ export function installPainterlyShaders() {
 
   // lighting: only add up how much sun reaches the surface (N.L x shadow)...
   C.lights_physical_pars_fragment += /* glsl */ `
+${G_LIGHT}
 void RE_Direct_Toon(const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
   reflectedLight.directDiffuse += saturate(dot(geometryNormal, directLight.direction)) * directLight.color;
 }
@@ -63,16 +75,19 @@ void RE_IndirectSpecular_Toon(const in vec3 radiance, const in vec3 irradiance, 
 {
   float tBayer = pBayer(gl_FragCoord.xy);
   vec3 tN = inverseTransformDirection(normal, viewMatrix);
-  outgoingLight = pToon(diffuseColor.rgb, reflectedLight.directDiffuse.g, tN, float(TOON_BANDS), tBayer);
+  vec3 tW = cameraPosition + inverseTransformDirection(-vViewPosition, viewMatrix) * length(vViewPosition);
+  float tSun = reflectedLight.directDiffuse.g;
+  if (tSun > 0.05) tSun *= pClouds(tW);
+  outgoingLight = pToon(diffuseColor.rgb, tSun, tN, float(TOON_BANDS), tBayer);
   ${SMOOTH ? `vec3 tV = inverseTransformDirection(normalize(vViewPosition), viewMatrix);
-  if (metalnessFactor > 0.2) outgoingLight = pMetal(outgoingLight, diffuseColor.rgb, tN, tV, reflectedLight.directDiffuse.g, metalnessFactor, roughnessFactor);` : ''}
+  if (metalnessFactor > 0.2) outgoingLight = pMetal(outgoingLight, diffuseColor.rgb, tN, tV, tSun, metalnessFactor, roughnessFactor);` : ''}
   #ifdef TOON_RIM
     // a thin warm edge of light on the hero
     float tRim = 1.0 - saturate(dot(normal, normalize(vViewPosition)));
     ${SMOOTH ? `outgoingLight += ${col(PAL.sun)} * smoothstep(0.55, 0.95, tRim) * smoothstep(-0.5, 0.3, dot(tN, ${SUN})) * 0.55;` : `if (tRim > 0.62 && dot(tN, ${SUN}) > -0.35) outgoingLight = mix(outgoingLight, ${col(PAL.sun)}, 0.6);`}
   #endif
   // (full resolution: lights go brighter than any surface can, which is what blooms)
-  ${SMOOTH ? 'outgoingLight = min(outgoingLight, vec3(0.92)) + min(totalEmissiveRadiance, vec3(1.0)) * 1.5;' : 'outgoingLight += min(totalEmissiveRadiance, vec3(1.0));'}
+  ${SMOOTH ? 'outgoingLight = min(outgoingLight, vec3(0.92)) + min(totalEmissiveRadiance, vec3(1.0)) * 1.5;\n  if (uGlowN > 0) outgoingLight = min(outgoingLight + pGlows(tW, tN, diffuseColor.rgb) * (1.0 - 0.8 * smoothstep(0.35, 0.95, outgoingLight.g)), max(outgoingLight, vec3(1.04)));' : 'outgoingLight += min(totalEmissiveRadiance, vec3(1.0));'}
 }
 #endif
 ${SMOOTH ? '' : `#ifndef OPAQUE
@@ -340,19 +355,40 @@ export class PixelPipeline {
     magFilter: THREE.NearestFilter,
     generateMipmaps: false,
     samples: SMOOTH ? 4 : 0, // smooth edges only at full resolution; big pixels stay crisp
+    depthTexture: SMOOTH ? new THREE.DepthTexture(480, 270, THREE.UnsignedIntType) : null,
   });
+  /** soft shadow in corners, rays of the sun */
+  private air = SMOOTH ? new Air(this.target.depthTexture!) : null;
+  /** 0..1: the edges of the picture streak past at great speed */
+  rush = 0;
   /** glow around lights, at full resolution only (big pixels stay flat) */
   private bloom = SMOOTH ? new UnrealBloomPass(new THREE.Vector2(480, 270), BLOOM.strength, BLOOM.radius, BLOOM.threshold) : null;
   private copy = new THREE.ShaderMaterial({
-    uniforms: { tPicture: { value: this.target.texture }, uScale: { value: 4 }, uSize: { value: new THREE.Vector2(480, 270) } },
+    uniforms: { tPicture: { value: this.target.texture }, uScale: { value: 4 }, uSize: { value: new THREE.Vector2(480, 270) }, tCorners: { value: this.air?.corners }, tRays: { value: this.air?.rays }, uAir: { value: this.air?.amount }, uRush: { value: 0 } },
     vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: /* glsl */ `
       uniform sampler2D tPicture;
       uniform float uScale;
       uniform vec2 uSize;
+      uniform sampler2D tCorners;
+      uniform sampler2D tRays;
+      uniform vec2 uAir;
+      uniform float uRush;
       ${SMOOTH ? G_GRADE : ''}
       void main() {
         vec3 c = texelFetch(tPicture, ivec2(gl_FragCoord.xy / uScale), 0).rgb;
+        ${SMOOTH ? `vec2 uv = gl_FragCoord.xy / uSize;
+        vec2 out2 = (uv - 0.5) * vec2(1.0, 0.8);
+        float edge = uRush * smoothstep(0.2, 0.62, length(out2));
+        if (edge > 0.01) {
+          for (int i = 1; i < 7; i++) c += texelFetch(tPicture, ivec2((uv - (uv - 0.5) * edge * float(i) * 0.011) * uSize), 0).rgb;
+          c /= 7.0;
+        }
+        // where things meet the light fades to dusk (what shines by itself doesn't)
+        vec2 near = texture(tCorners, uv).rg;
+        float shut = near.r * uAir.x * (1.0 - smoothstep(0.85, 1.15, max(c.r, max(c.g, c.b))));
+        c *= mix(vec3(1.0), vec3(0.4, 0.34, 0.5), shut);
+        if (uAir.y > 0.0) c += ${col(0xffbe82)} * texture(tRays, uv).r * uAir.y * (1.0 - 0.6 * clamp(c.g, 0.0, 1.0)) * (0.12 + 0.88 * smoothstep(8.0, 220.0, near.g)); // (the more air there is in between, the more of it glows)` : ''}
         ${SMOOTH ? 'c = pGrade(c, gl_FragCoord.xy / uSize);' : ''}
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
         ${SMOOTH ? 'gl_FragColor = sRGBTransferOETF(gl_FragColor);' : '#include <colorspace_fragment>'}
@@ -393,6 +429,7 @@ export class PixelPipeline {
     this.target.setSize(g.width, g.height);
     this.copy.uniforms.uScale.value = g.scale;
     this.copy.uniforms.uSize.value.copy(buf);
+    this.air?.setSize(g.width, g.height);
     this.bloom?.setSize(g.width, g.height);
     this.finished?.setSize(g.width, g.height);
     this.fxaa?.uniforms.resolution.value.set(1 / g.width, 1 / g.height);
@@ -407,9 +444,15 @@ export class PixelPipeline {
     });
   }
 
-  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
+  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     renderer.setRenderTarget(this.target);
     renderer.render(scene, camera);
+    this.air?.render(camera, (m, to) => {
+      this.quad.material = m;
+      renderer.setRenderTarget(to);
+      renderer.render(this.screen, this.screenCam);
+    });
+    this.copy.uniforms.uRush.value = this.rush;
     this.bloom?.render(renderer, this.target, this.target, 0, false);
     // (the copy converts to screen colours itself, so it can go to a target first)
     this.quad.material = this.copy;

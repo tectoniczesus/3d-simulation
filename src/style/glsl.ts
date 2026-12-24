@@ -250,6 +250,52 @@ vec3 pRoof(vec3 w, vec3 c, vec3 s, float style, float dist, float seed, vec3 bas
   return edge < 0.9 ? mix(r, pTrim(dist), 0.55) : r;
 }
 /*
+ * A lit room behind a pane, seen the way a real one would be: it shifts as you fly past.
+ * p: where the pane is looked through (m from the room's lower left corner), size: of the room,
+ * d: the way you look (along the wall, up, into the room), r: which room.
+ */
+vec3 pRoom(vec2 p, vec3 size, vec3 d, float r, bool shop) {
+  float tx = (d.x > 0.0 ? size.x - p.x : p.x) / max(abs(d.x), 0.001);
+  float ty = (d.y > 0.0 ? size.y - p.y : p.y) / max(abs(d.y), 0.001);
+  float tz = size.z / max(d.z, 0.001);
+  float t = min(tz, min(tx, ty));
+  vec3 at = vec3(p, 0.0) + d * t;
+  float r2 = fract(r * 53.3);
+  float r3 = fract(r * 211.7);
+  vec3 paint = r2 < 0.3 ? vec3(1.0, 0.64, 0.3) : r2 < 0.55 ? vec3(1.0, 0.74, 0.42) : r2 < 0.8 ? vec3(1.0, 0.56, 0.32) : vec3(0.92, 0.76, 0.5);
+  vec3 c = paint * 0.6;
+  if (t >= tz) {
+    // the far wall: a door or a picture on it
+    c = paint * 0.8;
+    float dx = abs(at.x - size.x * (0.25 + 0.5 * r3));
+    if (r2 > 0.5) { if (dx < 0.45 && at.y < 2.1) c = vec3(0.42, 0.24, 0.17); }
+    else if (dx < 0.55 && abs(at.y - 1.75) < 0.38) c = mix(vec3(0.75, 0.3, 0.2), vec3(0.25, 0.4, 0.5), r3);
+  } else if (t >= ty) c = d.y > 0.0 ? vec3(1.0, 0.88, 0.7) : vec3(0.46, 0.27, 0.18);
+  // the lamp under the ceiling lights what is near it
+  vec3 to = at - vec3(size.x * 0.5, size.y - 0.5, size.z * 0.5);
+  c *= 0.55 + 0.62 / (1.0 + dot(to, to) * 0.22);
+  // halfway in: furniture (shelves in a shop), and now and then someone standing there
+  float tm = size.z * (0.4 + 0.3 * r3) / max(d.z, 0.001);
+  if (tm < t) {
+    vec2 q = p + d.xy * tm;
+    float wide = shop ? 0.9 : 1.15;
+    float col1 = floor(q.x / wide);
+    float tall = pHash(vec2(col1, r * 91.0));
+    float high = shop ? 0.7 + 1.1 * tall : (tall > 0.45 ? 0.45 + 0.6 * tall : 0.0);
+    if (q.y < high && fract(q.x / wide) > 0.06) {
+      c = mix(vec3(0.4, 0.2, 0.15), vec3(0.5, 0.36, 0.3), fract(tall * 7.0));
+      if (shop && fract(q.y / 0.42) > 0.16) c = mix(c, vec3(0.95, 0.6, 0.3), step(0.4, pHash(vec2(floor(q.x / 0.22), floor(q.y / 0.42) + r * 37.0))) * 0.75);
+    }
+    float who = fract(r * 17.9);
+    if (who > (shop ? 0.35 : 0.68)) {
+      vec2 b = vec2(q.x - size.x * (0.2 + 0.6 * fract(r * 77.1)), q.y);
+      if (length(b - vec2(0.0, 1.62)) < 0.14) c = vec3(0.34, 0.18, 0.15);
+      else if (abs(b.x) < 0.24 - 0.09 * smoothstep(0.8, 0.0, b.y) - 0.1 * smoothstep(1.3, 1.5, b.y) && b.y < 1.5) c = mix(vec3(0.22, 0.17, 0.3), vec3(0.5, 0.17, 0.15), fract(r * 29.0));
+    }
+  }
+  return c;
+}
+/*
  * w: world position, n: normal, c: centre of the box's base, s: its size.
  * info: style, district, seed, broken (1 = this pane was shattered).
  * view: direction from the camera to this point.
@@ -274,6 +320,8 @@ vec3 pFacade(vec3 w, vec3 n, vec3 c, vec3 s, vec4 info, vec3 base, vec3 fw, vec3
   vec3 trim = pTrim(dist);
   vec3 paneD = pPaneDark(dist);
   vec3 paneL = pPaneLight(dist);
+  // the way you look, as a room behind this wall has it
+  vec3 look = vec3(alongZ ? view.z : view.x, view.y, max(-dot(view, n), 0.02));
 
   // --- the wall: a few big painted shapes
   vec3 wall = base;
@@ -328,6 +376,8 @@ vec3 pFacade(vec3 w, vec3 n, vec3 c, vec3 s, vec4 info, vec3 base, vec3 fw, vec3
     if (x > 0.55 && x < sw - 0.55 && h > 0.6 && h < 2.75 && r > 0.3) {
       if (r > 0.52) {
         glow = mix(${col(PAL.neonOrange)}, ${col(PAL.window)}, pCut(h, 1.35, 1.1, b));
+        float open = rich ? 1.0 - smoothstep(0.05, 0.11, mp) : 0.0;
+        if (open > 0.0) glow = mix(glow, pRoom(vec2(x, h), vec3(sw, 3.7, 5.0), look, fract(r * 7.7 + seed), true) * vec3(1.2, 0.98, 0.72), open);
         // goods in the window, and a bar across it
         if (rich && h < 1.0 + 0.55 * pHash(vec2(floor(x / 0.55), sid + seed))) glow *= vec3(0.62, 0.42, 0.4);
         if (rich && (abs(h - 2.25) < 0.05 || abs(fract(x / 1.6) - 0.5) < 0.03)) glow *= 0.35;
@@ -387,6 +437,8 @@ vec3 pFacade(vec3 w, vec3 n, vec3 c, vec3 s, vec4 info, vec3 base, vec3 fw, vec3
       if (rich) {
         // every room its own lamp: warmer, paler or dimmer, some with curtains or a shelf
         float r3 = fract(r * 91.7);
+        float open = smoothstep(18.0, 34.0, px);
+        if (open > 0.0) glow = mix(glow, pRoom(q * g, vec3(g, 4.5), look, fract(r * 131.0), false) * vec3(1.25, 1.02, 0.74), open);
         glow *= mix(vec3(1.0, 0.78, 0.6), vec3(1.0, 1.05, 1.2), r3) * (0.62 + 0.5 * fract(r * 37.1));
         vec2 e = (q - lo) / (hi - lo);
         if (px > 7.0 && !curtain) {

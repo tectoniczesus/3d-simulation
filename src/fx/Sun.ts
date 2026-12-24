@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { CONFIG } from '../config';
+import { GLOW } from './Glows';
 import { SMOOTH, SUNSET_DIR } from '../style/Style';
 
 /** Direction toward the sun: low, for long shadows and to catch it in view while flying. */
@@ -139,6 +140,7 @@ export class Sun {
           const csmHook = m.onBeforeCompile;
           m.onBeforeCompile = (shader, renderer) => {
             prev.call(m, shader, renderer);
+            Object.assign(shader.uniforms, GLOW); // (light from jets and fire)
             csmHook.call(m, shader, renderer);
           };
         }

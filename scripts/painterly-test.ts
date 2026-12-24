@@ -9,7 +9,7 @@ import { PlayerVisual } from '../src/player/PlayerVisual';
 import { Sun } from '../src/fx/Sun';
 import { GasParticles, ThrustPlume } from '../src/fx/Exhaust';
 import { Debris, ImpactFlashes, Particles } from '../src/fx/Effects';
-import { installPainterlyShaders, PainterlySky, pixelGrid, PixelPipeline, restyleCity, restyleLayout } from '../src/style/Painterly';
+import { G_LIGHT, installPainterlyShaders, PainterlySky, pixelGrid, PixelPipeline, restyleCity, restyleLayout } from '../src/style/Painterly';
 import { G_CORE as CORE, G_FACADE } from '../src/style/glsl';
 import { G_METAL } from '../src/style/metal';
 import { restyleHero } from '../src/style/hero';
@@ -122,7 +122,7 @@ for (const [name, defs] of [
   ['light bands, hero', { STANDARD: '', OPAQUE: '', TOON_BANDS: '3', TOON_RIM: '' }],
   ['dithered transparency', {}],
 ] as [string, Record<string, string>][])
-  tryCompile(name, `${G_CORE}\nvoid main() {\n${preprocess(opaque, defs)}\n}`, { ...lit, sunLit: 'const vec3' });
+  tryCompile(name, `${G_CORE}\n${G_LIGHT}\nvoid main() {\n${preprocess(opaque, defs)}\n}`, { ...lit, sunLit: 'const vec3' });
 for (const [name, defs] of [['haze', { USE_FOG: '' }], ['haze, city', { USE_FOG: '', STANDARD: '' }]] as [string, Record<string, string>][])
   tryCompile(name, `${G_CORE}\nvoid main() {\n${preprocess(THREE.ShaderChunk.fog_fragment, defs)}\n}`, { vFogDepth: 'const float', vViewPosition: 'const vec3' });
 // (these include G_CORE themselves)
