@@ -514,7 +514,25 @@ if (part('arms')) {
 }
 
 // ---------------------------------------------------------------- drones against each other
+if (part('gang')) {
+  // all of them are after you, whatever happens
+  CONFIG.bots.level = 3;
+  const a = arena(empty(), CONFIG.bots.count, new THREE.Vector3(0, 150, 0));
+  a.player.launch(new THREE.Vector3(0, 150, 0), new THREE.Vector3(0, 0, -5));
+  let astray = 0;
+  let hurt = 0;
+  let shot = 0;
+  a.fight.onHurt = () => hurt++;
+  a.fight.onDestroyed = (_d, _at, _left, who) => who && !who.hero && shot++;
+  for (let i = 0; i < 90 / dt; i++) {
+    if (!a.player.powered && i % 60 === 0) a.keys.pressed.add('Space');
+    a.step(new THREE.Vector3(0, 150, -300));
+    for (const d of a.fight.drones) if (d.alive && (!d.foe?.hero || (d.weapons.target && !d.weapons.target.hero))) astray++;
+  }
+  check('all the drones attack you, never each other', astray === 0 && hurt > 40, `you were hit ${hurt} times in 90 s, ${shot} drones lost to a stray shot`);
+}
 if (part('feud')) {
+  CONFIG.bots.rivals = true;
   const layout = generateCity();
   CONFIG.bots.level = 3;
   const a = arena(buildCityCollision(layout), CONFIG.bots.count, layout.spawn);
@@ -553,6 +571,7 @@ if (part('feud')) {
   check('there is nearly always one after you', nobody / steps < 0.05 && hurt > 20, `${((nobody / steps) * 100).toFixed(1)}% of the time none, you were hit ${hurt} times`);
   check('they lock rockets on each other and shoot each other down', locks > 0 && by.drones >= 2, `${by.drones} shot down by drones, ${by.crash} crashed, in ${T} s, ${(up / (T / dt)).toFixed(1)} in the air on average`);
   check('only your own kills count', a.fight.kills === by.you && by.you === 0, `${a.fight.kills} counted`);
+  CONFIG.bots.rivals = false;
 }
 
 // ---------------------------------------------------------------- 5. the real thing, over the city

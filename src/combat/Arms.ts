@@ -274,7 +274,7 @@ export class Guns {
       _v.copy(g.vel).divideScalar(sp || 1);
       let near = false;
       for (const f of fighters) {
-        if (!f.alive || f === g.owner) continue;
+        if (!f.alive || f === g.owner || (!CONFIG.bots.rivals && f.hero === g.owner.hero)) continue;
         if (chest(f, _w).distanceTo(g.pos) < S.fuse + sp * dt) near = true;
       }
       if (near || g.age > S.time) {

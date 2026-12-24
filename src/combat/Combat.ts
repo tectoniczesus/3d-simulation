@@ -39,6 +39,9 @@ const _n = new THREE.Vector3();
 const _hit = makeRayHit();
 const NO_KEYS: Controls = { isDown: () => false, wasPressed: () => false };
 
+/** what a drone's hit on another drone counts */
+const between = () => (B.rivals ? B.feud : B.stray);
+
 export interface Drone extends Fighter {
   pilot: Bot;
   /** seconds since it was destroyed */
@@ -239,6 +242,11 @@ export class Combat {
 
   /** The one drone d goes for: near ones first, not all on the same one, and somebody always on you. */
   private chooseFoe(d: Drone, dt: number) {
+    if (!B.rivals) {
+      d.foe = this.hero;
+      d.blameTime -= dt;
+      return;
+    }
     d.foeTime -= dt;
     d.calm -= dt;
     d.blameTime -= dt;
@@ -265,7 +273,7 @@ export class Combat {
 
   /** Hit by someone it wasn't fighting: it may turn on them. */
   private provoke(d: Drone, by: Fighter) {
-    if (by === d || by === d.foe || !by.alive || d.calm > 0) return;
+    if (!B.rivals || by === d || by === d.foe || !by.alive || d.calm > 0) return;
     d.calm = 2.5;
     if (Math.random() > B.grudge) return;
     if (d.foe === this.hero && !this.drones.some((o) => o !== d && o.alive && o.foe === this.hero)) return;
@@ -329,7 +337,7 @@ export class Combat {
         this.guns.operate(d, d.pilot, d.pilot.view, dt);
         this.ram(this.hero, d, dt);
         for (const o of this.drones) {
-          if (o === d) break;
+          if (o === d || !B.rivals) break;
           if (o.alive) this.ram(o, d, dt);
         }
       }
@@ -373,8 +381,8 @@ export class Combat {
     const push = _n.clone();
     d.visual.flinch(push, Math.min(1, into / 30), at);
     who.visual.flinch(_w.copy(push).negate(), Math.min(1, into / 40), at);
-    if (!who.hero) this.hurt(who as Drone, into * B.ramDamage * B.feud, at, push.clone().negate(), d);
-    this.hurt(d, into * B.ramDamage * (who.hero ? 1 : B.feud), at, push, who);
+    if (!who.hero) this.hurt(who as Drone, into * B.ramDamage * between(), at, push.clone().negate(), d);
+    this.hurt(d, into * B.ramDamage * (who.hero ? 1 : between()), at, push, who);
     if (d.alive && into > 28) b.blow(_d.set(0, 1, 0), true);
   }
 
@@ -390,7 +398,7 @@ export class Combat {
     f.damage.strike(shot.end, dir, (f.hero ? B.fury : 0.9) * power, 0.35 + power * 0.45, f.player.vel);
     f.visual.flinch(dir, 0.25 + power * 0.7, shot.end);
     if (f.hero) this.hurtYou(power * 0.5, shot.origin);
-    else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : B.feud), shot.end, dir, by);
+    else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : between()), shot.end, dir, by);
   }
 
   /** A cannon round or the beam found someone. */
@@ -405,7 +413,7 @@ export class Combat {
     f.player.vel.addScaledVector(dir, amount * 0.06);
     f.visual.flinch(dir, amount * 0.035, at);
     if (f.hero) this.hurtYou(amount * 0.03, by.player.pos);
-    else this.hurt(f as Drone, amount * (by.hero ? 1 : B.feud), at, dir, by);
+    else this.hurt(f as Drone, amount * (by.hero ? 1 : between()), at, dir, by);
   }
 
   /** A shock grenade goes off: everyone near drops out of the sky for a while. */
@@ -428,9 +436,10 @@ export class Combat {
         f.player.blow(push, out);
         this.hurtYou(0.3 + near * 0.5, at);
       } else {
-        f.stun = Math.max(f.stun, S.stun * (by.hero ? 1 : 0.4));
-        f.player.blow(push, true);
-        this.hurt(f as Drone, S.damage * (0.5 + near * 0.5) * (by.hero ? 1 : B.feud), _b.copy(_c).addScaledVector(dir, -0.45), dir, by);
+        const drops = by.hero || B.rivals;
+        if (drops) f.stun = Math.max(f.stun, S.stun * (by.hero ? 1 : 0.4));
+        f.player.blow(push, drops);
+        this.hurt(f as Drone, S.damage * (0.5 + near * 0.5) * (by.hero ? 1 : between()), _b.copy(_c).addScaledVector(dir, -0.45), dir, by);
       }
     }
   }
@@ -463,7 +472,7 @@ export class Combat {
       f.visual.flinch(dir, 0.15 + Math.min(1.2, felt) * 1.05);
       f.player.blow(push, out);
       if (f.hero) this.hurtYou(Math.min(1, felt), at);
-      else this.hurt(f as Drone, S.damage * force * (owner.hero ? 1 : B.feud), at, dir, owner);
+      else this.hurt(f as Drone, S.damage * force * (owner.hero ? 1 : between()), at, dir, owner);
     }
   }
 
