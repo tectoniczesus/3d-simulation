@@ -42,6 +42,12 @@ export interface Drone extends Fighter {
   pilot: Bot;
   /** seconds since it was destroyed */
   downTime: number;
+  /** seconds until it looks round for someone else to fight, and until it can be provoked again */
+  foeTime: number;
+  calm: number;
+  /** who hit it last, and for how long a crash still counts as their doing (s) */
+  blame: Fighter | null;
+  blameTime: number;
 }
 
 /**
@@ -56,8 +62,9 @@ export class Combat {
   readonly flares: Flares;
   readonly rockets: Rockets;
   readonly guns: Guns;
-  /** drones destroyed */
+  /** drones destroyed by you */
   kills = 0;
+  private sent = 0;
   /** something is in your hands: no shooting */
   handsFull = false;
   /** what your hands could do right now, shown beside it (see Moves.ts) */
@@ -86,8 +93,10 @@ export class Combat {
   readonly lastHurt = { count: 0, force: 0, from: new THREE.Vector3() };
   /** you were hit: how hard (0..1), and from where */
   onHurt: (force: number, from: THREE.Vector3) => void = () => {};
-  onDestroyed: (d: Drone, at: THREE.Vector3, left: number) => void = () => {};
-  onRam: (at: THREE.Vector3, speed: number) => void = () => {};
+  /** by: whose doing it was (null: it flew into something by itself) */
+  onDestroyed: (d: Drone, at: THREE.Vector3, left: number, by: Fighter | null) => void = () => {};
+  /** you: you are one of the two */
+  onRam: (at: THREE.Vector3, speed: number, you: boolean) => void = () => {};
   /** a wreck's last bits burn out */
   onGone: (at: THREE.Vector3) => void = () => {};
   /** what is left of a drone slams into something */
@@ -114,10 +123,11 @@ export class Combat {
     for (let i = 0; i < count; i++) this.build(scene, i);
   }
 
-  private enlist<T extends Omit<Fighter, 'weapons' | 'arms' | 'stun'>>(f: T): T & Fighter {
+  private enlist<T extends Omit<Fighter, 'weapons' | 'arms' | 'stun' | 'foe'>>(f: T): T & Fighter {
     const me = f as T & Fighter;
     me.arms = new Arms();
     me.stun = 0;
+    me.foe = null;
     me.weapons = new Weapons(() => me, this.world, this.rockets, this.flares);
     me.weapons.onLaunch = (at, dir) => this.onLaunch(at, dir, me);
     me.weapons.onFlares = (at) => this.onFlares(at, me);
@@ -126,7 +136,9 @@ export class Combat {
       for (const o of this.fighters) {
         if (o === me || !o.alive || o === this.carried) continue;
         // your own shots are helped a little; theirs have to be on you
-        const t = rayMeets(o, from, dir, best?.dist ?? range, o.hero ? 0.7 : 0.7 * o.size, 0);
+        // (they are drawn bigger far from you; to each other they are always the same size)
+        const size = o.hero ? 1 : me.hero ? o.size : B.size;
+        const t = rayMeets(o, from, dir, best?.dist ?? range, 0.7 * size, 0);
         if (t >= 0) best = { dist: t, who: o };
       }
       return best;
@@ -161,12 +173,12 @@ export class Combat {
     visual.applyLoadout({ ...DEFAULT_LOADOUT, armor: i % 2 ? 'standard' : 'heavy', pack: 'booster', wings: i % 2 === 1 });
     visual.applyLivery(LIVERY[i % LIVERY.length]);
     const damage = new SuitDamage(this.world, visual, () => 0.8);
-    const d = this.enlist({ player, visual, damage, name: '', hero: false, health: B.health, alive: false, knockRest: 0, size: B.size, downTime: 0 }) as unknown as Drone;
+    const d = this.enlist({ player, visual, damage, name: '', hero: false, health: B.health, alive: false, knockRest: 0, size: B.size, downTime: 0, foeTime: 0, calm: 0, blame: null, blameTime: 0 }) as unknown as Drone;
     d.pilot = new Bot(d, this.world, this.rockets);
     player.onHit = (vel, speed) => {
       damage.hit(vel, speed, player);
       if (!d.alive && speed > 12 && !d.visual.suit.gone) this.onWreck(d, vel, speed);
-      if (d.alive && speed > 18) this.hurt(d, (speed - 18) * B.crashDamage, chest(d, _a), _d.copy(vel).normalize());
+      if (d.alive && speed > 18) this.hurt(d, (speed - 18) * B.crashDamage, chest(d, _a), _d.copy(vel).normalize(), null);
     };
     player.onRepulsor = (shot) => {
       this.onShot(shot, d);
@@ -211,9 +223,51 @@ export class Combat {
     d.health = B.health;
     d.alive = true;
     d.downTime = 0;
-    d.name = NAMES[(this.kills + this.drones.indexOf(d)) % NAMES.length];
+    // (nobody already up there has the same name)
+    for (let i = 0; i < NAMES.length; i++) {
+      d.name = NAMES[this.sent++ % NAMES.length];
+      if (!this.drones.some((o) => o !== d && o.alive && o.name === d.name)) break;
+    }
+    d.foe = d.blame = null;
+    d.foeTime = d.calm = d.blameTime = 0;
     d.player.launch(at, _a.subVectors(p, at).setY(0).setLength(55));
     d.pilot.reset();
+  }
+
+  /** The one drone d goes for: near ones first, not all on the same one, and somebody always on you. */
+  private chooseFoe(d: Drone, dt: number) {
+    d.foeTime -= dt;
+    d.calm -= dt;
+    d.blameTime -= dt;
+    const fit = (f: Fighter) => f.alive && f !== d && f !== this.carried;
+    if (d.foe && fit(d.foe) && d.foeTime > 0) return;
+    const others = this.drones.filter((o) => o !== d && o.alive);
+    const after = (f: Fighter) => others.filter((o) => o.foe === f).length;
+    let foe = this.hero;
+    // (one that has strayed comes back to you)
+    if (after(foe) > 0 && d.player.pos.distanceTo(foe.player.pos) < B.spawnDistance) {
+      let best = Infinity;
+      for (const f of this.fighters) {
+        if (!fit(f)) continue;
+        const score = f.player.pos.distanceTo(d.player.pos) / 150 + after(f) * 0.8 + Math.random() + (f === d.foe ? 0.6 : 0);
+        if (score < best) {
+          best = score;
+          foe = f;
+        }
+      }
+    }
+    d.foe = foe;
+    d.foeTime = THREE.MathUtils.lerp(B.foeTime[0], B.foeTime[1], Math.random());
+  }
+
+  /** Hit by someone it wasn't fighting: it may turn on them. */
+  private provoke(d: Drone, by: Fighter) {
+    if (by === d || by === d.foe || !by.alive || d.calm > 0) return;
+    d.calm = 2.5;
+    if (Math.random() > B.grudge) return;
+    if (d.foe === this.hero && !this.drones.some((o) => o !== d && o.alive && o.foe === this.hero)) return;
+    d.foe = by;
+    d.foeTime = B.foeTime[0];
   }
 
   /** B: call the drones off, or back in. */
@@ -258,13 +312,18 @@ export class Combat {
         if (this.active && d.downTime > B.respawn) this.spawn(d);
       }
       if (this.parked(d)) continue;
-      d.pilot.control(dt, this.hero);
+      if (d.alive) this.chooseFoe(d, dt);
+      d.pilot.control(dt, d.foe ?? this.hero);
       d.player.prevPos.copy(d.player.pos);
       d.player.step(dt, d.pilot, d.pilot.view);
       if (d.alive) {
         d.weapons.step(dt, d.pilot.view, this.fighters);
         this.guns.operate(d, d.pilot, d.pilot.view, dt);
-        this.ram(d, dt);
+        this.ram(this.hero, d, dt);
+        for (const o of this.drones) {
+          if (o === d) break;
+          if (o.alive) this.ram(o, d, dt);
+        }
       }
     }
     this.flares.step(dt);
@@ -279,9 +338,9 @@ export class Combat {
     this.onPick(kind);
   }
 
-  /** You and a drone fly into each other. */
-  private ram(d: Drone, dt: number) {
-    const h = this.hero.player;
+  /** You, or another drone, and drone d fly into each other. */
+  private ram(who: Fighter, d: Drone, dt: number) {
+    const h = who.player;
     const b = d.player;
     if (h.state === 'ragdoll' && b.state === 'ragdoll') return;
     // where they were nearest during the step
@@ -291,7 +350,7 @@ export class Combat {
     _a.addScaledVector(_b, -t);
     const gap = _a.length();
     if (gap > 1.3) return;
-    _n.copy(gap > 0.05 ? _a : _b).normalize(); // from you to it
+    _n.copy(gap > 0.05 ? _a : _b).normalize(); // from the first to it
     const into = -_b.dot(_n);
     if (into < 1) return;
     // equal weights, not much bounce
@@ -299,14 +358,15 @@ export class Combat {
     const spH = h.vel.clone();
     h.vel.addScaledVector(_n, -j);
     b.vel.addScaledVector(_n, j);
-    const at = chest(this.hero, _c).lerp(chest(d, _w), 0.5).clone();
+    const at = chest(who, _c).lerp(chest(d, _w), 0.5).clone();
     if (into < 6) return;
-    this.onRam(at, into);
-    this.hero.damage.hit(spH.lengthSq() > 1 ? spH : _n, into * 0.7, h);
+    this.onRam(at, into, who.hero);
+    who.damage.hit(spH.lengthSq() > 1 ? spH : _n, into * 0.7, h);
     const push = _n.clone();
     d.visual.flinch(push, Math.min(1, into / 30), at);
-    this.hero.visual.flinch(_w.copy(push).negate(), Math.min(1, into / 40), at);
-    this.hurt(d, into * B.ramDamage, at, push);
+    who.visual.flinch(_w.copy(push).negate(), Math.min(1, into / 40), at);
+    if (!who.hero) this.hurt(who as Drone, into * B.ramDamage * B.feud, at, push.clone().negate(), d);
+    this.hurt(d, into * B.ramDamage * (who.hero ? 1 : B.feud), at, push, who);
     if (d.alive && into > 28) b.blow(_d.set(0, 1, 0), true);
   }
 
@@ -322,7 +382,7 @@ export class Combat {
     f.damage.strike(shot.end, dir, (f.hero ? B.fury : 0.9) * power, 0.35 + power * 0.45, f.player.vel);
     f.visual.flinch(dir, 0.25 + power * 0.7, shot.end);
     if (f.hero) this.hurtYou(power * 0.5, shot.origin);
-    else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : 0.4), shot.end, dir);
+    else this.hurt(f as Drone, B.shotDamage * power * (by.hero ? 1 : B.feud), shot.end, dir, by);
   }
 
   /** A cannon round or the beam found someone. */
@@ -337,7 +397,7 @@ export class Combat {
     f.player.vel.addScaledVector(dir, amount * 0.06);
     f.visual.flinch(dir, amount * 0.035, at);
     if (f.hero) this.hurtYou(amount * 0.03, by.player.pos);
-    else this.hurt(f as Drone, amount * (by.hero ? 1 : 0.4), at, dir);
+    else this.hurt(f as Drone, amount * (by.hero ? 1 : B.feud), at, dir, by);
   }
 
   /** A shock grenade goes off: everyone near drops out of the sky for a while. */
@@ -360,9 +420,9 @@ export class Combat {
         f.player.blow(push, out);
         this.hurtYou(0.3 + near * 0.5, at);
       } else {
-        if (by.hero) f.stun = S.stun;
-        f.player.blow(push, by.hero);
-        this.hurt(f as Drone, S.damage * (0.5 + near * 0.5) * (by.hero ? 1 : 0.4), _b.copy(_c).addScaledVector(dir, -0.45), dir);
+        f.stun = Math.max(f.stun, S.stun * (by.hero ? 1 : 0.4));
+        f.player.blow(push, true);
+        this.hurt(f as Drone, S.damage * (0.5 + near * 0.5) * (by.hero ? 1 : B.feud), _b.copy(_c).addScaledVector(dir, -0.45), dir, by);
       }
     }
   }
@@ -391,7 +451,7 @@ export class Combat {
       f.visual.flinch(dir, 0.3 + force * 0.9);
       f.player.blow(push, out);
       if (f.hero) this.hurtYou(force, at);
-      else this.hurt(f as Drone, B.rocketDamage * force * (owner.hero ? 1 : 0.4), at, dir);
+      else this.hurt(f as Drone, B.rocketDamage * force * (owner.hero ? 1 : B.feud), at, dir, owner);
     }
   }
 
@@ -411,25 +471,35 @@ export class Combat {
       d.stun = Math.max(d.stun, stun);
     }
     d.player.blow(push, d.alive);
-    this.hurt(d, amount, at, dir);
+    this.hurt(d, amount, at, dir, this.hero);
   }
 
-  /** Takes health off a drone; at nothing left it comes apart. */
-  hurt(d: Drone, amount: number, at: THREE.Vector3, dir: THREE.Vector3) {
+  /** Takes health off a drone; at nothing left it comes apart. by: who did it (null: a crash). */
+  hurt(d: Drone, amount: number, at: THREE.Vector3, dir: THREE.Vector3, by: Fighter | null) {
     if (!d.alive) return;
     d.health -= amount;
-    this.lastHit.count++;
-    this.lastHit.kill = d.health <= 0;
-    if (d.health > 0) return;
+    const dead = d.health <= 0;
+    if (by && by !== d) {
+      d.blame = by;
+      d.blameTime = 5;
+      if (!dead) this.provoke(d, by);
+    }
+    // knocked into a wall by someone: theirs too
+    const whose = dead && d.blameTime > 0 ? d.blame : by === d ? null : by;
+    if (whose?.hero) {
+      this.lastHit.count++;
+      this.lastHit.kill = dead;
+    }
+    if (!dead) return;
     const from = at.clone();
     const way = dir.clone();
     d.health = 0;
     d.alive = false;
     d.downTime = 0;
-    this.kills++;
+    if (whose?.hero) this.kills++;
     d.damage.shatter(d.player.vel, from, way, 13);
     d.player.blow(way.multiplyScalar(5).setY(3), true);
-    this.onDestroyed(d, chest(d, _c).clone(), this.drones.filter((o) => o.alive).length);
+    this.onDestroyed(d, chest(d, _c).clone(), this.drones.filter((o) => o.alive).length, whose);
   }
 
   // ---------------------------------------------------------------- every frame

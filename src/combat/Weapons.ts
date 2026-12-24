@@ -156,11 +156,16 @@ export class Weapons {
       return _c.angleTo(view.forward);
     };
     const sees = (f: Fighter) => {
-      if (!f.alive || f === me || f.hero === me.hero) return false;
+      if (!f.alive || f === me || (me.foe && f !== me.foe)) return false;
       chest(f, _c);
       const d = _d.subVectors(_c, view.position).length();
       return d < R.lockRange && !this.world.raycast(view.position, _d.divideScalar(d), d - 1, _hit);
     };
+    // (it is after someone else now)
+    if (this.target && me.foe && this.target !== me.foe) {
+      this.target = null;
+      this.lock = 0;
+    }
     const t = this.target;
     if (t) {
       const held = t.alive && angle(t) < R.keepCone && sees(t);

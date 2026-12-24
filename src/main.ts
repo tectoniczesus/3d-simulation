@@ -564,15 +564,18 @@ fight.onShock = (at) => {
   streaks.emit(at, _v.set(0, 3, 0), 70, 34, 0.2, 0.7);
   people.scare(at, 45, 5);
 };
-fight.onRam = (at, speed) => {
-  cam.shake(speed);
-  audio.armorHit(Math.min(1, speed / 60), 0);
-  audio.impact(speed);
+fight.onRam = (at, speed, you) => {
+  const far = you ? 0 : at.distanceTo(camera.position);
+  audio.armorHit(Math.min(1, speed / 60), far);
+  if (you) {
+    cam.shake(speed);
+    audio.impact(speed);
+  }
   streaks.emit(at, _v.set(0, 4, 0), 30 + Math.min(80, Math.round(speed)), 12 + speed * 0.15, 0.2, 0.8);
 };
-fight.onDestroyed = (d, at, left) => {
+fight.onDestroyed = (d, at, left, by) => {
   const far = at.distanceTo(camera.position);
-  hud.flash(`${d.name} destroyed`);
+  hud.flash(!by ? `${d.name} crashed` : by.hero ? `${d.name} destroyed` : `${by.name} destroyed ${d.name}`);
   reaches(far, () => {
     audio.rocketBlast(far * 0.6);
     audio.carCrash(0.7, far);

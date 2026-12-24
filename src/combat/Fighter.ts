@@ -24,6 +24,8 @@ export interface Fighter {
   alive: boolean;
   /** drawn (and hit) this much bigger than life */
   size: number;
+  /** the one it is after; null: anybody (you choose for yourself) */
+  foe: Fighter | null;
   /** seconds until a blast can knock him out again */
   knockRest: number;
 }

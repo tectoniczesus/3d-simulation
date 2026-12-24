@@ -252,6 +252,9 @@ export const CONFIG = {
     level: 3,
     health: 100,
     fury: 0.8, // how hard their hits are on your armor (1 = as hard as yours are on theirs)
+    feud: 0.6, // how hard they hit each other (1 = as hard as you hit them)
+    grudge: 0.45, // how often one turns on whoever just hit it
+    foeTime: [6, 13], // they stay after the same one this long before they look round again (s)
     // drawn bigger than you, and bigger still far away, so you can see them (hits count at that size)
     size: 1.6,
     farSize: 6.5,

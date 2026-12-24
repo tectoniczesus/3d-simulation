@@ -364,6 +364,48 @@ if (part('arms')) {
   }
 }
 
+// ---------------------------------------------------------------- drones against each other
+if (part('feud')) {
+  const layout = generateCity();
+  CONFIG.bots.level = 3;
+  const a = arena(buildCityCollision(layout), CONFIG.bots.count, layout.spawn);
+  const at = new THREE.Vector3(0, 150, 0);
+  a.player.launch(at, new THREE.Vector3(0, 0, -5));
+  let onYou = 0;
+  let onOthers = 0;
+  let nobody = 0;
+  let steps = 0;
+  let locks = 0;
+  let hurt = 0;
+  const by = { drones: 0, you: 0, crash: 0 };
+  a.fight.onHurt = () => hurt++;
+  a.fight.onDestroyed = (d, _at, _left, who) => {
+    if (who === d) failures++;
+    by[!who ? 'crash' : who.hero ? 'you' : 'drones']++;
+  };
+  const T = 120;
+  let up = 0;
+  // you hang in the air and never shoot
+  for (let i = 0; i < T / dt; i++) {
+    if (!a.player.powered && i % 60 === 0) a.keys.pressed.add('Space');
+    a.step(new THREE.Vector3(0, 150, -300));
+    const live = a.fight.drones.filter((d) => d.alive);
+    up += live.length;
+    if (!live.length) continue;
+    steps++;
+    const you = live.filter((d) => d.foe === a.fight.hero).length;
+    onYou += you;
+    onOthers += live.length - you;
+    if (!you) nobody++;
+    if (live.some((d) => d.weapons.locked && !d.weapons.target!.hero)) locks++;
+  }
+  const share = onYou / (onYou + onOthers);
+  check('drones attack each other as well as you', share > 0.3 && share < 0.7, `${(share * 100).toFixed(0)}% of the time after you, the rest after each other`);
+  check('there is nearly always one after you', nobody / steps < 0.05 && hurt > 20, `${((nobody / steps) * 100).toFixed(1)}% of the time none, you were hit ${hurt} times`);
+  check('they lock rockets on each other and shoot each other down', locks > 0 && by.drones >= 2, `${by.drones} shot down by drones, ${by.crash} crashed, in ${T} s, ${(up / (T / dt)).toFixed(1)} in the air on average`);
+  check('only your own kills count', a.fight.kills === by.you && by.you === 0, `${a.fight.kills} counted`);
+}
+
 // ---------------------------------------------------------------- 5. the real thing, over the city
 {
   const layout = generateCity();
@@ -378,6 +420,7 @@ if (part('arms')) {
     let flares = 0;
     let hurt = 0;
     let crashes = 0;
+    let shotDown = 0;
     let nan = 0;
     let far = 0;
     let n = 0;
@@ -390,7 +433,7 @@ if (part('arms')) {
     a.fight.onLaunch = (_at, _d, by) => !by.hero && rockets++;
     a.fight.onFlares = (_at, by) => !by.hero && flares++;
     a.fight.onHurt = () => hurt++;
-    a.fight.onDestroyed = () => crashes++;
+    a.fight.onDestroyed = (_d, _at, _left, who) => (who ? shotDown++ : crashes++);
     const was = new Map<Drone, boolean>();
     // you: flying a big loop round the middle of the city, now and then firing a rocket
     let time = 0;
@@ -417,7 +460,7 @@ if (part('arms')) {
     const name = LEVELS[lv - 1].name;
     check(`${name}: drones fly, hover, shoot and fire rockets`, seen.has('flight') && shots > 0 && shots + guns > 40 && rockets >= 3, `states ${[...seen].join('/')}, ${shots} repulsor shots, ${guns} cannon rounds and beam burns, ${rockets} rockets, ${flares} flares, ${(pace / n).toFixed(0)} m/s on average, you were hit ${hurt} times`);
     check(`${name}: they stay in the fight`, nan === 0 && far / n < 0.15 && stuck === 0, `${((far / n) * 100).toFixed(1)}% of the time more than 450 m away, ${nan} NaN, ${stuck} stuck`);
-    check(`${name}: they don't fly themselves to bits`, crashes <= 8, `${crashes} destroyed in 90 s (${a.fight.drones.length} drones, ${respawned} sent in)`);
+    check(`${name}: they don't fly themselves to bits`, crashes <= 8, `${crashes} crashed and ${shotDown} shot down in 90 s (${a.fight.drones.length} drones, ${respawned} sent in)`);
   }
 }
 console.log(failures ? `${failures} FAILED` : 'all combat checks passed');
