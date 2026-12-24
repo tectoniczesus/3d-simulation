@@ -7,7 +7,9 @@ import { CombatHud } from './CombatHud';
 import type { Combat } from '../combat/Combat';
 
 /**
- * The helmet display: everything the suit knows, drawn over the picture on one canvas.
+ * The helmet display: everything the suit knows, drawn over the picture. Whatever follows
+ * something in the picture is drawn anew every frame, on one canvas over the whole screen;
+ * each gauge has a small canvas of its own and is redrawn in turn, so many times a second.
  *
  *   left edge     speed and altitude scales, with ground clearance
  *   lower left    repulsors, thrust, air brake
@@ -65,10 +67,78 @@ const LIMBS: [number, number, number[]][] = [
   [4, 5, [6, 120, 13, 120, 16, 126, 6, 126]], // boot
 ];
 
+/** A gauge on a canvas of its own, redrawn so many times a second. */
+class Pane {
+  readonly el = document.createElement('canvas');
+  readonly c = this.el.getContext('2d')!;
+  /** where it is on the screen (design units) */
+  x = 0;
+  y = 0;
+  w = 1;
+  h = 1;
+  /** seconds until it is due again (below 0: late) */
+  wait = 0;
+
+  constructor(
+    readonly rate: number,
+    /** shown with the display off, too */
+    readonly always: boolean,
+    readonly draw: (d: VisorInput) => void,
+  ) {}
+
+  /** S: canvas pixels per design unit, r: canvas pixels per pixel of the page */
+  fit(x: number, y: number, w: number, h: number, S: number, r: number) {
+    // (on whole pixels, or it would be blurred)
+    const px = Math.floor(x * S);
+    const py = Math.floor(y * S);
+    this.x = px / S;
+    this.y = py / S;
+    this.el.width = Math.ceil(w * S);
+    this.el.height = Math.ceil(h * S);
+    this.w = this.el.width / S;
+    this.h = this.el.height / S;
+    const s = this.el.style;
+    s.left = `${px / r}px`;
+    s.top = `${py / r}px`;
+    s.width = `${this.el.width / r}px`;
+    s.height = `${this.el.height / r}px`;
+    this.wait = 0;
+  }
+}
+
 export class Visor {
   private canvas = document.createElement('canvas');
-  private c = this.canvas.getContext('2d')!;
+  private screen = this.canvas.getContext('2d')!;
+  /** the canvas being drawn on */
+  private c = this.screen;
+  private box = document.createElement('div');
+  /** the gauges that float on the glass (they sway in turns), and the ones that stay put */
+  private floating = document.createElement('div');
+  private fixed = document.createElement('div');
+  private left = new Pane(40, false, (d) => {
+    this.scales(d.player);
+    this.panels(d.player);
+  });
+  private suit = new Pane(30, false, (d) => this.diagnostics(d));
+  private heading = new Pane(72, false, (d) => this.compass(d.yaw));
+  private radarPane = new Pane(72, false, (d) => this.radar(d.player, d.yaw));
+  private sheet = new Pane(24, false, (d) => this.lockSheet(d));
+  private thrust = new Pane(40, false, (d) => {
+    const p = d.player;
+    this.bracket(-1, p.powered ? p.thrust / 3 : 0, 'THRUST', p.powered ? `${Math.round((p.thrust / 3) * 100)}` : resting(p) ? 'IDLE' : 'CUT', p.boosting || (!p.powered && !resting(p)) ? RED : INK);
+  });
+  private load = new Pane(40, false, (d) => {
+    const g = Math.max(0, d.player.gLoad);
+    this.bracket(1, g / 9, 'G LOAD', g.toFixed(1), g > 5 ? RED : g > 2.5 ? AMBER : INK);
+  });
+  private racks = new Pane(36, true, (d) => {
+    if (d.combat) this.fight.bottom(this.c, this.W, this.H, d.combat);
+  });
+  private panes = [this.left, this.suit, this.heading, this.radarPane, this.sheet, this.thrust, this.load, this.racks];
+  private rates = this.panes.reduce((n, p) => n + p.rate, 0);
+  private shown = '';
   private S = 1; // canvas pixels per design unit
+  private R = 1; // canvas pixels per pixel of the page
   private W = 1920; // design units across (the height is always 1080)
   private time = 0;
   /** 0..1 power-up sweep when the display comes on */
@@ -82,6 +152,8 @@ export class Visor {
   private hit = makeRayHit();
   private clearance = 0;
   private closing = Infinity; // seconds until something solid is in the way
+  private seeing = -1; // the building in the middle of the view
+  private feeler = 0;
   private target = { box: -1, seen: -1, dwell: 0, shown: 0, dist: 0, x: 0, y: 0 };
   private dir = new THREE.Vector3();
   private p = new THREE.Vector3();
@@ -96,8 +168,13 @@ export class Visor {
     private layout: CityLayout,
   ) {
     this.canvas.className = 'visor';
+    this.box.className = 'visor-panes';
+    this.floating.append(this.left.el, this.suit.el, this.heading.el, this.radarPane.el, this.sheet.el);
+    this.fixed.append(this.thrust.el, this.load.el);
+    this.box.append(this.floating, this.fixed, this.racks.el);
     // underneath the menus, which come later in the page
     parent.insertBefore(this.canvas, parent.querySelector('.message'));
+    parent.insertBefore(this.box, parent.querySelector('.message'));
     this.nBuildings = layout.buildings.length;
     this.map = this.drawMap();
     let saved: string | null = null;
@@ -114,6 +191,16 @@ export class Visor {
       // narrow windows: shrink so the two sides never meet
       this.S = Math.min(this.canvas.height / 1080, this.canvas.width / 1500);
       this.W = this.canvas.width / this.S;
+      this.R = r;
+      const { W, H, S } = this;
+      this.left.fit(0, 44, 560, H - 44, S, r);
+      this.suit.fit(W - 384, 128, 384, 570, S, r);
+      this.heading.fit(W / 2 - 290, 20, 580, 104, S, r);
+      this.radarPane.fit(W - 346, H - 356, 346, 356, S, r);
+      this.sheet.fit(W / 2 - 524, 164, 276, 120, S, r);
+      this.thrust.fit(W / 2 - 510, H / 2 - 122, 212, 304, S, r);
+      this.load.fit(W / 2 + 298, H / 2 - 122, 212, 304, S, r);
+      this.racks.fit(W / 2 - 232, H - 156, 464, 156, S, r);
     };
     fit();
     window.addEventListener('resize', fit);
@@ -140,53 +227,151 @@ export class Visor {
   }
 
   update(dt: number, d: VisorInput, visible: boolean) {
-    document.body.classList.toggle('visor-on', this.on);
-    this.canvas.style.display = visible ? 'block' : 'none';
+    const shown = visible ? (this.on ? 'on' : 'fight') : 'off';
+    if (shown !== this.shown) {
+      this.shown = shown;
+      document.body.classList.toggle('visor-on', this.on);
+      this.canvas.style.display = this.box.style.display = visible ? 'block' : 'none';
+      this.floating.style.display = this.fixed.style.display = this.on ? 'block' : 'none';
+      for (const p of this.panes) p.wait = 0;
+    }
     if (!visible) return;
     this.time += dt;
     this.boot = Math.min(1, this.boot + dt / 1.1);
-    const { player: p } = d;
     this.sense(dt, d);
-    const c = this.c;
+    const c = (this.c = this.screen);
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
     c.setTransform(this.S, 0, 0, this.S, 0, 0);
     c.lineJoin = 'round';
     this.blips.length = 0;
     if (d.combat) this.fight.draw(c, this.W, this.H, dt, d.camera, d.combat, d.view!, d.alpha ?? 1, this.blips);
-    if (!this.on) return; // (the fight is always shown)
+    if (this.on) this.follow(dt, d);
+    this.refresh(dt, d); // (the fight is always shown)
+  }
+
+  /**
+   * Behind the start menu: the whole display once, and one of every kind of line, shape and
+   * letter there is. The browser builds each kind the first time it is drawn, which takes
+   * up to a tenth of a second, and that is not to happen in the middle of a fight.
+   */
+  prime(d: VisorInput) {
+    this.boot = 1; // (all of it, not just starting up)
+    this.update(0, d, true);
+    for (const p of this.panes) {
+      p.wait = 0;
+      this.refresh(1 / this.rates, d);
+    }
+    const c = (this.c = this.screen);
+    for (const a of [1, 0.4])
+      for (const turned of [0, 0.3]) {
+        c.save();
+        c.translate(this.W / 2, 200 + a * 200);
+        c.rotate(turned);
+        for (const w of [1, 2.5, 7, 16]) {
+          for (const dash of [[], [9, 6]]) {
+            c.setLineDash(dash);
+            c.lineWidth = w;
+            c.strokeStyle = `rgba(${INK},${a})`;
+            this.path([-300, 0, -200, 40, -120, -30]);
+            c.stroke();
+            this.path([-13, -30, 0, -40, 13, -30, 0, -10], true);
+            c.stroke();
+            for (const r of [6, 44, 118, 300]) {
+              this.arc(0, 0, r, 0.2, 1.3);
+              c.stroke();
+              this.arc(0, 0, r, 0, 7);
+              c.stroke();
+            }
+          }
+          c.setLineDash([]);
+        }
+        c.fillStyle = `rgba(${INK},${a})`;
+        c.fillRect(20.3, 30.7, 44 * a, 5);
+        this.path([16, 0, -8, -10, -3, 0, -8, 10], true);
+        c.fill();
+        this.path([16, 0, 90, -10, 100, 40, -8, 50], true);
+        c.fill();
+        this.arc(0, 0, 5, 0, 7);
+        c.fill();
+        this.arc(0, 0, 90, 0, 7);
+        c.fill();
+        for (const s of [11, 13, 14, 15, 18, 20, 27, 34]) for (const weight of [600, 700]) this.text('0123456789 MKH%', -200, s * 6, s, INK, a, 'center', weight);
+        const g = c.createRadialGradient(0, 0, 100, 0, 0, 400);
+        g.addColorStop(0, `rgba(${INK},0)`);
+        g.addColorStop(1, `rgba(${INK},${a})`);
+        c.fillStyle = g;
+        c.fillRect(-400, -200, 800, 400);
+        this.arc(0, 0, 80, 0, 7);
+        c.clip();
+        c.drawImage(this.map, -200, -200, 400, 400);
+        c.fillStyle = `rgba(${INK},${a})`;
+        c.fillRect(-50, -50, 60, 70);
+        this.arc(20, 20, 5, 0, 7);
+        c.fill();
+        c.restore();
+      }
+    this.boot = 0;
+  }
+
+  /** what has to keep up with the picture */
+  private follow(dt: number, d: VisorInput) {
+    const c = this.c;
     // instruments lag a little behind quick turns, as if they float on the glass
     const turn = Math.atan2(Math.sin(d.yaw - this.lastYaw), Math.cos(d.yaw - this.lastYaw)) / Math.max(dt, 0.004);
     this.lastYaw = d.yaw;
     this.sway += (THREE.MathUtils.clamp(turn * 9, -26, 26) - this.sway) * Math.min(1, dt * 6);
+    const sway = `translateX(${((this.sway * this.S) / this.R).toFixed(1)}px)`;
+    if (this.floating.style.transform !== sway) this.floating.style.transform = sway;
 
     this.centre(d);
     c.save();
     c.translate(this.sway, 0);
-    this.scales(p);
-    this.panels(p);
-    this.compass(d.yaw);
-    this.diagnostics(d);
-    this.radar(p, d.yaw);
     this.lock(d);
     c.restore();
-    this.warnings(p, d.damage.integrity);
+    this.warnings(d.player, d.damage.integrity);
+  }
+
+  /** redraw the gauges that are due, the latest first, no more a frame than it takes to keep up */
+  private refresh(dt: number, d: VisorInput) {
+    for (const p of this.panes) p.wait -= dt;
+    for (let n = Math.ceil(this.rates * dt); n > 0; n--) {
+      let next: Pane | null = null;
+      for (const p of this.panes) if ((this.on || p.always) && p.wait <= 0 && (!next || p.wait * p.rate < next.wait * next.rate)) next = p;
+      if (!next) break;
+      next.wait = Math.max(-0.5 / next.rate, next.wait) + 1 / next.rate;
+      const c = (this.c = next.c);
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.clearRect(0, 0, next.el.width, next.el.height);
+      c.setTransform(this.S, 0, 0, this.S, -next.x * this.S, -next.y * this.S);
+      c.lineJoin = 'round';
+      next.draw(d);
+    }
+    this.c = this.screen;
   }
 
   // ------------------------------------------------------------------ what the suit senses
+  /** (three feelers: below, ahead, and what you look at; one of them a frame) */
   private sense(dt: number, d: VisorInput) {
     const p = d.player;
-    const air = !resting(p) && p.state !== 'ragdoll';
-    this.p.copy(p.pos);
-    this.p.y += 0.3;
-    this.clearance = this.world.raycast(this.p, DOWN, 600, this.hit) ? Math.max(0, this.hit.dist - 0.3) : p.pos.y;
-    this.closing = Infinity;
     const sp = p.speed;
-    if (air && sp > 25) {
-      this.dir.copy(p.vel).divideScalar(sp);
-      this.p.copy(p.pos).addScaledVector(this.dir, 1.5);
-      this.p.y += 1;
-      if (this.world.raycast(this.p, this.dir, sp * 2, this.hit)) this.closing = this.hit.dist / sp;
+    const turn = this.feeler;
+    this.feeler = (turn + 1) % 3;
+    if (turn === 0) {
+      this.p.copy(p.pos);
+      this.p.y += 0.3;
+      this.clearance = this.world.raycast(this.p, DOWN, 600, this.hit) ? Math.max(0, this.hit.dist - 0.3) : p.pos.y;
+    } else if (turn === 1) {
+      this.closing = Infinity;
+      if (!resting(p) && p.state !== 'ragdoll' && sp > 25) {
+        this.dir.copy(p.vel).divideScalar(sp);
+        this.p.copy(p.pos).addScaledVector(this.dir, 1.5);
+        this.p.y += 1;
+        if (this.world.raycast(this.p, this.dir, sp * 2, this.hit)) this.closing = this.hit.dist / sp;
+      }
+    } else {
+      d.camera.getWorldDirection(this.dir);
+      this.seeing = this.world.raycast(d.camera.position, this.dir, 900, this.hit) && this.hit.box >= 0 && this.hit.box < this.nBuildings ? this.hit.box : -1;
     }
     const work = p.powered ? p.thrust / 3 : 0;
     this.heat += (clamp01(work * 0.8 + (p.charging ? p.charge * 0.35 : 0) + (sp > CONFIG.flight.soundBarrier ? 0.15 : 0)) - this.heat) * Math.min(1, dt * 0.7);
@@ -194,8 +379,7 @@ export class Visor {
 
     // the building in the middle of the view; it has to stay there a moment to be picked
     const t = this.target;
-    d.camera.getWorldDirection(this.dir);
-    const seen = this.world.raycast(d.camera.position, this.dir, 900, this.hit) && this.hit.box >= 0 && this.hit.box < this.nBuildings ? this.hit.box : -1;
+    const seen = this.seeing;
     t.dwell = seen === t.seen ? t.dwell + dt : 0;
     t.seen = seen;
     if (seen !== t.box) {
@@ -483,35 +667,35 @@ export class Visor {
       this.line(q >= 1 ? RED : AMBER, 0.95, 5);
       this.text(q >= 1 ? 'MAX' : `${Math.round(q * 100)}`, x, y + 72, 17, q >= 1 ? RED : AMBER, 1, 'center');
     }
+  }
 
-    // brackets: thrust on the left, G load on the right, with wings to the instruments
+  /** thrust on the left of the reticle, G load on the right, with wings to the instruments */
+  private bracket(s: number, v: number, label: string, value: string, rgb: string) {
+    const x = this.W / 2;
+    const y = this.H / 2;
+    const b = this.boot;
     const R = 380;
-    const side = (s: number, v: number, label: string, value: string, rgb: string) => {
-      const mid = s < 0 ? Math.PI : 0;
-      const h = 0.3;
-      for (const rr of [R, R + 20]) {
-        this.arc(x, y, rr, mid - h * b, mid + h * b);
-        this.line(INK, 0.85, 1.8);
-      }
-      const n = 16;
-      for (let i = 0; i <= n; i++) {
-        const a = mid + s * (h - (2 * h * i) / n) * b;
-        const long = i % 4 === 0 ? 20 : 9;
-        this.path([x + Math.cos(a) * (R + 20), y + Math.sin(a) * (R + 20), x + Math.cos(a) * (R + 20 - long), y + Math.sin(a) * (R + 20 - long)]);
-        this.line(i / n <= v ? rgb : INK, i / n <= v ? 1 : 0.7, i / n <= v ? 2.5 : 1.2);
-      }
-      const ly = y + Math.sin(h) * R + 30;
-      const lx = x + s * (Math.cos(h) * R + 8);
-      this.text(label, lx, ly, 14, INK, 0.9, 'center');
-      this.text(value, lx, ly + 23, 21, rgb, 1, 'center');
-      const e0 = x + s * (R + 34);
-      const e1 = x + s * (R + 34 + 90 * b);
-      this.path([e0, y, e0 + s * 12, y + 5, e1 - s * 10, y + 5, e1, y - 1, e1 - s * 34, y - 1]);
-      this.line(INK, 0.9, 1.8);
-    };
-    const g = Math.max(0, p.gLoad);
-    side(-1, p.powered ? p.thrust / 3 : 0, 'THRUST', p.powered ? `${Math.round((p.thrust / 3) * 100)}` : resting(p) ? 'IDLE' : 'CUT', p.boosting || (!p.powered && !resting(p)) ? RED : INK);
-    side(1, g / 9, 'G LOAD', g.toFixed(1), g > 5 ? RED : g > 2.5 ? AMBER : INK);
+    const mid = s < 0 ? Math.PI : 0;
+    const h = 0.3;
+    for (const rr of [R, R + 20]) {
+      this.arc(x, y, rr, mid - h * b, mid + h * b);
+      this.line(INK, 0.85, 1.8);
+    }
+    const n = 16;
+    for (let i = 0; i <= n; i++) {
+      const a = mid + s * (h - (2 * h * i) / n) * b;
+      const long = i % 4 === 0 ? 20 : 9;
+      this.path([x + Math.cos(a) * (R + 20), y + Math.sin(a) * (R + 20), x + Math.cos(a) * (R + 20 - long), y + Math.sin(a) * (R + 20 - long)]);
+      this.line(i / n <= v ? rgb : INK, i / n <= v ? 1 : 0.7, i / n <= v ? 2.5 : 1.2);
+    }
+    const ly = y + Math.sin(h) * R + 30;
+    const lx = x + s * (Math.cos(h) * R + 8);
+    this.text(label, lx, ly, 14, INK, 0.9, 'center');
+    this.text(value, lx, ly + 23, 21, rgb, 1, 'center');
+    const e0 = x + s * (R + 34);
+    const e1 = x + s * (R + 34 + 90 * b);
+    this.path([e0, y, e0 + s * 12, y + 5, e1 - s * 10, y + 5, e1, y - 1, e1 - s * 34, y - 1]);
+    this.line(INK, 0.9, 1.8);
   }
 
   private compass(yaw: number) {
@@ -546,7 +730,6 @@ export class Visor {
     const x = THREE.MathUtils.clamp(t.x - this.sway, 300, this.W - 560);
     const y = THREE.MathUtils.clamp(t.y, 190, this.H - 190);
     const hot = d.player.charging;
-    const tall = b.box.maxY - b.box.minY;
     const wide = Math.max(b.box.maxX - b.box.minX, b.box.maxZ - b.box.minZ);
     const f = this.H / 2 / Math.tan((d.camera.fov * D2R) / 2);
     const r = THREE.MathUtils.clamp(((wide * 0.5) / Math.max(20, t.dist + wide * 0.5)) * f, 64, 128) * (1.6 - 0.6 * a);
@@ -566,22 +749,31 @@ export class Visor {
       this.path([x + Math.cos(s) * (r + 10), y + Math.sin(s) * (r + 10), x + Math.cos(s) * (r + 32), y + Math.sin(s) * (r + 32)]);
       this.line(RED, a * 0.9, 2.5);
     }
-    // data sheet, always in the same place, joined to the ring by a line
-    const px = this.W / 2 - 520;
-    const py = 168;
-    const w = 268;
-    const h = 112;
-    const sheet = [px, py, px + w - 26, py, px + w, py + 26, px + w, py + h, px, py + h];
-    this.glass(sheet, 0.4 * a);
-    this.path([px + w - 120, py, px + w - 26, py, px + w, py + 26, px + w, py + h, px + w - 60, py + h]);
-    this.line(INK, a * 0.8, 1.8);
-    const from = [px + w, py + h * 0.6];
+    // joined to its data sheet by a line
+    const from = [this.W / 2 - 520 + 268, 168 + 112 * 0.6];
     const len = Math.hypot(x - from[0], y - from[1]);
     if (len > r + 30) {
       const k = (len - r - 15) / len;
       this.path([from[0], from[1], from[0] + 18, from[1], from[0] + (x - from[0]) * k, from[1] + (y - from[1]) * k]);
       this.line(INK, a * 0.6);
     }
+  }
+
+  /** what the suit knows about the building in the ring, always in the same place */
+  private lockSheet(d: VisorInput) {
+    const t = this.target;
+    const a = t.shown * this.boot;
+    if (a <= 0.02 || t.box < 0 || d.player.state === 'ragdoll') return;
+    const b = this.layout.buildings[t.box];
+    const hot = d.player.charging;
+    const tall = b.box.maxY - b.box.minY;
+    const px = this.W / 2 - 520;
+    const py = 168;
+    const w = 268;
+    const h = 112;
+    this.glass([px, py, px + w - 26, py, px + w, py + 26, px + w, py + h, px, py + h], 0.4 * a);
+    this.path([px + w - 120, py, px + w - 26, py, px + w, py + 26, px + w, py + h, px + w - 60, py + h]);
+    this.line(INK, a * 0.8, 1.8);
     const kind = b.style > 1.5 ? 'GLASS' : b.style > 0.5 ? 'CONCRETE' : 'BRICK';
     this.text(tall > 90 ? 'TOWER' : tall > 35 ? 'HIGH-RISE' : 'BUILDING', px + 12, py + 28, 25, RED, a);
     this.text(hot ? 'TARGET' : 'IN VIEW', px + w - 34, py + 26, 13, INK, a * 0.85, 'right');

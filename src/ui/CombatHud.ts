@@ -94,8 +94,16 @@ export class CombatHud {
     const rockets = fight.incoming();
     for (const r of rockets) blips.push({ x: r.pos.x, z: r.pos.z, rgb: AMBER, r: 3 });
     this.incoming(rockets.slice(0, 4).map((r) => r.pos), camera, me.player.pos, w.charges);
-    this.racks(w, fight);
     if (this.hurt > 0) this.hurtArc(camera);
+  }
+
+  /** the bottom of the screen, which doesn't move: racks, weapons, moves, score */
+  bottom(c: CanvasRenderingContext2D, W: number, H: number, fight: Combat) {
+    this.c = c;
+    this.W = W;
+    this.H = H;
+    this.moves(fight);
+    this.racks(fight.hero.weapons, fight);
   }
 
   private line(rgb: string, a: number, w = 2) {
@@ -228,7 +236,7 @@ export class CombatHud {
     this.text(charges > 0 ? `${Math.round(near)} M   E: FLARES` : `${Math.round(near)} M   NO FLARES, TURN HARD`, x, ty + 22, 15, INK, 0.95, 'center');
   }
 
-  /** what your hands could do: beside the car or drone itself, and how ready each move is */
+  /** what your hands could do: beside the car or drone itself */
   private hands(fight: Combat, camera: THREE.PerspectiveCamera) {
     const c = this.c;
     const chip = (key: string, text: string, x: number, y: number, a = 1) => {
@@ -247,6 +255,11 @@ export class CombatHud {
       const s = this.onScreen(h.at, camera, { x: 0, y: 0 });
       if (s) chip(h.key, h.text, s.x - 11, s.y);
     }
+  }
+
+  /** how ready each move is */
+  private moves(fight: Combat) {
+    const c = this.c;
     ['T GRAB', 'X SLAM'].forEach((name, i) => {
       const x = this.W / 2 - 49 + i * 98;
       const y = this.H - 62 - 76;

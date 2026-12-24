@@ -37,6 +37,8 @@ export class Hud {
   private charge: HTMLDivElement;
   private chargeFill: HTMLDivElement;
   private messageTimer = 0;
+  private said = '';
+  private wait = 0;
   private fpsFrames = 0;
   private fpsTime = 0;
   private fps = 0;
@@ -80,15 +82,27 @@ export class Hud {
     this.messageTimer = 1.5;
   }
 
-  update(dt: number, player: Player) {
+  private readout(player: Player) {
     const kmh = Math.round(player.speed * 3.6);
-    this.stats.innerHTML =
+    const text =
       `<div class="speed">${kmh}<span> km/h</span></div>` +
       (player.speed > 60 ? `<div class="mach">Mach ${(player.speed / 110).toFixed(2)}</div>` : '') +
       `<div>${STATE_LABEL[player.state]}${player.boosting ? ' · BOOST' : ''}${player.stalling ? ' <span class="stall">STALL</span>' : ''}</div>` +
       (player.gLoad > 1.5 ? `<div class="gload${player.gLoad > 5 ? ' high' : ''}">${player.gLoad.toFixed(1)} G</div>` : '') +
       (player.airbrake > 0.1 ? `<div class="airbrake">AIR BRAKE ${Math.round(player.airbrake * 100)}%</div>` : '') +
       `<div>Height ${Math.round(player.pos.y)} m</div>`;
+    if (text === this.said) return;
+    this.said = text;
+    this.stats.innerHTML = text;
+  }
+
+  update(dt: number, player: Player) {
+    // (twenty times a second is as fast as anyone reads)
+    this.wait -= dt;
+    if (this.wait <= 0) {
+      this.wait = 0.05;
+      this.readout(player);
+    }
 
     const charging = player.charging && player.charge > 0.15;
     this.charge.style.opacity = charging ? '1' : '0';

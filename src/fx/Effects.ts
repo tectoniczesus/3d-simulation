@@ -64,6 +64,7 @@ export class Particles {
   private life: Float32Array;
   private maxLife: Float32Array;
   private next = 0;
+  private busy = false;
 
   constructor(
     scene: THREE.Scene,
@@ -90,6 +91,7 @@ export class Particles {
     });
     this.points = new THREE.Points(geo, mat);
     this.points.frustumCulled = false;
+    this.points.visible = false;
     scene.add(this.points);
   }
 
@@ -107,6 +109,7 @@ export class Particles {
     lifeMax: number,
     carrier?: THREE.Vector3,
   ) {
+    if (count > 0) this.busy = true;
     for (let n = 0; n < count; n++) {
       const i = this.next;
       this.next = (this.next + 1) % this.max;
@@ -125,15 +128,18 @@ export class Particles {
   }
 
   update(dt: number) {
+    this.points.visible = this.busy;
+    if (!this.busy) return;
+    this.busy = false;
     const drag = Math.max(0, 1 - dt * this.drag);
     for (let i = 0; i < this.max; i++) {
       const j = i * 3;
       const c = i * 4;
       if (this.life[i] <= 0) {
         this.col[c + 3] = 0;
-        this.col[c] = this.col[c + 1] = this.col[c + 2] = 0;
         continue;
       }
+      this.busy = true;
       this.life[i] -= dt;
       const t = Math.max(0, this.life[i] / this.maxLife[i]); // 1 = new, 0 = dead
       this.vel[j + 1] -= this.gravity * dt;
@@ -165,7 +171,11 @@ export class Particles {
 export class Contrail {
   private readonly n = 96;
   private pts: THREE.Vector3[] = [];
-  private age: Float32Array;
+  /** when each point was dropped (s) */
+  private born: Float64Array;
+  private time = 0;
+  /** when there was last any vapor */
+  private lastVapor = -1e9;
   private strength: Float32Array;
   private count = 0;
   private head = 0; // index of newest point
@@ -179,7 +189,7 @@ export class Contrail {
     private width: number,
   ) {
     for (let i = 0; i < this.n; i++) this.pts.push(new THREE.Vector3());
-    this.age = new Float32Array(this.n);
+    this.born = new Float64Array(this.n);
     this.strength = new Float32Array(this.n);
     this.posArr = new Float32Array(this.n * 2 * 3);
     this.colArr = new Float32Array(this.n * 2 * 4);
@@ -217,12 +227,15 @@ export class Contrail {
       this.count = Math.min(this.n, this.count + 1);
     }
     this.pts[this.head].copy(p);
-    this.age[this.head] = 0;
+    this.born[this.head] = this.time;
     this.strength[this.head] = strength;
+    if (strength > 0.001) this.lastVapor = this.time;
   }
 
   update(dt: number, camPos: THREE.Vector3) {
-    for (let i = 0; i < this.n; i++) this.age[i] += dt;
+    this.time += dt;
+    this.mesh.visible = this.time - this.lastVapor < this.life;
+    if (!this.mesh.visible) return;
     for (let k = 0; k < this.n; k++) {
       const i = (this.head - k + this.n) % this.n;
       const prev = (i + 1) % this.n; // newer
@@ -235,7 +248,7 @@ export class Contrail {
       _v2.subVectors(camPos, p);
       _n.crossVectors(_v, _v2);
       if (_n.lengthSq() < 1e-8) _n.set(0, 1, 0);
-      const age = this.age[i];
+      const age = this.time - this.born[i];
       const w = visible ? this.width * (0.25 + age * 1.6) : 0;
       _n.normalize().multiplyScalar(w);
       const j = k * 6;
@@ -460,6 +473,7 @@ export class Debris {
   private spin: number[] = [];
   private size: number[] = [];
   private life: number[] = [];
+  private busy = false;
 
   constructor(
     scene: THREE.Scene,
@@ -487,6 +501,7 @@ export class Debris {
   }
 
   burst(at: THREE.Vector3, normal: THREE.Vector3, count: number, force: number) {
+    this.busy = true;
     for (let n = 0; n < count; n++) {
       const i = this.next;
       this.next = (this.next + 1) % this.max;
@@ -504,8 +519,12 @@ export class Debris {
   }
 
   update(dt: number) {
+    this.mesh.visible = this.busy;
+    if (!this.busy) return;
+    this.busy = false;
     for (let i = 0; i < this.max; i++) {
       if (this.life[i] <= 0) continue;
+      this.busy = true;
       this.life[i] -= dt;
       const p = this.pos[i];
       const v = this.vel[i];

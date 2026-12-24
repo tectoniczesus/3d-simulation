@@ -12,6 +12,7 @@ import * as THREE from 'three';
  *
  * Which patches are near enough (and in which detail) is settled once a frame in update();
  * which of those are in view is settled separately for the picture and for each shadow map.
+ * Cars that drive and boats that sail are patches of one copy, placed anew as they go.
  */
 
 /** copies in one row of the data texture (four texels each) */
@@ -30,6 +31,7 @@ uniform int uDraw;
 #endif
 mat4 instanceMatrix;
 vec3 instanceColor;
+float batchExtra;
 void batchFetch() {
   int i = int(texelFetch(uFirst, ivec2(gl_DrawID, 0), 0).r) + gl_InstanceID;
   ivec2 at = ivec2((i % ${ROW}) * 4, i / ${ROW});
@@ -39,6 +41,7 @@ void batchFetch() {
   vec4 d = texelFetch(uCopies, at + ivec2(3, 0), 0);
   instanceMatrix = mat4(vec4(a.xyz, 0.0), vec4(b.xyz, 0.0), vec4(c.xyz, 0.0), vec4(d.xyz, 1.0));
   instanceColor = vec3(a.w, b.w, c.w);
+  batchExtra = d.w;
 }
 `;
 
@@ -72,6 +75,10 @@ export interface Patch {
   half: number;
   /** goes into this many of the sun's shadow maps, starting with the sharpest */
   casts: number;
+  /** something that moves, and isn't about just now */
+  away?: boolean;
+  /** how far it reaches from its own middle */
+  reach?: number;
 }
 
 const _m = new THREE.Matrix4();
@@ -102,6 +109,9 @@ export class Batch {
   private slots = new WeakMap<WebGLProgram, WebGLUniformLocation | null>();
   /** hidden copies and where they belong */
   private hidden = new Map<number, Float32Array>();
+  /** copies moved since the last update(): from, to */
+  private movedFrom = Infinity;
+  private movedTo = -1;
 
   /**
    * material: gets the copies' positions and colours as if it were drawn instanced.
@@ -174,9 +184,55 @@ export class Batch {
     }
     items.forEach((it, k) => {
       const e = it.m.elements;
-      this.data.set([e[0], e[1], e[2], it.c.r, e[4], e[5], e[6], it.c.g, e[8], e[9], e[10], it.c.b, e[12], e[13], e[14], 1], (first + k) * 16);
+      this.data.set([e[0], e[1], e[2], it.c.r, e[4], e[5], e[6], it.c.g, e[8], e[9], e[10], it.c.b, e[12], e[13], e[14], 0], (first + k) * 16);
     });
     return first;
+  }
+
+  /** Something that drives or sails about. Returns its number, for move(); until then it isn't drawn. */
+  mover(versions: [shape: THREE.BufferGeometry, range: number][], casts: number, color: THREE.Color): number {
+    let reach = 0;
+    for (const [g] of versions) {
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) reach = Math.max(reach, Math.hypot(p.getX(i), p.getY(i), p.getZ(i)));
+    }
+    const first = this.add([{ m: _m.identity(), c: color }]);
+    const levels = versions.map(([g, range]) => ({ shape: this.shape(g), range }));
+    return this.patches.push({ levels, first, count: 1, x: 0, z: 0, half: 0, casts, away: true, reach }) - 1;
+  }
+
+  /** Put it somewhere (null: away with it). extra: for its material, like how hard it brakes. */
+  move(k: number, m: THREE.Matrix4 | null, extra = 0) {
+    const p = this.patches[k];
+    p.away = !m;
+    if (!m) return;
+    const e = m.elements;
+    const d = this.data;
+    const o = p.first * 16;
+    d[o] = e[0];
+    d[o + 1] = e[1];
+    d[o + 2] = e[2];
+    d[o + 4] = e[4];
+    d[o + 5] = e[5];
+    d[o + 6] = e[6];
+    d[o + 8] = e[8];
+    d[o + 9] = e[9];
+    d[o + 10] = e[10];
+    d[o + 12] = p.x = e[12];
+    d[o + 13] = e[13];
+    d[o + 14] = p.z = e[14];
+    d[o + 15] = extra;
+    if (p.first < this.movedFrom) this.movedFrom = p.first;
+    if (p.first > this.movedTo) this.movedTo = p.first;
+    if (k < this.built) this.boxRound(k, p);
+  }
+
+  private boxRound(k: number, p: Patch) {
+    const o = p.first * 16;
+    for (let a = 0; a < 3; a++) {
+      this.boxes[k * 6 + a] = this.data[o + 12 + a] - p.reach!;
+      this.boxes[k * 6 + 3 + a] = this.data[o + 12 + a] + p.reach!;
+    }
   }
 
   /** where copy i stands (for tests and previews) */
@@ -258,6 +314,7 @@ export class Batch {
     this.boxes = new Float32Array(this.patches.length * 6);
     const all = new THREE.Box3();
     this.patches.forEach((p, k) => {
+      if (p.reach) return this.boxRound(k, p);
       all.makeEmpty();
       for (let c = p.first; c < p.first + p.count; c++) {
         this.matrixOf(c, _m);
@@ -271,6 +328,17 @@ export class Batch {
   /** Which patches are near enough, and in how much detail. */
   update(cam: THREE.Vector3) {
     if (this.built !== this.patches.length) this.build();
+    // what moved goes up to the graphics card, row by row
+    const tex = this.copies.value!;
+    if (this.uploaded && this.movedTo >= 0) {
+      for (let r = Math.floor(this.movedFrom / ROW); r * ROW <= this.movedTo; r++) {
+        const from = Math.max(this.movedFrom, r * ROW);
+        tex.addUpdateRange(from * 16, (Math.min(this.movedTo + 1, (r + 1) * ROW) - from) * 16);
+      }
+      tex.needsUpdate = true;
+    }
+    this.movedFrom = Infinity;
+    this.movedTo = -1;
     const ps = this.patches;
     for (let k = 0; k < ps.length; k++) {
       const p = ps[k];
@@ -280,7 +348,7 @@ export class Batch {
       const d2 = dx * dx + dz * dz;
       const l = p.levels;
       let lod = 0;
-      for (let i = 0; i < l.length; i++)
+      for (let i = 0; i < l.length && !p.away; i++)
         if (d2 < l[i].range * l[i].range) {
           lod = i + 1;
           break;

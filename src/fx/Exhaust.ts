@@ -289,6 +289,7 @@ export class GasParticles {
   private size0: Float32Array;
   private size1: Float32Array;
   private next = 0;
+  private busy = false;
   private mat: THREE.ShaderMaterial;
 
   constructor(
@@ -328,6 +329,7 @@ export class GasParticles {
     this.points = new THREE.Points(geo, this.mat);
     this.points.frustumCulled = false;
     this.points.renderOrder = kind === 'hot' ? 6 : 3;
+    this.points.visible = false;
     scene.add(this.points);
   }
 
@@ -348,6 +350,7 @@ export class GasParticles {
     carrier?: THREE.Vector3,
     frame = 1 / 60,
   ) {
+    if (count > 0) this.busy = true;
     for (let n = 0; n < count; n++) {
       const i = this.next;
       this.next = (this.next + 1) % this.max;
@@ -372,12 +375,16 @@ export class GasParticles {
   /** camera + viewport height in pixels, for perspective point sizes */
   update(dt: number, camera?: THREE.PerspectiveCamera, viewportHeight = 800) {
     if (camera) this.mat.uniforms.scale.value = viewportHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    this.points.visible = this.busy;
+    if (!this.busy) return;
+    this.busy = false;
     const drag = Math.max(0, 1 - dt * this.drag);
     for (let i = 0; i < this.max; i++) {
       if (this.life[i] <= 0) {
         this.alpha[i] = 0;
         continue;
       }
+      this.busy = true;
       const j = i * 3;
       this.life[i] -= dt;
       const t = Math.max(0, this.life[i] / this.maxLife[i]); // 1 = new, 0 = dead
@@ -401,6 +408,6 @@ export class GasParticles {
       }
     }
     const g = this.points.geometry;
-    for (const k of ['position', 'aSize', 'aAlpha', 'aHeat', 'aRot']) g.attributes[k].needsUpdate = true;
+    for (const k in g.attributes) g.attributes[k].needsUpdate = true;
   }
 }

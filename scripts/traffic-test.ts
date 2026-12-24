@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../src/config';
 import { generateCity } from '../src/world/City';
 import { LANES, lightFor, Traffic, TYPES, type Vehicle } from '../src/world/Traffic';
+import { Batch } from '../src/world/Batch';
 import { paintedCar, busGeometry, truckGeometry } from '../src/world/Cars';
 
 let failed = false;
@@ -16,8 +17,8 @@ const layout = generateCity();
 const PITCH = CONFIG.city.blockSize + CONFIG.city.streetWidth;
 const HW = CONFIG.city.streetWidth / 2;
 const half = layout.halfSize;
-const mat = new THREE.MeshStandardMaterial();
-const build = () => new Traffic(new THREE.Scene(), layout, { still: mat });
+const newBatch = () => new Batch(new THREE.Scene(), new THREE.MeshStandardMaterial(), [['normal', 3], ['color', 3], ['aKind', 1]]);
+const build = (stillBatch = newBatch()) => new Traffic(layout, { stillBatch });
 
 // ---------------------------------------------------------------- models
 const tris = TYPES.map((_, t) => (t === 5 ? busGeometry(false) : t === 6 ? truckGeometry(false) : paintedCar(t, false)));
@@ -49,89 +50,92 @@ function overlap(a: Box, b: Box) {
   return true;
 }
 
-const traffic = build();
-const cam = new THREE.Vector3(20, 40, 30);
-const hero = new THREE.Vector3(20, 60, 60); // up in the air: no effect
 const dt = 1 / 30;
-const SECS = 240;
-let offRoad = 0;
-let offLane = 0;
-let overlaps = 0;
-let reds = 0;
-let crossings = 0;
-let turns = 0;
-let speedSum = 0;
-let samples = 0;
-let maxWait = 0;
-let braked = 0;
-let minActive = 1e9;
-const stillFor = new Map<number, number>();
-let longestStill = 0;
-const notes: string[] = [];
-for (let f = 0; f < SECS * 30; f++) {
-  const t = f * dt;
-  const wasLink = traffic.vehicles.map((v) => (v.active && !v.cur.junction ? v.cur.key : -1));
-  traffic.update(dt, t, hero, [], cam);
-  const boxes: Box[] = [];
-  let active = 0;
-  for (const v of traffic.vehicles) {
-    if (!v.active) continue;
-    active++;
-    if (v.cur.junction && wasLink[v.id] >= 0 && v.hasPrev && v.prev.key === wasLink[v.id]) {
-      crossings++;
-      if (v.cur.turn) turns++;
-      if (lightFor(v.cur.dir, t) === 'red') {
-        reds++;
-        if (notes.length < 6) notes.push(`red: ${v.id} at t=${t.toFixed(2)} v=${v.v.toFixed(1)}`);
+// (at a high frame rate, cars far off only move every other frame)
+for (const [rate, SECS] of [[30, 240], [143, 60]]) {
+  const dt = 1 / rate;
+  const traffic = build();
+  const cam = new THREE.Vector3(20, 40, 30);
+  const hero = new THREE.Vector3(20, 60, 60); // up in the air: no effect
+  let offRoad = 0;
+  let offLane = 0;
+  let overlaps = 0;
+  let reds = 0;
+  let crossings = 0;
+  let turns = 0;
+  let speedSum = 0;
+  let samples = 0;
+  let maxWait = 0;
+  let braked = 0;
+  let minActive = 1e9;
+  const stillFor = new Map<number, number>();
+  let longestStill = 0;
+  const notes: string[] = [];
+  for (let f = 0; f < SECS * rate; f++) {
+    const t = f * dt;
+    const wasLink = traffic.vehicles.map((v) => (v.active && !v.cur.junction ? v.cur.key : -1));
+    traffic.update(dt, t, hero, [], cam);
+    const boxes: Box[] = [];
+    let active = 0;
+    for (const v of traffic.vehicles) {
+      if (!v.active) continue;
+      active++;
+      if (v.cur.junction && wasLink[v.id] >= 0 && v.hasPrev && v.prev.key === wasLink[v.id]) {
+        crossings++;
+        if (v.cur.turn) turns++;
+        if (lightFor(v.cur.dir, t) === 'red') {
+          reds++;
+          if (notes.length < 6) notes.push(`red: ${v.id} at t=${t.toFixed(2)} v=${v.v.toFixed(1)}`);
+        }
       }
-    }
-    const p = traffic.pose(v, pose);
-    // no corner of the body over a kerb; on the straight, clear of the parked cars
-    for (const [f0, s0] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-      const x = p.x + (Math.sin(p.yaw) * f0 * v.len) / 2 + (Math.cos(p.yaw) * s0 * v.wid) / 2;
-      const z = p.z + (Math.cos(p.yaw) * f0 * v.len) / 2 - (Math.sin(p.yaw) * s0 * v.wid) / 2;
-      if ((off(x) > HW && off(z) > HW) || Math.abs(x) > half + HW || Math.abs(z) > half + HW) offRoad++;
-    }
-    if (!v.cur.junction && v.u > v.len && Math.min(off(p.x), off(p.z)) + v.wid / 2 > HW - 2.1) offRoad++;
-    if (!v.cur.junction && v.u > v.len) {
-      // the right-hand side of its street, in one of the two lanes
-      const d = v.cur.dir;
-      const centre = d % 2 === 0 ? p.z : p.x;
-      const line = -half + PITCH * Math.round((centre + half) / PITCH);
-      const right = (centre - line) * (d === 0 ? 1 : d === 2 ? -1 : d === 1 ? -1 : 1);
-      if (Math.abs(right - LANES[v.cur.lane]) > 0.05) {
-        offLane++;
-        if (notes.length < 6) notes.push(`lane: ${v.id} dir ${d} at ${right.toFixed(2)}`);
+      const p = traffic.pose(v, pose);
+      // no corner of the body over a kerb; on the straight, clear of the parked cars
+      for (const [f0, s0] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const x = p.x + (Math.sin(p.yaw) * f0 * v.len) / 2 + (Math.cos(p.yaw) * s0 * v.wid) / 2;
+        const z = p.z + (Math.cos(p.yaw) * f0 * v.len) / 2 - (Math.sin(p.yaw) * s0 * v.wid) / 2;
+        if ((off(x) > HW && off(z) > HW) || Math.abs(x) > half + HW || Math.abs(z) > half + HW) offRoad++;
       }
+      if (!v.cur.junction && v.u > v.len && Math.min(off(p.x), off(p.z)) + v.wid / 2 > HW - 2.1) offRoad++;
+      if (!v.cur.junction && v.u > v.len) {
+        // the right-hand side of its street, in one of the two lanes
+        const d = v.cur.dir;
+        const centre = d % 2 === 0 ? p.z : p.x;
+        const line = -half + PITCH * Math.round((centre + half) / PITCH);
+        const right = (centre - line) * (d === 0 ? 1 : d === 2 ? -1 : d === 1 ? -1 : 1);
+        if (Math.abs(right - LANES[v.cur.lane]) > 0.05) {
+          offLane++;
+          if (notes.length < 6) notes.push(`lane: ${v.id} dir ${d} at ${right.toFixed(2)}`);
+        }
+      }
+      boxes.push({ x: p.x, z: p.z, ax: Math.sin(p.yaw), az: Math.cos(p.yaw), l: v.len / 2, w: v.wid / 2, v });
+      speedSum += v.v;
+      samples++;
+      maxWait = Math.max(maxWait, v.wait);
+      if (v.brake > 0.8) braked++;
+      const s = v.v < 0.2 ? (stillFor.get(v.id) ?? 0) + dt : 0;
+      stillFor.set(v.id, s);
+      longestStill = Math.max(longestStill, s);
     }
-    boxes.push({ x: p.x, z: p.z, ax: Math.sin(p.yaw), az: Math.cos(p.yaw), l: v.len / 2, w: v.wid / 2, v });
-    speedSum += v.v;
-    samples++;
-    maxWait = Math.max(maxWait, v.wait);
-    if (v.brake > 0.8) braked++;
-    const s = v.v < 0.2 ? (stillFor.get(v.id) ?? 0) + dt : 0;
-    stillFor.set(v.id, s);
-    longestStill = Math.max(longestStill, s);
+    if (t > 1) minActive = Math.min(minActive, active);
+    for (let i = 0; i < boxes.length && f % Math.round(rate / 30) === 0; i++)
+      for (let j = i + 1; j < boxes.length; j++)
+        if (overlap(boxes[i], boxes[j])) {
+          overlaps++;
+          const a = boxes[i].v;
+          const b = boxes[j].v;
+          const say = (v: Vehicle) => `${v.id}(len ${v.len} ${v.cur.junction ? 'junction' : 'link'} dir ${v.cur.dir} lane ${v.cur.lane} turn ${v.cur.turn}>${v.cur.exitLane} u ${v.u.toFixed(1)} node ${v.cur.node})`;
+          if (notes.length < 12) notes.push(`overlap t=${t.toFixed(1)} ${say(a)} ${say(b)}`);
+        }
   }
-  if (f > 30) minActive = Math.min(minActive, active);
-  for (let i = 0; i < boxes.length; i++)
-    for (let j = i + 1; j < boxes.length; j++)
-      if (overlap(boxes[i], boxes[j])) {
-        overlaps++;
-        const a = boxes[i].v;
-        const b = boxes[j].v;
-        const say = (v: Vehicle) => `${v.id}(len ${v.len} ${v.cur.junction ? 'junction' : 'link'} dir ${v.cur.dir} lane ${v.cur.lane} turn ${v.cur.turn}>${v.cur.exitLane} u ${v.u.toFixed(1)} node ${v.cur.node})`;
-        if (notes.length < 12) notes.push(`overlap t=${t.toFixed(1)} ${say(a)} ${say(b)}`);
-      }
+  for (const n of notes) console.log('  ', n);
+  check(`plenty of traffic, ${rate} frames a second`, minActive >= 60 && traffic.vehicles.length <= 120, `never fewer than ${minActive} of ${traffic.vehicles.length}`);
+  check(`stays on the road, ${rate} frames a second`, offRoad === 0, `${offRoad} frames off`);
+  check(`keeps to its lane on the right, ${rate} frames a second`, offLane === 0, `${offLane} frames off`);
+  check(`never overlaps another, ${rate} frames a second`, overlaps === 0, `${overlaps} overlapping pairs over ${SECS} s`);
+  check(`never runs a red light, ${rate} frames a second`, reds === 0 && crossings > SECS * 2, `${reds} of ${crossings} crossings, ${turns} turns`);
+  check(`keeps moving, ${rate} frames a second`, speedSum / samples > 4 && longestStill < 45, `mean ${(speedSum / samples).toFixed(1)} m/s, longest stand ${longestStill.toFixed(0)} s, longest at a line ${maxWait.toFixed(0)} s`);
+  check(`brake lights come on, ${rate} frames a second`, braked > 0.05 * samples && braked < 0.7 * samples, `${((100 * braked) / samples).toFixed(0)}% of the time`);
 }
-for (const n of notes) console.log('  ', n);
-check('plenty of traffic', minActive >= 60 && traffic.vehicles.length <= 120, `never fewer than ${minActive} of ${traffic.vehicles.length}`);
-check('stays on the road', offRoad === 0, `${offRoad} frames off`);
-check('keeps to its lane on the right', offLane === 0, `${offLane} frames off`);
-check('never overlaps another', overlaps === 0, `${overlaps} overlapping pairs over ${SECS} s`);
-check('never runs a red light', reds === 0 && crossings > 500, `${reds} of ${crossings} crossings, ${turns} turns`);
-check('keeps moving', speedSum / samples > 4 && longestStill < 45, `mean ${(speedSum / samples).toFixed(1)} m/s, longest stand ${longestStill.toFixed(0)} s, longest at a line ${maxWait.toFixed(0)} s`);
-check('brake lights come on', braked > 0.05 * samples && braked < 0.7 * samples, `${((100 * braked) / samples).toFixed(0)}% of the time`);
 
 // ---------------------------------------------------------------- the hero in the road
 {

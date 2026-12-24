@@ -3,6 +3,7 @@ import { CONFIG } from '../config';
 import { CAR_COLORS } from '../style/propColor';
 import { BUS_DIMS, busGeometry, paintedCar, TRUCK_DIMS, truckGeometry } from './Cars';
 import type { CityLayout } from './City';
+import type { Batch } from './Batch';
 import { CAR_DIMS, type PropMaterials } from './Props';
 
 /**
@@ -113,6 +114,8 @@ export interface Vehicle {
   committed: boolean;
   /** seconds held at a stop line */
   wait: number;
+  /** seconds it hasn't moved on yet */
+  owed: number;
 }
 
 /** Traffic lights: the same 24 s cycle and phases as PROP_COLOR in propColor.ts. */
@@ -135,8 +138,10 @@ export class Traffic {
   private half: number;
   /** crossings along one side */
   private side: number;
-  private meshes: THREE.InstancedMesh[][] = [];
-  private brakes: THREE.InstancedBufferAttribute[][] = [];
+  /** what draws them, and each one's number there */
+  private batch: Batch;
+  private drawn: number[];
+  private frames = 0;
   private lastCam = new THREE.Vector3(1e9, 0, 0);
   private seed = 12345;
   private t = 0;
@@ -150,9 +155,8 @@ export class Traffic {
   private pa = { x: 0, z: 0 };
   private pb = { x: 0, z: 0 };
   private m = new THREE.Matrix4();
-  private counts = new Int32Array(TYPES.length * 2);
 
-  constructor(scene: THREE.Scene, layout: CityLayout, mats: Pick<PropMaterials, 'still'>) {
+  constructor(layout: CityLayout, mats: Pick<PropMaterials, 'stillBatch'>) {
     this.half = layout.halfSize;
     this.side = Math.round((this.half * 2) / PITCH) + 1;
 
@@ -184,32 +188,15 @@ export class Traffic {
         brake: 0,
         committed: false,
         wait: 0,
+        owed: 0,
       });
     }
 
-    for (let type = 0; type < TYPES.length; type++) {
-      const pair: THREE.InstancedMesh[] = [];
-      const attrs: THREE.InstancedBufferAttribute[] = [];
-      for (const low of [false, true]) {
-        const geo = type === BUS ? busGeometry(low) : type === TRUCK ? truckGeometry(low) : paintedCar(type, low, true);
-        const brake = new THREE.InstancedBufferAttribute(new Float32Array(COUNT), 1);
-        brake.setUsage(THREE.DynamicDrawUsage);
-        geo.setAttribute('aBrake', brake);
-        const mesh = new THREE.InstancedMesh(geo, mats.still, COUNT);
-        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        mesh.setColorAt(0, this.vehicles[0].color); // (so the colour buffer exists from the start)
-        mesh.count = 0;
-        mesh.frustumCulled = false; // spread all round the camera
-        mesh.castShadow = !low;
-        mesh.receiveShadow = true;
-        mesh.name = 'traffic';
-        scene.add(mesh);
-        pair.push(mesh);
-        attrs.push(brake);
-      }
-      this.meshes.push(pair);
-      this.brakes.push(attrs);
-    }
+    const shapes = TYPES.map((_, type) =>
+      [false, true].map((low) => (type === BUS ? busGeometry(low) : type === TRUCK ? truckGeometry(low) : paintedCar(type, low, true))),
+    );
+    this.batch = mats.stillBatch;
+    this.drawn = this.vehicles.map((v) => this.batch.mover([[shapes[v.type][0], NEAR], [shapes[v.type][1], DROP + 40]], 3, v.color));
   }
 
   private random() {
@@ -531,7 +518,7 @@ export class Traffic {
     out.yaw = Math.atan2(a.x - b.x, a.z - b.z);
     return out;
   }
-  private drawn = { x: 0, z: 0, yaw: 0 };
+  private at = { x: 0, z: 0, yaw: 0 };
 
   /** note who is in the road near the camera */
   private findWalkers(people: readonly { x: number; z: number }[], cam: THREE.Vector3) {
@@ -559,43 +546,31 @@ export class Traffic {
     const jumped = Math.hypot(cam.x - this.lastCam.x, cam.z - this.lastCam.z) > 90;
     this.lastCam.copy(cam);
     if (jumped) for (let i = 0; i < COUNT; i++) this.vehicles[i].active = false;
-    this.findWalkers(people, cam);
+    const turn = this.frames++;
+    if (jumped || turn % 3 === 0) this.findWalkers(people, cam);
 
     for (let i = 0; i < COUNT; i++) {
       const v = this.vehicles[i];
+      let d = 0;
       if (v.active) {
-        const d = Math.hypot(v.x - cam.x, v.z - cam.z);
+        d = Math.hypot(v.x - cam.x, v.z - cam.z);
         // (one stuck for ages, far off, is quietly moved too)
         if (d > DROP || (v.wait > 60 && d > 150)) v.active = false;
       }
-      if (!v.active) this.place(v, cam, hero, jumped);
-      else if (dt > 0) this.drive(v, dt, hero);
-    }
-    this.draw(cam);
-  }
-
-  private draw(cam: THREE.Vector3) {
-    this.counts.fill(0);
-    for (let i = 0; i < COUNT; i++) {
-      const v = this.vehicles[i];
-      if (!v.active) continue;
-      const p = this.pose(v, this.drawn);
-      const low = Math.hypot(p.x - cam.x, cam.y, p.z - cam.z) > NEAR ? 1 : 0;
-      const mesh = this.meshes[v.type][low];
-      const k = this.counts[v.type * 2 + low]++;
-      mesh.setMatrixAt(k, this.m.makeRotationY(p.yaw).setPosition(p.x, 0, p.z));
-      mesh.setColorAt(k, v.color);
-      this.brakes[v.type][low].array[k] = v.brake;
-    }
-    for (let type = 0; type < TYPES.length; type++)
-      for (let low = 0; low < 2; low++) {
-        const mesh = this.meshes[type][low];
-        mesh.count = this.counts[type * 2 + low];
-        mesh.visible = mesh.count > 0;
-        if (!mesh.count) continue;
-        mesh.instanceMatrix.needsUpdate = true;
-        mesh.instanceColor!.needsUpdate = true;
-        this.brakes[type][low].needsUpdate = true;
+      if (!v.active) {
+        v.owed = 0;
+        this.place(v, cam, hero, jumped);
+      } else if (dt > 0) {
+        // (far off, every other frame will do)
+        v.owed += dt;
+        if (d > 100 && dt < 0.012 && (turn + i) % 2) continue;
+        this.drive(v, v.owed, hero);
+        v.owed = 0;
       }
+      if (v.active) {
+        const p = this.pose(v, this.at);
+        this.batch.move(this.drawn[i], this.m.makeRotationY(p.yaw).setPosition(p.x, 0, p.z), v.brake);
+      } else this.batch.move(this.drawn[i], null);
+    }
   }
 }

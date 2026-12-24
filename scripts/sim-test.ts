@@ -581,7 +581,9 @@ console.log(`city: ${layout.buildings.length} boxes, half size ${layout.halfSize
   for (let t = 0; t < 60; t += 1 / 30) {
     people.update(1 / 30, far, still, far);
     people.people.forEach((p, i) => {
-      maxStep = Math.max(maxStep, Math.hypot(p.x - prev[i][0], p.z - prev[i][1]));
+      // (far from everything they move less often, so further at a time)
+      const step = Math.hypot(p.x - prev[i][0], p.z - prev[i][1]);
+      maxStep = Math.max(maxStep, Math.hypot(p.x, p.z) < 295 ? step : step / 4);
       prev[i][0] = p.x;
       prev[i][1] = p.z;
       if (p.state === 2) return; // crossing the street

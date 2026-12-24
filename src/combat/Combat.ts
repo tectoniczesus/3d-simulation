@@ -430,7 +430,6 @@ export class Combat {
       const parked = this.parked(d);
       d.visual.suit.group.visible = !parked || d.visual.suit.looseCount > 0;
       // (nothing to pose while it waits its turn)
-      d.visual.root.matrixWorldAutoUpdate = !parked;
       if (parked) {
         d.visual.root.visible = false;
         d.damage.update(dt, d.player);
@@ -439,12 +438,10 @@ export class Combat {
       this.spot.lerpVectors(d.player.prevPos, d.player.pos, alpha);
       // the further off, the bigger, so it never shrinks to a dot (a wreck stays as it was)
       if (d.alive) d.size = THREE.MathUtils.clamp(B.size * Math.pow(this.spot.distanceTo(camera) / 28, 0.78), B.size, B.farSize);
-      d.visual.suit.size = d.size;
+      d.visual.suit.size = d.visual.size = d.size;
       d.visual.root.scale.setScalar(d.size);
       if (d.player.state !== 'ragdoll') d.visual.root.visible = true;
       d.visual.update(dt, d.player, this.spot, d.pilot.view.forward);
-      // (scaled about its middle: put its feet back on the floor)
-      if (d.player.state === 'grounded') d.visual.root.position.y += BODY_CENTER * (d.size - 1);
       d.damage.update(dt, d.player);
       // from far away the finest parts can't be seen, and the shadow is a dot
       const far = this.spot.distanceTo(camera);

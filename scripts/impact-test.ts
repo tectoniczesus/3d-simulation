@@ -21,14 +21,12 @@ function check(name: string, ok: boolean, detail = '') {
 }
 
 const layout = generateCity();
-const mat = new THREE.MeshStandardMaterial();
-const mats = { still: mat };
 /** a fresh city, hero and wreckage */
 function city(traffic = false) {
   const scene = new THREE.Scene();
   const world = buildCityCollision(layout);
   const props = buildPropMeshes(layout, scene);
-  const tr = traffic ? new Traffic(scene, layout, mats) : null;
+  const tr = traffic ? new Traffic(layout, props.mats) : null;
   const w = new Wreckage(scene, world, layout, props, tr);
   const player = new Player(world, layout.spawn);
   const smashes: Smash[] = [];

@@ -541,7 +541,7 @@ function gullGeometry(landHalf: number) {
 
 // ------------------------------------------------------------------ the harbour
 /** Boats, cranes, buoys and gulls around the city (painterly look only). landHalf: where the sea begins. */
-export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: Pick<PropMaterials, 'still'>) {
+export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: PropMaterials) {
   const root = new THREE.Group();
   root.name = 'harbor';
   scene.add(root);
@@ -560,22 +560,13 @@ export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: Pick<Pro
   dock.receiveShadow = true;
   root.add(dock);
 
-  const instanced = (geo: THREE.BufferGeometry, n: number) => {
-    const mesh = new THREE.InstancedMesh(geo, mats.still, n);
-    mesh.frustumCulled = false; // they move all round the island; a few thousand triangles each
-    mesh.receiveShadow = true;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    root.add(mesh);
-    return mesh;
-  };
-
+  // (they move all round the island; a few thousand triangles each)
+  const batch = mats.stillBatch;
   const fleet = harborFleet(landHalf);
   const HULLS = [0xc8402e, 0x2f5c94, 0xf2eee6, 0xe8b84a, 0x5fa56a];
-  const groups: { boats: Boat[]; mesh: THREE.InstancedMesh }[] = [];
-  const group = (boats: Boat[], geo: THREE.BufferGeometry) => {
-    const mesh = instanced(geo, boats.length);
-    boats.forEach((_, i) => mesh.setColorAt(i, new THREE.Color(HULLS[i % HULLS.length])));
-    groups.push({ boats, mesh });
+  const boats: { b: Boat; k: number }[] = [];
+  const group = (list: Boat[], geo: THREE.BufferGeometry) => {
+    list.forEach((b, i) => boats.push({ b, k: batch.mover([[geo, 1e4]], 0, new THREE.Color(HULLS[i % HULLS.length])) }));
   };
   const sails = fleet.filter((b) => b.kind === 'sail');
   SAILS.forEach((_, v) => group(sails.filter((_, i) => i % SAILS.length === v), sailGeometry(v)));
@@ -584,14 +575,12 @@ export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: Pick<Pro
 
   // buoys, and their lamps blinking in turn
   const spots = buoySpots(landHalf);
-  const buoys = instanced(buoyGeometry(), spots.length);
+  const buoy = buoyGeometry();
+  const buoys = spots.map((s) => batch.mover([[buoy, 900]], 0, new THREE.Color(s.red ? PAL.red : 0x4f9a68)));
   const lamps = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.75, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), spots.length);
   lamps.frustumCulled = false;
   root.add(lamps);
-  spots.forEach((s, i) => {
-    buoys.setColorAt(i, new THREE.Color(s.red ? PAL.red : 0x4f9a68));
-    lamps.setColorAt(i, new THREE.Color(s.red ? 0xff6a48 : 0x8affb0).multiplyScalar(2.4));
-  });
+  spots.forEach((s, i) => lamps.setColorAt(i, new THREE.Color(s.red ? 0xff6a48 : 0x8affb0).multiplyScalar(2.4)));
 
   // one ribbon of foam behind every moving boat
   const moving = fleet.filter((b) => b.loop);
@@ -655,31 +644,30 @@ export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: Pick<Pro
   gulls.frustumCulled = false;
   root.add(gulls);
 
-  const update = (t: number, _cam: THREE.Vector3) => {
+  /** boats and buoys take their time: of `every` calls, each moves in one */
+  const step = (t: number, turn: number, every: number) => {
     uTime.value = t;
-    for (const g of groups) {
-      g.boats.forEach((b, i) => {
-        boatPose(b, t, pose);
-        const ph = b.variant * 2.4;
-        const big = b.kind === 'cargo' ? 0.3 : b.kind === 'ferry' ? 0.5 : 1;
-        const heel = b.kind === 'sail' ? 0.1 : 0;
-        e.set(Math.sin(t * 0.9 + ph) * 0.022 * big, pose.yaw, heel + Math.sin(t * 1.15 + ph * 1.7) * 0.045 * big);
-        m.compose(v.set(pose.x, WATER_Y + Math.sin(t * 1.3 + ph) * 0.18 * big, pose.z), q.setFromEuler(e), one);
-        g.mesh.setMatrixAt(i, m);
-      });
-      g.mesh.instanceMatrix.needsUpdate = true;
+    for (let i = every > 1 ? turn & 1 : 0; i < boats.length; i += every > 1 ? 2 : 1) {
+      const { b, k } = boats[i];
+      boatPose(b, t, pose);
+      const ph = b.variant * 2.4;
+      const big = b.kind === 'cargo' ? 0.3 : b.kind === 'ferry' ? 0.5 : 1;
+      const heel = b.kind === 'sail' ? 0.1 : 0;
+      e.set(Math.sin(t * 0.9 + ph) * 0.022 * big, pose.yaw, heel + Math.sin(t * 1.15 + ph * 1.7) * 0.045 * big);
+      batch.move(k, m.compose(v.set(pose.x, WATER_Y + Math.sin(t * 1.3 + ph) * 0.18 * big, pose.z), q.setFromEuler(e), one));
     }
-    spots.forEach((s, i) => {
+    for (let i = turn % every; i < spots.length; i += every) {
+      const s = spots[i];
       e.set(Math.sin(t * 1.1 + i) * 0.09, 0, Math.sin(t * 0.8 + i * 1.9) * 0.11);
       m.compose(v.set(s.x, WATER_Y + Math.sin(t * 1.4 + i * 2.1) * 0.2, s.z), q.setFromEuler(e), one);
-      buoys.setMatrixAt(i, m);
+      batch.move(buoys[i], m);
       const on = (t * 0.5 + i * 0.17) % 1 < 0.45 ? 1 : 0;
       m.compose(v.set(0, 4.1, 0).applyMatrix4(m), q.identity(), one).scale(v.set(on, on, on));
       lamps.setMatrixAt(i, m);
-    });
-    buoys.instanceMatrix.needsUpdate = true;
+    }
     lamps.instanceMatrix.needsUpdate = true;
-    moving.forEach((b, n) => {
+    for (let n = turn % every; n < moving.length; n += every) {
+      const b = moving[n];
       const { hl, hw } = BOAT_SIZE[b.kind];
       const long = 12 + b.speed * (b.kind === 'cargo' ? 18 : 8);
       for (let k = 0; k <= WAKE_SEG; k++) {
@@ -694,11 +682,12 @@ export function buildHarbor(scene: THREE.Scene, landHalf: number, mats: Pick<Pro
           wakePos[o + 2] = pose.z + rz * ACROSS[j];
         }
       }
-    });
+    }
     wakeGeo.attributes.position.needsUpdate = true;
   };
-  update(0, v);
+  step(0, 0, 1);
+  let turn = 0;
 
   /** t: seconds, for bobbing and sailing */
-  return { update };
+  return { update: (t: number) => step(t, turn++, 4) };
 }

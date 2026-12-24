@@ -53,6 +53,9 @@ interface Person {
   /** knocked down: a tumbling body (centre of mass, velocity, orientation, spin) */
   body: Body | null;
   flee: number;
+  /** far off: frames to leave them be, and the time they haven't had yet (s) */
+  skip: number;
+  owed: number;
   shirt: THREE.Color;
   pants: THREE.Color;
   skin: THREE.Color;
@@ -743,7 +746,8 @@ export class Pedestrians {
   private sc = new THREE.Vector3();
   private axis = new THREE.Vector3();
   private offset = new THREE.Matrix4().makeTranslation(0, -COM, 0);
-  private tick = 0;
+  private lastCam = new THREE.Vector3();
+  private lastHero = new THREE.Vector3();
 
   /** someone got knocked over by the hero (speed of the hit) */
   onKnock: (speed: number, at: THREE.Vector3) => void = () => {};
@@ -787,6 +791,8 @@ export class Pedestrians {
           t: 0,
           body: null,
           flee: 0,
+          skip: 0,
+          owed: 0,
           shirt: new THREE.Color(pick(SHIRTS)).multiplyScalar(0.8 + Math.random() * 0.4),
           pants: new THREE.Color(pick(PANTS)),
           skin: new THREE.Color(pick(SKIN)),
@@ -854,13 +860,13 @@ export class Pedestrians {
     const d = b.maxZ - b.minZ - 2 * p.inset;
     const P = 2 * (w + d);
     const s = ((p.s % P) + P) % P;
-    const corners = [0, w, w + d, 2 * w + d, P];
+    // (corners at 0, w, w + d, 2 w + d and P)
     if (p.dir > 0) {
-      for (const c of corners) if (c > s + 1e-6) return c - s;
-    } else {
-      for (let i = corners.length - 1; i >= 0; i--) if (corners[i] < s - 1e-6) return s - corners[i];
+      const q = s + 1e-6;
+      return (w > q ? w : w + d > q ? w + d : 2 * w + d > q ? 2 * w + d : P) - s;
     }
-    return Infinity;
+    const q = s - 1e-6;
+    return q <= 0 ? Infinity : s - (2 * w + d < q ? 2 * w + d : w + d < q ? w + d : w < q ? w : 0);
   }
 
   /**
@@ -1046,19 +1052,28 @@ export class Pedestrians {
     let drawn = 0;
     const range2 = DRAW_RANGE * DRAW_RANGE;
     const outer = dt;
-    this.tick = (this.tick + 1) % 4;
     this.crowd.begin(outer);
+    // somewhere else all of a sudden: everyone has to be looked at
+    const jumped = camPos.distanceToSquared(this.lastCam) > 50 * 50 || hero.distanceToSquared(this.lastHero) > 50 * 50;
+    this.lastCam.copy(camPos);
+    this.lastHero.copy(hero);
     for (let pi = 0; pi < this.people.length; pi++) {
       const p = this.people[pi];
-      // people far from the camera (and the hero) aren't drawn: step them every 4th frame
-      let dt = outer;
+      // people far from the camera (and the hero) aren't drawn: they get their time now and then
+      if (p.skip > 0 && !jumped) {
+        p.skip--;
+        p.owed += outer;
+        continue;
+      }
+      const dt = outer + p.owed;
+      p.owed = 0;
       const fx = p.x - camPos.x;
       const fz = p.z - camPos.z;
       const hx2 = p.x - hero.x;
       const hz2 = p.z - hero.z;
-      if (p.state !== S.Down && fx * fx + fz * fz > 300 * 300 && hx2 * hx2 + hz2 * hz2 > 300 * 300) {
-        if ((pi & 3) !== this.tick) continue;
-        dt = outer * 4;
+      if (p.state !== S.Down) {
+        const away = Math.min(fx * fx + fz * fz, hx2 * hx2 + hz2 * hz2);
+        if (away > 300 * 300) p.skip = away > 420 * 420 ? 12 + (pi & 7) : 3;
       }
       // --- the hero
       const dx = p.x - hero.x;
@@ -1148,7 +1163,8 @@ export class Pedestrians {
         }
         case S.Down: {
           const b = p.body!;
-          if (this.stepBody(p, b, dt)) {
+          // (just bowled over: the fall starts now, whatever time was owed)
+          if (this.stepBody(p, b, outer)) {
             p.body = null;
             p.state = S.Walk;
             this.returnToSidewalk(p);
@@ -1164,7 +1180,7 @@ export class Pedestrians {
       }
       // turn smoothly toward where they're heading
       let dy = targetYaw - p.yaw;
-      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      if (dy > Math.PI || dy < -Math.PI) dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       p.yaw += dy * Math.min(1, dt * (p.state === S.Flee ? 12 : 6));
 
       // --- draw the ones near the camera

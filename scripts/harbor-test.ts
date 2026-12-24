@@ -122,14 +122,32 @@ scene.traverse((o) => {
   const g = m.geometry;
   tris += ((g.index ? g.index.count : g.attributes.position.count) / 3) * (m.isInstancedMesh ? m.count! : 1);
 });
-check('about a dozen draw calls', calls <= 20, `${calls}`);
+// (boats and buoys are drawn with the city's other solid things)
+const batch = props.mats.stillBatch;
+const afloat = batch.patches.filter((p) => p.reach);
+for (const p of afloat) tris += batch.geometryOf(p.levels[0].shape).index!.count / 3;
+check('every boat and buoy is drawn', afloat.length === fleet.length + buoySpots(L).length && afloat.every((p) => !p.away), `${afloat.length}`);
+check('only a few draw calls', calls <= 6, `${calls}`);
 check('well inside the triangle budget', tris < 300_000, `${Math.round(tris)}`);
 let nan = 0;
 const scan = (a: ArrayLike<number>) => {
   for (let i = 0; i < a.length; i++) if (!Number.isFinite(a[i])) nan++;
 };
+const place = new THREE.Matrix4();
+let apart = 0;
 for (const t of [0, 17.3, 999, 86_400.5]) {
-  harbor.update(t, new THREE.Vector3());
+  for (let i = 0; i < 4; i++) harbor.update(t); // (each boat has its turn)
+  afloat.slice(0, fleet.length).forEach((p) => {
+    batch.matrixOf(p.first, place);
+    scan(place.elements);
+    // drawn where it sails
+    let near = Infinity;
+    for (const b of fleet) {
+      boatPose(b, t, pose);
+      near = Math.min(near, Math.hypot(place.elements[12] - pose.x, place.elements[14] - pose.z));
+    }
+    apart = Math.max(apart, near);
+  });
   for (const m of meshes) {
     for (const a of Object.values(m.geometry.attributes)) scan((a as THREE.BufferAttribute).array);
     const inst = m as THREE.InstancedMesh;
@@ -137,6 +155,7 @@ for (const t of [0, 17.3, 999, 86_400.5]) {
   }
 }
 check('nothing is NaN', nan === 0, `${nan}`);
+check('boats are drawn where they sail', apart < 0.01, `${apart.toFixed(3)} m off`);
 
 for (const [name, src, given] of [
   ['wake foam', WAKE_FRAG, { uTime: 'const float', uFoamColor: 'const vec3', vFoam: 'const float', vW: 'const vec3', cameraPosition: 'const vec3' }],

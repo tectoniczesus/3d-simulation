@@ -699,7 +699,6 @@ function propMaterial(time: { value: number }, wind = false) {
         ${WIND_DECL}
         varying float vKind;
         varying vec3 vInst;
-        attribute float aBrake;
         varying float vBrake;`,
       )
       .replace(
@@ -709,7 +708,11 @@ function propMaterial(time: { value: number }, wind = false) {
           vColor.rgb = color.rgb;
         #endif
         vKind = aKind;
-        vBrake = aBrake; // (0 where a mesh has none: parked cars)
+        #ifdef BATCH
+          vBrake = batchExtra; // (moving traffic: how hard it brakes)
+        #else
+          vBrake = 0.0;
+        #endif
         vInst = vec3(1.0);
         #ifdef USE_INSTANCING_COLOR
           vInst = instanceColor.rgb;

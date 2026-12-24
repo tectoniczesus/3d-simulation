@@ -76,6 +76,11 @@ export function makeContacts(): Contacts {
 }
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+// (a mover's box and a ray in its own frame: across, up, along)
+const _p = new Float64Array(3);
+const _d = new Float64Array(3);
+const _lo = new Float64Array(3);
+const _hi = new Float64Array(3);
 
 /**
  * Collision world: a list of boxes plus a uniform grid on the XZ plane so
@@ -105,6 +110,11 @@ export class World {
     return this.isWater(x, z) ? WATER_Y : 0;
   }
   private grid = new Map<number, number[]>();
+  /** the grid cells that hold anything */
+  private x0 = Infinity;
+  private x1 = -Infinity;
+  private z0 = Infinity;
+  private z1 = -Infinity;
   private stamps: number[] = [];
   private stamp = 0;
 
@@ -122,6 +132,10 @@ export class World {
     const x1 = Math.floor(b.maxX / this.cellSize);
     const z0 = Math.floor(b.minZ / this.cellSize);
     const z1 = Math.floor(b.maxZ / this.cellSize);
+    this.x0 = Math.min(this.x0, x0);
+    this.x1 = Math.max(this.x1, x1);
+    this.z0 = Math.min(this.z0, z0);
+    this.z1 = Math.max(this.z1, z1);
     for (let x = x0; x <= x1; x++) {
       for (let z = z0; z <= z1; z++) {
         const key = this.key(x, z);
@@ -416,6 +430,7 @@ export class World {
   resolveSphere(p: THREE.Vector3, r: number, outNormal: THREE.Vector3): boolean {
     let touched = false;
     this.query(p.x - r, p.z - r, p.x + r, p.z + r, (b) => {
+      if (p.y - r > b.maxY || p.y + r < b.minY) return;
       const cx = clamp(p.x, b.minX, b.maxX);
       const cy = clamp(p.y, b.minY, b.maxY);
       const cz = clamp(p.z, b.minZ, b.maxZ);
@@ -430,23 +445,36 @@ export class World {
         p.addScaledVector(outNormal, r - d);
       } else {
         // center inside the box: leave through the nearest face
-        const opts: [number, number, number, number][] = [
-          [p.x - b.minX, -1, 0, 0],
-          [b.maxX - p.x, 1, 0, 0],
-          [p.y - b.minY, 0, -1, 0],
-          [b.maxY - p.y, 0, 1, 0],
-          [p.z - b.minZ, 0, 0, -1],
-          [b.maxZ - p.z, 0, 0, 1],
-        ];
-        let best = opts[0];
-        for (const o of opts) if (o[0] < best[0]) best = o;
-        outNormal.set(best[1], best[2], best[3]);
-        p.addScaledVector(outNormal, best[0] + r);
+        let best = p.x - b.minX;
+        outNormal.set(-1, 0, 0);
+        if (b.maxX - p.x < best) {
+          best = b.maxX - p.x;
+          outNormal.set(1, 0, 0);
+        }
+        if (p.y - b.minY < best) {
+          best = p.y - b.minY;
+          outNormal.set(0, -1, 0);
+        }
+        if (b.maxY - p.y < best) {
+          best = b.maxY - p.y;
+          outNormal.set(0, 1, 0);
+        }
+        if (p.z - b.minZ < best) {
+          best = p.z - b.minZ;
+          outNormal.set(0, 0, -1);
+        }
+        if (b.maxZ - p.z < best) {
+          best = b.maxZ - p.z;
+          outNormal.set(0, 0, 1);
+        }
+        p.addScaledVector(outNormal, best + r);
       }
       touched = true;
     });
     for (const m of this.movers) {
       if (p.y - r > m.maxY || p.y + r < m.minY) continue;
+      const span = m.hx + m.hz + r;
+      if (Math.abs(p.x - m.x) > span || Math.abs(p.z - m.z) > span) continue;
       const c = Math.cos(m.yaw);
       const s = Math.sin(m.yaw);
       const lx = (p.x - m.x) * c - (p.z - m.z) * s;
@@ -474,13 +502,25 @@ export class World {
   shoot(o: THREE.Vector3, dir: THREE.Vector3, maxDist: number, out: RayHit): boolean {
     let hit = this.raycast(o, dir, maxDist, out);
     let best = hit ? out.dist : maxDist;
+    const p = _p;
+    const d = _d;
+    const lo = _lo;
+    const hi = _hi;
     for (const m of this.movers) {
       const c = Math.cos(m.yaw);
       const s = Math.sin(m.yaw);
-      const p = [(o.x - m.x) * c - (o.z - m.z) * s, o.y, (o.x - m.x) * s + (o.z - m.z) * c];
-      const d = [dir.x * c - dir.z * s, dir.y, dir.x * s + dir.z * c];
-      const lo = [-m.hx, m.minY, -m.hz];
-      const hi = [m.hx, m.maxY, m.hz];
+      p[0] = (o.x - m.x) * c - (o.z - m.z) * s;
+      p[1] = o.y;
+      p[2] = (o.x - m.x) * s + (o.z - m.z) * c;
+      d[0] = dir.x * c - dir.z * s;
+      d[1] = dir.y;
+      d[2] = dir.x * s + dir.z * c;
+      hi[0] = m.hx;
+      hi[1] = m.maxY;
+      hi[2] = m.hz;
+      lo[0] = -m.hx;
+      lo[1] = m.minY;
+      lo[2] = -m.hz;
       let t0 = 0;
       let t1 = best;
       let axis = -1;
@@ -522,55 +562,97 @@ export class World {
     let reach = maxDist;
     if (dir.y > 1e-6) reach = Math.min(reach, Math.max(0, (this.maxY - o.y) / dir.y + 1));
     else if (dir.y < -1e-6) reach = Math.min(reach, Math.max(0, (o.y - WATER_Y) / -dir.y + 1));
-    const ex = o.x + dir.x * reach;
-    const ez = o.z + dir.z * reach;
-    const od = [o.x, o.y, o.z];
-    const dd = [dir.x, dir.y, dir.z];
-
-    this.query(Math.min(o.x, ex), Math.min(o.z, ez), Math.max(o.x, ex), Math.max(o.z, ez), (b, i) => {
-      const mins = [b.minX, b.minY, b.minZ];
-      const maxs = [b.maxX, b.maxY, b.maxZ];
-      let tmin = 0;
-      let tmax = best;
-      let axis = -1;
-      for (let a = 0; a < 3; a++) {
-        if (Math.abs(dd[a]) < 1e-9) {
-          if (od[a] < mins[a] || od[a] > maxs[a]) return;
-          continue;
+    // walk the grid along it, cell by cell, until something nearer than the next cell is hit
+    const C = this.cellSize;
+    const stamp = ++this.stamp;
+    const { x: ox, y: oy, z: oz } = o;
+    const { x: dx, y: dy, z: dz } = dir;
+    const flatX = Math.abs(dx) < 1e-9;
+    const flatY = Math.abs(dy) < 1e-9;
+    const flatZ = Math.abs(dz) < 1e-9;
+    let gx = Math.floor(ox / C);
+    let gz = Math.floor(oz / C);
+    // (where it crosses into the next cell, each way)
+    let tx = flatX ? Infinity : ((dx > 0 ? gx + 1 : gx) * C - ox) / dx;
+    let tz = flatZ ? Infinity : ((dz > 0 ? gz + 1 : gz) * C - oz) / dz;
+    for (;;) {
+      const cell = this.grid.get(this.key(gx, gz));
+      if (cell)
+        for (let k = 0; k < cell.length; k++) {
+          const i = cell[k];
+          if (this.stamps[i] === stamp) continue;
+          this.stamps[i] = stamp;
+          const b = this.boxes[i];
+          let tmin = 0;
+          let tmax = best;
+          let axis = -1;
+          if (flatX) {
+            if (ox < b.minX || ox > b.maxX) continue;
+          } else {
+            const near = ((dx > 0 ? b.minX : b.maxX) - ox) / dx;
+            const far = ((dx > 0 ? b.maxX : b.minX) - ox) / dx;
+            if (near > tmin) {
+              tmin = near;
+              axis = 0;
+            }
+            if (far < tmax) tmax = far;
+            if (tmin > tmax) continue;
+          }
+          if (flatY) {
+            if (oy < b.minY || oy > b.maxY) continue;
+          } else {
+            const near = ((dy > 0 ? b.minY : b.maxY) - oy) / dy;
+            const far = ((dy > 0 ? b.maxY : b.minY) - oy) / dy;
+            if (near > tmin) {
+              tmin = near;
+              axis = 1;
+            }
+            if (far < tmax) tmax = far;
+            if (tmin > tmax) continue;
+          }
+          if (flatZ) {
+            if (oz < b.minZ || oz > b.maxZ) continue;
+          } else {
+            const near = ((dz > 0 ? b.minZ : b.maxZ) - oz) / dz;
+            const far = ((dz > 0 ? b.maxZ : b.minZ) - oz) / dz;
+            if (near > tmin) {
+              tmin = near;
+              axis = 2;
+            }
+            if (far < tmax) tmax = far;
+            if (tmin > tmax) continue;
+          }
+          // (axis -1: the ray starts inside this box: ignore it)
+          if (axis < 0 || tmin >= best) continue;
+          best = tmin;
+          bestAxis = axis;
+          bestBox = i;
+          hit = true;
         }
-        let t1 = (mins[a] - od[a]) / dd[a];
-        let t2 = (maxs[a] - od[a]) / dd[a];
-        if (t1 > t2) [t1, t2] = [t2, t1];
-        if (t1 > tmin) {
-          tmin = t1;
-          axis = a;
-        }
-        if (t2 < tmax) tmax = t2;
-        if (tmin > tmax) return;
+      const next = tx < tz ? tx : tz;
+      if (next > best || next > reach) break;
+      if (tx < tz) {
+        gx += dx > 0 ? 1 : -1;
+        tx += C / Math.abs(dx);
+        if (dx > 0 ? gx > this.x1 : gx < this.x0) break;
+      } else {
+        gz += dz > 0 ? 1 : -1;
+        tz += C / Math.abs(dz);
+        if (dz > 0 ? gz > this.z1 : gz < this.z0) break;
       }
-      if (axis === -1) return; // ray starts inside this box: ignore it
-      if (tmin < best) {
-        best = tmin;
-        bestAxis = axis;
-        bestBox = i;
-        hit = true;
-      }
-    });
+    }
 
     let water = false;
     if (dir.y < -1e-9) {
       // land (y = 0) where the ray comes down over land, else the sea surface
-      for (const [gy, wantWater] of [
-        [0, false],
-        [WATER_Y, true],
-      ] as const) {
-        const t = (gy - o.y) / dir.y;
+      for (let k = 0; k < 2; k++) {
+        const t = ((k ? WATER_Y : 0) - o.y) / dir.y;
         if (t < 0 || t >= best) continue;
-        if (this.isWater(o.x + dir.x * t, o.z + dir.z * t) !== wantWater) continue;
+        if (this.isWater(o.x + dir.x * t, o.z + dir.z * t) !== (k === 1)) continue;
         best = t;
         bestAxis = 1;
         bestBox = -1;
-        water = wantWater;
+        water = k === 1;
         hit = true;
         break;
       }
@@ -583,10 +665,9 @@ export class World {
     out.point.copy(o).addScaledVector(dir, best);
     out.normal.set(0, 0, 0);
     if (bestBox === -1) out.normal.y = 1;
-    else {
-      const comp = bestAxis === 0 ? 'x' : bestAxis === 1 ? 'y' : 'z';
-      out.normal[comp] = dd[bestAxis] > 0 ? -1 : 1;
-    }
+    else if (bestAxis === 0) out.normal.x = dx > 0 ? -1 : 1;
+    else if (bestAxis === 1) out.normal.y = dy > 0 ? -1 : 1;
+    else out.normal.z = dz > 0 ? -1 : 1;
     return true;
   }
 }

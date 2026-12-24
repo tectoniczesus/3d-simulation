@@ -15,6 +15,12 @@ const _t = new THREE.Vector3();
 const _c = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _qi = new THREE.Quaternion();
+// (for solve(), which nothing interrupts)
+const _N = new THREE.Vector3();
+const _at = new THREE.Vector3();
+const _j = new THREE.Vector3();
+const _tang = new THREE.Vector3();
+const _out = new THREE.Vector3();
 
 /** directions in which a body's outermost points are looked for */
 const DIRS: THREE.Vector3[] = [];
@@ -58,6 +64,12 @@ export class Body {
   private cd = new Float32Array(MAX_CONTACTS);
   private cv = new Float32Array(MAX_CONTACTS);
   private cj = new Float32Array(MAX_CONTACTS);
+  /** boxes close by, and a corner of its own being looked at (`solid` may move other bodies) */
+  private near: AABB[] = [];
+  private idx: number[] = [];
+  private pt = new THREE.Vector3();
+  private postN = new THREE.Vector3();
+  private postAt = new THREE.Vector3();
 
   constructor(
     vertices: Float32Array[],
@@ -149,21 +161,35 @@ export class Body {
   inside(p: THREE.Vector3, m: number, normal?: THREE.Vector3) {
     _qi.copy(this.rot).invert();
     _p.subVectors(p, this.pos).applyQuaternion(_qi);
-    const d = [_p.x - this.min.x, this.max.x - _p.x, _p.y - this.min.y, this.max.y - _p.y, _p.z - this.min.z, this.max.z - _p.z];
-    let best = 0;
-    for (let i = 0; i < 6; i++) {
-      if (d[i] + m < 0) return -1;
-      if (d[i] < d[best]) best = i;
+    const x0 = _p.x - this.min.x;
+    const x1 = this.max.x - _p.x;
+    const y0 = _p.y - this.min.y;
+    const y1 = this.max.y - _p.y;
+    const z0 = _p.z - this.min.z;
+    const z1 = this.max.z - _p.z;
+    const d = Math.min(x0, x1, y0, y1, z0, z1);
+    if (d + m < 0) return -1;
+    if (normal) {
+      if (d === x0) normal.set(-1, 0, 0);
+      else if (d === x1) normal.set(1, 0, 0);
+      else if (d === y0) normal.set(0, -1, 0);
+      else if (d === y1) normal.set(0, 1, 0);
+      else normal.set(0, 0, d === z0 ? -1 : 1);
+      normal.applyQuaternion(this.rot);
     }
-    normal?.set(best === 0 ? -1 : best === 1 ? 1 : 0, best === 2 ? -1 : best === 3 ? 1 : 0, best === 4 ? -1 : best === 5 ? 1 : 0).applyQuaternion(this.rot);
-    return d[best] + m;
+    return d + m;
   }
 
   private contact(x: number, y: number, z: number, nx: number, ny: number, nz: number, depth: number) {
     if (this.n >= MAX_CONTACTS) return;
     const i = this.n++;
-    this.cp.set([x, y, z], i * 3);
-    this.cn.set([nx, ny, nz], i * 3);
+    const o = i * 3;
+    this.cp[o] = x;
+    this.cp[o + 1] = y;
+    this.cp[o + 2] = z;
+    this.cn[o] = nx;
+    this.cn[o + 1] = ny;
+    this.cn[o + 2] = nz;
     this.cd[i] = depth;
     this.cj[i] = 0;
   }
@@ -194,8 +220,8 @@ export class Body {
     this.n = 0;
     const R = this.radius;
     const P = this.points;
-    const near: AABB[] = [];
-    const idx: number[] = [];
+    const { near, idx } = this;
+    near.length = idx.length = 0;
     world.query(this.pos.x - R, this.pos.z - R, this.pos.x + R, this.pos.z + R, (b, i) => {
       if (this.pos.x + R < b.minX || this.pos.x - R > b.maxX || this.pos.z + R < b.minZ || this.pos.z - R > b.maxZ || this.pos.y + R < b.minY || this.pos.y - R > b.maxY) return;
       near.push(b);
@@ -208,8 +234,8 @@ export class Body {
       const y0 = Math.max(b.minY, this.pos.y - R);
       const y1 = Math.min(b.maxY, this.pos.y + R);
       let deep = 0;
-      const n = new THREE.Vector3();
-      const at = new THREE.Vector3();
+      const n = this.postN;
+      const at = this.postAt;
       const x = (b.minX + b.maxX) / 2;
       const z = (b.minZ + b.maxZ) / 2;
       for (let e = 0; e <= 4; e++) {
@@ -226,19 +252,26 @@ export class Body {
       this.contact(at.x, at.y, at.z, n.x, 0, n.z, Math.min(deep, 0.3));
     }
     let gone = -1;
-    const pt = new THREE.Vector3(); // (its own: `solid` may move other bodies)
     for (let i = 0; i < P.length; i += 3) {
-      const _p = pt.set(P[i], P[i + 1], P[i + 2]).applyQuaternion(this.rot).add(this.pos);
+      const _p = this.pt.set(P[i], P[i + 1], P[i + 2]).applyQuaternion(this.rot).add(this.pos);
       const gy = world.groundY(_p.x, _p.z);
       if (_p.y < gy + 0.005) this.contact(_p.x, _p.y, _p.z, 0, 1, 0, gy - _p.y);
       for (let k = 0; k < near.length; k++) {
         const b = near[k];
         if (idx[k] === gone || _p.x < b.minX || _p.x > b.maxX || _p.z < b.minZ || _p.z > b.maxZ || _p.y < b.minY || _p.y > b.maxY + 0.005) continue;
         // out through the nearest face
-        const d = [_p.x - b.minX, b.maxX - _p.x, _p.z - b.minZ, b.maxZ - _p.z, b.maxY - _p.y, _p.y - b.minY];
-        let m = 0;
-        for (let e = 1; e < (b.minY < 0.5 ? 5 : 6); e++) if (d[e] < d[m]) m = e;
-        if (b.maxY < 0.3) m = 4; // a pavement: always up, never sideways out from under it
+        const d0 = _p.x - b.minX;
+        const d1 = b.maxX - _p.x;
+        const d2 = _p.z - b.minZ;
+        const d3 = b.maxZ - _p.z;
+        const up = b.maxY - _p.y;
+        const down = b.minY < 0.5 ? Infinity : _p.y - b.minY;
+        let depth = Math.min(d0, d1, d2, d3, up, down);
+        let m = depth === d0 ? 0 : depth === d1 ? 1 : depth === d2 ? 2 : depth === d3 ? 3 : depth === up ? 4 : 5;
+        if (b.maxY < 0.3) {
+          m = 4; // a pavement: always up, never sideways out from under it
+          depth = up;
+        }
         const nx = m === 0 ? -1 : m === 1 ? 1 : 0;
         const nz = m === 2 ? -1 : m === 3 ? 1 : 0;
         const ny = m === 4 ? 1 : m === 5 ? -1 : 0;
@@ -247,7 +280,7 @@ export class Body {
           gone = idx[k];
           continue;
         }
-        this.contact(_p.x, _p.y, _p.z, nx, ny, nz, d[m]);
+        this.contact(_p.x, _p.y, _p.z, nx, ny, nz, depth);
       }
     }
     this.touching = this.n > 0 || this.leaning;
@@ -271,9 +304,9 @@ export class Body {
 
   private solve() {
     if (!this.n) return;
-    const N = new THREE.Vector3();
-    const at = new THREE.Vector3();
-    const j = new THREE.Vector3();
+    const N = _N;
+    const at = _at;
+    const j = _j;
     for (let i = 0; i < this.n; i++) {
       at.fromArray(this.cp, i * 3);
       N.fromArray(this.cn, i * 3);
@@ -296,7 +329,7 @@ export class Body {
         this.apply(j.copy(N).multiplyScalar(this.cj[i] - was), at);
         // friction, never more than it can grip
         this.velocityAt(at, _rv);
-        const tang = new THREE.Vector3().copy(_rv).addScaledVector(N, -_rv.dot(N));
+        const tang = _tang.copy(_rv).addScaledVector(N, -_rv.dot(N));
         const ts = tang.length();
         if (ts < 1e-4) continue;
         tang.divideScalar(-ts);
@@ -304,7 +337,7 @@ export class Body {
         this.apply(j.copy(tang).multiplyScalar(jt), at);
       }
     // ease it out of whatever it sank into
-    const out = new THREE.Vector3();
+    const out = _out.set(0, 0, 0);
     for (let i = 0; i < this.n; i++) {
       N.fromArray(this.cn, i * 3);
       const d = this.cd[i] - out.dot(N) - 0.006;

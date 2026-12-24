@@ -286,6 +286,10 @@ export class PlayerVisual {
   /** shoulder launchers, left and right, and how far they are out (0..1) */
   readonly launchers: LauncherHandles[] = [];
   launcherOut = 0;
+  /** how many times life size it is drawn (drones, so they can be seen from afar) */
+  size = 1;
+  /** standing, that much taller (m) */
+  private raise = 0;
   readonly nozzles: Nozzle[] = [];
   private M: HeroMaterials;
 
@@ -310,7 +314,7 @@ export class PlayerVisual {
   private flaps: THREE.Group[] = [];
   private airbrakes: { flap: Flap; angle: number; vel: number; seed: number }[] = [];
 
-  private halos: { sprite: THREE.Sprite; base: number; kind: 'thrust' | 'body' }[] = [];
+  private halos: { sprite: THREE.Sprite; base: number; kind: 'thrust' | 'body'; flame?: THREE.Group }[] = [];
   private glowLevel = 1;
   /** suit lights stutter when damaged (set by SuitDamage, 1 = steady) */
   lightFlicker = 1;
@@ -569,6 +573,8 @@ export class PlayerVisual {
     this.suit = new SuitMesh(model, M, bones, this.buildLimpBody(bones), modules);
     scene.add(this.suit.group);
     scene.add(this.ragdollGroup);
+    this.ragdollGroup.visible = false; // (only worked out while it's in use)
+    this.root.userData.placed = true;
   }
 
   /** everything of this suit that carries materials */
@@ -746,7 +752,7 @@ export class PlayerVisual {
     sprite.scale.setScalar(size);
     sprite.renderOrder = 6;
     parent.add(sprite);
-    this.halos.push({ sprite, base: size, kind });
+    this.halos.push({ sprite, base: size, kind, flame: this.nozzles.find((n) => n.anchor === parent)?.flame });
   }
 
   /** An armor flap that opens into the airflow, pushed by its own hydraulic ram. */
@@ -765,7 +771,7 @@ export class PlayerVisual {
   /** Somewhere else all of a sudden: no getting up, no lurching limbs. */
   reset() {
     this.wasRagdoll = false;
-    this.suit.limp = false;
+    this.suit.limp = this.ragdollGroup.visible = false;
     this.getUp = Infinity;
     this.hasLastVel = false;
     this.root.visible = true;
@@ -788,7 +794,7 @@ export class PlayerVisual {
     this.time += dt;
     if (player.state === 'ragdoll') {
       this.root.visible = false;
-      this.suit.limp = true;
+      this.suit.limp = this.ragdollGroup.visible = true;
       this.updateRagdoll(player);
       this.suit.group.position.copy(this.ragTorso.position);
       this.wasRagdoll = true;
@@ -807,7 +813,7 @@ export class PlayerVisual {
       // getting up: start from the way the ragdoll was lying and rotate upright
       this.wasRagdoll = false;
       this.root.visible = true;
-      this.suit.limp = false;
+      this.suit.limp = this.ragdollGroup.visible = false;
       this.startGetUp(player);
     }
 
@@ -840,9 +846,11 @@ export class PlayerVisual {
       this.baseQ.slerp(_q, 1 - Math.exp(-rate * dt));
     }
     this.leanBody(dt, player);
+    const onFeet = player.state === 'grounded' || player.state === 'landing';
+    this.raise += ((onFeet ? BODY_CENTER * (this.size - 1) : 0) - this.raise) * (1 - Math.exp(-12 * dt));
     // lean about the feet, then sink into landings, the push-off and curbs
     _center.y -= BODY_CENTER;
-    _v.set(0, BODY_CENTER, 0).applyQuaternion(_leanQ);
+    _v.set(0, BODY_CENTER + this.raise, 0).applyQuaternion(_leanQ);
     _center.add(_v);
     this.root.position.copy(_center);
     this.root.position.y += this.stepOffset - this.crouchDepth(player);
@@ -1309,7 +1317,7 @@ export class PlayerVisual {
     const walking = hs > 0.6 && moved < 2;
     const dx = walking ? player.vel.x / hs : 0;
     const dz = walking ? player.vel.z / hs : 0;
-    let apart = M.footApart;
+    let apart = M.footApart * this.size;
     if (walking) {
       const cadence =
         hs < 7 ? THREE.MathUtils.lerp(M.cadenceWalk, M.cadenceRun, hs / 7) : THREE.MathUtils.lerp(M.cadenceRun, M.cadenceSprint, run);
@@ -1421,10 +1429,11 @@ export class PlayerVisual {
     for (const f of this.feet) {
       const floor = player.floorAt(f.pos.x, f.pos.z, at.y + 0.45, 0.9) ?? at.y;
       f.floor += (floor - f.floor) * (f.planted ? 1 : 1 - Math.exp(-30 * dt));
-      _v.set(f.side * RIG.hipX, RIG.hipY, 0).applyQuaternion(this.root.quaternion).add(this.root.position);
+      const S = this.size;
+      _v.set(f.side * RIG.hipX * S, RIG.hipY * S, 0).applyQuaternion(this.root.quaternion).add(this.root.position);
       const h = Math.min(0.6, Math.hypot(f.pos.x - _v.x, f.pos.z - _v.z));
-      const v = _v.y - (f.floor + f.lift - RIG.soleY);
-      const reach = v - Math.sqrt(Math.max(0, LEG_REACH * LEG_REACH - h * h));
+      const v = _v.y - (f.floor + f.lift - RIG.soleY * S);
+      const reach = v - Math.sqrt(Math.max(0, LEG_REACH * LEG_REACH * S * S - h * h));
       need = Math.max(need, reach * (f.planted ? 1 : f.t * f.t));
     }
     need = Math.min(need, 0.45);
@@ -1450,7 +1459,6 @@ export class PlayerVisual {
   /** Two-bone reach from each hip to its boot (overrides the leg springs on foot). */
   private placeLegs(player: Player) {
     if (this.legIK <= 0 || player.state !== 'grounded' || this.getUp < CONFIG.motion.getUpTime * 0.7) return;
-    this.root.updateMatrixWorld(true);
     const a = RIG.thigh;
     const b = RIG.shin;
     // how far the body tips forward, so the soles can stay flat
@@ -1461,7 +1469,7 @@ export class PlayerVisual {
       const hip = i === 0 ? this.hipL : this.hipR;
       const knee = i === 0 ? this.kneeL : this.kneeR;
       const ankle = i === 0 ? this.ankleL : this.ankleR;
-      _local.set(f.pos.x, f.floor + f.lift - RIG.soleY, f.pos.z);
+      _local.set(f.pos.x, f.floor + f.lift - RIG.soleY * this.size, f.pos.z);
       this.pelvis.obj.worldToLocal(_local).sub(hip.obj.position);
       const len = _local.length();
       // (never quite straight: the knee angle jumps about near full stretch)
@@ -1546,7 +1554,6 @@ export class PlayerVisual {
   /** One arm straight at a place (side: that far off it, to the body's right). */
   private pointArm(dt: number, joint: PlayerVisual['shoulderL'], at: THREE.Vector3, side: number) {
     const arm = joint.obj;
-    this.root.updateMatrixWorld(true);
     arm.getWorldPosition(_shoulder);
     _local.set(side, 0, 0).applyQuaternion(this.root.quaternion).add(at).sub(_shoulder);
     arm.parent!.getWorldQuaternion(_inv).invert();
@@ -1643,8 +1650,7 @@ export class PlayerVisual {
     for (const h of this.halos) {
       const mat = h.sprite.material;
       if (h.kind === 'thrust') {
-        const n = h.sprite.parent?.children.find((c) => c.type === 'Group') as THREE.Group | undefined;
-        const on = n ? n.visible : false;
+        const on = h.flame?.visible ?? false;
         const a = this.flameAmount + this.ignitionKick;
         mat.opacity = on ? Math.min(0.9, 0.25 + a * 0.22) : 0;
         h.sprite.scale.setScalar(h.base * (0.8 + a * 0.25) * (0.92 + Math.random() * 0.16));
@@ -1700,7 +1706,7 @@ export class PlayerVisual {
     }
     // the jets light up the suit and the ground, flickering with them
     if (!this.glowLight) return;
-    this.glowLight.position.set(0, -1, 0).applyMatrix4(this.root.matrixWorld);
+    this.glowLight.position.set(0, -1, 0).applyQuaternion(this.root.quaternion).add(this.root.position);
     this.glowLight.intensity = on ? (2 + a * 4) * (0.9 + Math.random() * 0.2) : 0;
   }
 

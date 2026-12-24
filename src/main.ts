@@ -69,6 +69,7 @@ renderer.debug.onShaderError = (gl, _program, vs, fs) => {
 
 const SKY = 0xb9a6d6;
 const scene = new THREE.Scene();
+scene.matrixWorldAutoUpdate = false; // (see place())
 scene.background = new THREE.Color(SKY);
 scene.fog = new THREE.Fog(SKY, 260, 2000);
 
@@ -91,7 +92,7 @@ const city = buildCityMeshes(layout, scene);
 const dressing = buildDressing(scene, layout, extras, city.props.mats);
 const bridge = buildBridge(scene, layout.landHalf);
 const harbor = buildHarbor(scene, layout.landHalf, city.props.mats);
-const traffic = new Traffic(scene, layout, city.props.mats);
+const traffic = new Traffic(layout, city.props.mats);
 // cars and street lights break when something hits them hard enough
 const wreckage = new Wreckage(scene, world, layout, city.props, traffic, { items: extras.items, drawn: dressing.drawn });
 // windows blown out by shock waves, and the glass raining down
@@ -672,7 +673,9 @@ function frame(now: number) {
   if (!paused) suitDamage.update(fdt, player);
   if (!paused) fightFrame(fdt);
   damagePanel.update(dt, suitDamage, !paused && !garage.open && !visor.on);
-  visor.update(dt, { player, damage: suitDamage, camera, yaw: cam.yaw, combat: fight, view: cam, alpha: acc / STEP }, !paused && !garage.open);
+  const seen = { player, damage: suitDamage, camera, yaw: cam.yaw, combat: fight, view: cam, alpha: acc / STEP };
+  if (paused && idle === 40) visor.prime(seen);
+  else visor.update(dt, seen, !paused && !garage.open);
 
   // air brakes open at speed: vapor streams off their edges
   if (!paused && player.airbrake > 0.3 && speed > 35) {
@@ -789,15 +792,16 @@ function frame(now: number) {
   vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
 
   glass.update(fdt);
-  city.props.update(performance.now() / 1000, camera.position);
-  dressing.update(camera.position);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
   if (!paused) traffic.update(fdt, performance.now() / 1000, player.pos, people.people, camera.position);
   if (!paused) {
     wreckage.update(fdt, player.pos, player.vel, player.state === 'ragdoll', camera.position);
     scrapeAlong(fdt);
   }
-  harbor.update(performance.now() / 1000, camera.position);
+  harbor.update(performance.now() / 1000);
+  // (after everything that drives, sails or breaks)
+  city.props.update(performance.now() / 1000, camera.position);
+  dressing.update(camera.position);
   exhaust.update(fdt, camera, viewRows());
   spray.update(fdt);
   city.ocean.update(dt);
@@ -838,16 +842,25 @@ function frame(now: number) {
   renderer.info.reset(); // (after the line above has read the last frame's counts)
   hud.update(dt, player);
   skyDome.update(camera.position, performance.now() / 1000);
-  if (!warmed) warmUp();
+  // (not on the very first frame: three only knows how many lights there are after it, and
+  // would build the shadows' shaders for none)
+  if (frames++ === 1) warmUp();
+  place();
   pixels.render(renderer, scene, camera);
   // behind the start menu: cut the cars and lights into their pieces, ready for the first crash
   if (paused && ++idle % 6 === 0) prepareNext();
 }
-let warmed = false;
+/**
+ * Works out where everything is that can be seen. (Left to itself three goes through every
+ * object there is, five suits' worth of hidden joints included; the suits do their own.)
+ */
+function place() {
+  for (const o of scene.children) if (o.visible && !o.userData.placed) o.updateMatrixWorld();
+}
+let frames = 0;
 let idle = 0;
 /** Draws everything once, hidden effects too, so nothing has to be built in the middle of a crash. */
 function warmUp() {
-  warmed = true;
   const was: [THREE.Object3D, boolean, boolean][] = [];
   scene.traverse((o) => {
     if ((o as THREE.Light).isLight) return;
@@ -855,6 +868,7 @@ function warmUp() {
     o.visible = true;
     o.frustumCulled = false;
   });
+  scene.updateMatrixWorld();
   pixels.render(renderer, scene, camera);
   for (const [o, visible, culled] of was) {
     o.visible = visible;

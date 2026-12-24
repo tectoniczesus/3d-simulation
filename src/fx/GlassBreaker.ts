@@ -99,7 +99,8 @@ export class GlassBreaker {
   private rot: THREE.Quaternion[] = [];
   private ang: THREE.Vector3[] = [];
   private dim = new Float32Array(MAX_SHARDS * 2);
-  private age = new Float32Array(MAX_SHARDS);
+  /** when it came to rest (s) */
+  private restAt = new Float32Array(MAX_SHARDS);
   private rest = new Uint8Array(MAX_SHARDS);
   private alive = new Uint8Array(MAX_SHARDS);
   private next = 0;
@@ -107,7 +108,7 @@ export class GlassBreaker {
   private glitter: THREE.Points;
   private gPos: Float32Array;
   private gVel = new Float32Array(MAX_GLITTER * 3);
-  private gAge = new Float32Array(MAX_GLITTER);
+  private gRestAt = new Float32Array(MAX_GLITTER);
   private gAlpha: Float32Array;
   private gRest = new Uint8Array(MAX_GLITTER);
   private gNext = 0;
@@ -335,7 +336,6 @@ export class GlassBreaker {
     const stretch = 0.5 + Math.random() * 1.2;
     this.dim[i * 2] = size * stretch;
     this.dim[i * 2 + 1] = size / Math.sqrt(stretch);
-    this.age[i] = 0;
     this.rest[i] = 0;
     this.alive[i] = 1;
     this.mesh.count = Math.max(this.mesh.count, i + 1);
@@ -346,7 +346,6 @@ export class GlassBreaker {
     this.gNext = (this.gNext + 1) % MAX_GLITTER;
     this.gPos.set([x, y, z], i * 3);
     this.gVel.set([vx, vy, vz], i * 3);
-    this.gAge[i] = 0;
     this.gRest[i] = 0;
     this.gAlpha[i] = 1;
     this.gCount = Math.max(this.gCount, i + 1);
@@ -388,9 +387,13 @@ export class GlassBreaker {
     if (this.mesh.count === 0) return;
     const g = CONFIG.gravity;
     let any = false;
+    let moved = false;
     for (let i = 0; i < this.mesh.count; i++) {
       if (!this.alive[i]) continue;
       any = true;
+      // lying on the paving, and not about to fade
+      if (this.rest[i] === 1 && this.time - this.restAt[i] < SHARD_LIFE - 2) continue;
+      moved = true;
       const p = i * 3;
       let sx = this.dim[i * 2];
       let sz = this.dim[i * 2 + 1];
@@ -428,6 +431,7 @@ export class GlassBreaker {
           const impact = -v.y;
           if (floor < -0.5) {
             this.rest[i] = 2; // sank
+            this.restAt[i] = this.time;
           } else if (impact > 7 && sx > 0.16) {
             // big pieces shatter on the street
             this.landings++;
@@ -457,16 +461,16 @@ export class GlassBreaker {
             this.rest[i] = 1;
             const yaw = Math.random() * 6.3;
             this.rot[i].setFromEuler(new THREE.Euler((Math.random() - 0.5) * 0.12, yaw, (Math.random() - 0.5) * 0.12));
-            this.age[i] = 0;
+            this.restAt[i] = this.time;
           }
         }
       } else {
-        this.age[i] += dt;
+        const age = this.time - this.restAt[i];
         const life = this.rest[i] === 2 ? 0.4 : SHARD_LIFE;
-        const k = this.rest[i] === 2 ? 1 - this.age[i] / life : 1 - THREE.MathUtils.smoothstep(this.age[i], life - 2, life);
+        const k = this.rest[i] === 2 ? Math.max(0, 1 - age / life) : 1 - THREE.MathUtils.smoothstep(age, life - 2, life);
         sx *= k;
         sz *= k;
-        if (this.age[i] >= life) {
+        if (age >= life) {
           this.alive[i] = 0;
           sx = sz = 0;
         }
@@ -476,7 +480,10 @@ export class GlassBreaker {
       this.m.compose(this.v, this.rot[i], this.s);
       this.mesh.setMatrixAt(i, this.m);
     }
-    this.mesh.instanceMatrix.needsUpdate = true;
+    if (moved) {
+      this.mesh.instanceMatrix.addUpdateRange(0, this.mesh.count * 16);
+      this.mesh.instanceMatrix.needsUpdate = true;
+    }
     if (!any) this.mesh.count = 0;
   }
 
@@ -484,14 +491,16 @@ export class GlassBreaker {
     if (this.gCount === 0) return;
     const g = CONFIG.gravity;
     let any = false;
+    let moved = false;
+    let faded = false;
+    // tiny bits: heavy drag, they drift down slowly
+    const drag = Math.exp(-dt * 1.4);
     for (let i = 0; i < this.gCount; i++) {
       if (this.gAlpha[i] <= 0) continue;
       any = true;
       const p = i * 3;
-      this.gAge[i] += dt;
       if (!this.gRest[i]) {
-        // tiny bits: heavy drag, they drift down slowly
-        const drag = Math.exp(-dt * 1.4);
+        moved = true;
         this.gVel[p] *= drag;
         this.gVel[p + 2] *= drag;
         this.gVel[p + 1] = (this.gVel[p + 1] - g * 0.5 * dt) * drag;
@@ -502,16 +511,28 @@ export class GlassBreaker {
         if (this.gPos[p + 1] < floor) {
           this.gPos[p + 1] = floor;
           this.gRest[i] = floor < -0.5 ? 2 : 1;
-          this.gAge[i] = 0;
+          this.gRestAt[i] = this.time;
         }
       } else {
         const life = this.gRest[i] === 2 ? 0.3 : GLITTER_LIFE;
-        this.gAlpha[i] = this.gAge[i] >= life ? 0 : 1 - THREE.MathUtils.smoothstep(this.gAge[i], life - 4, life);
+        const age = this.time - this.gRestAt[i];
+        if (age < life - 4) continue;
+        this.gAlpha[i] = age >= life ? 0 : 1 - THREE.MathUtils.smoothstep(age, life - 4, life);
+        faded = true;
       }
     }
     const geo = this.glitter.geometry;
-    geo.attributes.position.needsUpdate = true;
-    geo.attributes.aAlpha.needsUpdate = true;
+    const { position, aAlpha } = geo.attributes as Record<string, THREE.BufferAttribute>;
+    // (only what is in use goes up to the graphics card, and only when it changed)
+    if (moved) {
+      position.addUpdateRange(0, this.gCount * 3);
+      position.needsUpdate = true;
+    }
+    if (moved || faded) {
+      aAlpha.addUpdateRange(0, this.gCount);
+      aAlpha.needsUpdate = true;
+    }
+    this.glitter.visible = any;
     geo.setDrawRange(0, any ? this.gCount : 0);
     if (!any) this.gCount = 0;
   }

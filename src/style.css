@@ -221,6 +221,19 @@ canvas {
   /* the glass is tinted toward its rim */
   background: radial-gradient(ellipse at center, rgba(70, 12, 40, 0) 58%, rgba(70, 12, 40, 0.42) 100%);
 }
+/* its gauges, each on a small canvas of its own */
+.visor-panes,
+.visor-panes div {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.visor-panes div:first-child {
+  will-change: transform;
+}
+.visor-panes canvas {
+  position: absolute;
+}
 .visor-on .stats,
 .visor-on .crosshair,
 .visor-on .charge {

@@ -124,6 +124,8 @@ export class Wreckage {
   /** a car sliding through: anyone here gets out of the way or gets hit */
   onSweep: (at: THREE.Vector3, radius: number) => void = () => {};
 
+  private speck: THREE.InstancedMesh;
+
   constructor(
     private scene: THREE.Object3D,
     private world: World,
@@ -134,6 +136,15 @@ export class Wreckage {
   ) {
     this.lamps = lampSpots(layout);
     world.onHit = (t) => this.heroHit(t);
+    // a speck of wreck that is never seen: with it the start-up draw gets the shader of the
+    // pieces ready, or the first crash would freeze for a fifth of a second
+    const zero = new Float32Array(9);
+    const speck = (this.speck = new THREE.InstancedMesh(assemble([{ pos: zero, nor: zero, col: zero, kind: new Float32Array(3) } as Frag]), props.mats.still, 1));
+    speck.setMatrixAt(0, _m.identity());
+    speck.setColorAt(0, new THREE.Color());
+    speck.castShadow = speck.receiveShadow = true;
+    speck.visible = false;
+    scene.add(speck);
   }
 
   // ---------------------------------------------------------------- what is there to hit
@@ -618,6 +629,7 @@ export class Wreckage {
     const mesh = new THREE.InstancedMesh(geo ?? assemble(frags), this.props.mats.still, 1);
     mesh.setMatrixAt(0, _m.identity());
     mesh.setColorAt(0, color);
+    mesh.customDepthMaterial = this.speck.customDepthMaterial;
     mesh.receiveShadow = true;
     mesh.castShadow = !body || body.radius > 0.4;
     mesh.name = 'wreck';
