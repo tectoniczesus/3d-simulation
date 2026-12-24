@@ -189,6 +189,11 @@ export const CONFIG = {
     settle: 14, // m/s^2: faster than that when fired, it slows down to it
     wander: 0.065, // guidance error: metres off per m/s the target flies at...
     maxWander: 4.5, // ...up to this
+    // how many of all rockets fired at someone, yours and theirs, really go for him (0..1);
+    // the others chase him too, but fly past
+    // (theirs wobble more, so more of them have to set out for you: about 4 in 100 hit, either way)
+    accuracy: { yours: 0.042, theirs: 0.09 },
+    pastBy: [5, 14], // that far outside their blast (m)
     // between buildings the seeker takes a wall for its target:
     cityMiss: [0.4, 0.8], // chance of that, hovering and at 30 m/s or more
     cityLook: 110, // decided this close to the target (m)
@@ -268,7 +273,7 @@ export const CONFIG = {
   bots: {
     count: 4,
     /** 1 easy, 2 normal, 3 hard, 4 very hard, 5 ace (see LEVELS in combat/Bot.ts) */
-    level: 3,
+    level: 4,
     health: 100,
     fury: 0.8, // how hard their hits are on your armor (1 = as hard as yours are on theirs)
     rivals: false as boolean, // true: they fight each other as well; false: they are all after you

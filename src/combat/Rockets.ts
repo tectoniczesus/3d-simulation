@@ -24,6 +24,8 @@ export interface Rocket {
   look: number;
   /** bomblets: goes off by itself at this age */
   burst: number;
+  /** flies past whoever it is after by this much (m); 0: it goes for him */
+  past: number;
   /** has it been decided whether the buildings fool it? */
   judged: boolean;
   /** already had its chance to fall for the flares */
@@ -57,6 +59,7 @@ const _u = new THREE.Vector3();
 const _c = new THREE.Vector3();
 const _hit = makeRayHit();
 const Z = new THREE.Vector3(0, 0, 1);
+const UP = new THREE.Vector3(0, 1, 0);
 
 /** Guided rockets: kicked out of the tube, then the motor lights and they steer for the target. */
 export class Rockets {
@@ -112,7 +115,9 @@ export class Rockets {
   launch(owner: Fighter, at: THREE.Vector3, dir: THREE.Vector3, target: Fighter | THREE.Vector3 | null, phase: number, kind = HOMING) {
     if (this.live.length >= MAX) return;
     const vel = owner.player.vel.clone().addScaledVector(dir, R.eject);
-    this.live.push({ kind, pos: at.clone(), vel, dir: dir.clone(), owner, target, age: 0, speed: 0, phase, smoke: 0, blind: 0, look: 0, burst: Infinity, judged: false, tested: new Set() });
+    const reach = kind === CLUSTER ? K.bomblet.radius + R.scatter : SPECS[kind].radius;
+    const past = Math.random() < (owner.hero ? R.accuracy.yours : R.accuracy.theirs) ? 0 : reach + THREE.MathUtils.lerp(R.pastBy[0], R.pastBy[1], Math.random());
+    this.live.push({ kind, past, pos: at.clone(), vel, dir: dir.clone(), owner, target, age: 0, speed: 0, phase, smoke: 0, blind: 0, look: 0, burst: Infinity, judged: false, tested: new Set() });
   }
 
   /** rockets after this fighter, nearest first */
@@ -169,6 +174,16 @@ export class Rockets {
     if (Math.random() < (R.cityMiss[0] + (R.cityMiss[1] - R.cityMiss[0]) * quick) * (r.owner.hero ? R.yours.city : 1)) r.target = walls[Math.floor(Math.random() * walls.length)];
   }
 
+  /** Moves the point it steers for to one side of him, as seen from the rocket, or over him. */
+  private beside(r: Rocket, at: THREE.Vector3) {
+    _w.subVectors(at, r.pos).normalize();
+    _u.crossVectors(_w, UP);
+    if (_u.lengthSq() < 0.01) _u.set(1, 0, 0);
+    _u.normalize();
+    _w.crossVectors(_u, _w);
+    at.addScaledVector(_u, Math.cos(r.phase) * r.past).addScaledVector(_w, Math.abs(Math.sin(r.phase)) * r.past);
+  }
+
   /** Where it is steering for. */
   private aim(r: Rocket, out: THREE.Vector3): boolean {
     const t = r.target;
@@ -182,6 +197,7 @@ export class Rockets {
       // meets it where it will be
       const time = Math.min(1.6, out.distanceTo(r.pos) / Math.max(60, r.speed));
       out.addScaledVector(t.player.vel, time * 0.85);
+      if (r.past) this.beside(r, out);
       // never quite on: the faster you fly, the further off
       const off = Math.min(R.maxWander, t.player.speed * R.wander) * SPECS[r.kind].wander * (r.owner.hero ? R.yours.wander : 1);
       const a = r.age * 1.3 + r.phase;
@@ -228,6 +244,7 @@ export class Rockets {
       const far = _c.distanceTo(r.pos);
       // (and it takes a moment to get up to speed)
       _c.addScaledVector(t.player.vel, far / K.dart.speed + K.dart.speed / (2 * K.dart.accel));
+      if (r.past) this.beside(r, _c);
       // (theirs are a little off)
       const off = r.owner.hero ? 0 : far * 0.035;
       _c.x += (Math.random() - 0.5) * 2 * off;
@@ -254,7 +271,7 @@ export class Rockets {
       if (target) vel.y += (CONFIG.gravity * R.opensAt) / (2 * vel.length());
       // thrown at someone they burst about when they reach him; else they fall to the ground
       const burst = target ? (R.opensAt / Math.max(20, r.vel.dot(r.dir) * 0.75)) * (0.85 + Math.random() * 0.3) : Infinity;
-      this.live.push({ kind: BOMBLET, pos: r.pos.clone(), vel, dir: vel.clone().normalize(), owner: r.owner, target: null, age: 0, speed: 1, phase: a, smoke: 0, blind: 0, look: 0, burst, judged: true, tested: new Set() });
+      this.live.push({ kind: BOMBLET, past: 0, pos: r.pos.clone(), vel, dir: vel.clone().normalize(), owner: r.owner, target: null, age: 0, speed: 1, phase: a, smoke: 0, blind: 0, look: 0, burst, judged: true, tested: new Set() });
     }
     this.onOpen(r.pos);
   }

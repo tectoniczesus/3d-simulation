@@ -17,6 +17,10 @@ function check(name: string, ok: boolean, detail = '') {
 const only = process.argv.slice(2);
 const part = (name: string) => !only.length || only.includes(name);
 const dt = 1 / CONFIG.physicsHz;
+// (what a rocket does when it goes for someone; how many do is checked in `accuracy`)
+const ACCURACY = CONFIG.rockets.accuracy;
+const TRUE = { yours: 1, theirs: 1 };
+CONFIG.rockets.accuracy = TRUE;
 class Keys {
   down = new Set<string>();
   pressed = new Set<string>();
@@ -230,6 +234,59 @@ if (part('kinds')) {
 }
 
 // ---------------------------------------------------------------- your lock, on real drones that dodge
+if (part('accuracy')) {
+  // hundreds of each kind, from you at a drone and from a drone at you, both on the move
+  CONFIG.rockets.accuracy = ACCURACY;
+  const volley = (mine: boolean, kind: number, speed: number) => {
+    let hit = 0;
+    let n = 0;
+    for (let round = 0; round < 5; round++) {
+      const a = arena(empty(), 1);
+      const from = new THREE.Vector3(0, 300, 0);
+      const d = still(a, 0, from);
+      a.player.launch(from.clone(), new THREE.Vector3(0, 0, -1));
+      const [me, him] = mine ? [a.fight.hero, d] : [d, a.fight.hero];
+      const at = new THREE.Vector3(0, 310, -170);
+      const go = new THREE.Vector3(speed * (round % 2 ? 1 : -1), 0, -speed * 0.3);
+      me.player.step = () => {
+        me.player.state = 'hover';
+        me.player.pos.copy(from);
+        me.player.vel.set(0, 0, 0);
+      };
+      him.player.step = () => {
+        him.player.state = 'hover';
+        at.addScaledVector(go, dt);
+        him.player.pos.copy(at);
+        him.player.vel.copy(go);
+      };
+      const seen = new Set<object>();
+      a.fight.rockets.onBlast = (p, _n, _o, _h, _b, k) => {
+        if (p.distanceTo(him.player.pos) < CONFIG.rockets.kinds[(['homing', 'swarm', 'heavy', 'dart', 'cluster', 'bomblet'] as const)[k]].radius) k === 5 ? seen.add(p) : hit++;
+      };
+      let opened = 0;
+      a.fight.rockets.onOpen = () => opened++;
+      const shots = kind === 4 ? 10 : 60;
+      for (let i = 0; i < shots; i++) a.fight.rockets.launch(me, from.clone().add(new THREE.Vector3(0, 1 + (i % 6), 0)), at.clone().sub(from).normalize(), him, Math.random() * 6.28, kind);
+      n += shots;
+      for (let i = 0; i < 8 / dt && a.fight.rockets.live.length; i++) a.step(at);
+      if (seen.size) hit += Math.min(shots, Math.ceil(seen.size / 8));
+    }
+    return [hit, n];
+  };
+  for (const mine of [true, false]) {
+    let hit = 0;
+    let n = 0;
+    const each: string[] = [];
+    for (const kind of [0, 1, 2, 3, 4]) {
+      const [h, m] = volley(mine, kind, 30);
+      hit += h;
+      n += m;
+      each.push(`${h}/${m}`);
+    }
+    check(`about 4 in 100 of ${mine ? 'your' : 'their'} rockets hit`, hit / n > 0.015 && hit / n < 0.07, `${((hit / n) * 100).toFixed(1)}% of ${n} (homing, swarm, heavy, dart, cluster: ${each.join(', ')})`);
+  }
+  CONFIG.rockets.accuracy = TRUE;
+}
 if (part('lock')) {
   CONFIG.bots.level = 3;
   const layout = generateCity();
