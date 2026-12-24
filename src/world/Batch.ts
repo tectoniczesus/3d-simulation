@@ -173,8 +173,8 @@ export class Batch {
     return i >= 0 ? i : this.shapes.push(g) - 1;
   }
 
-  /** Adds copies one after another; returns the number of the first. */
-  add(items: { m: THREE.Matrix4; c: THREE.Color }[]): number {
+  /** Adds copies one after another; returns the number of the first. extra: for the material, see move(). */
+  add(items: { m: THREE.Matrix4; c: THREE.Color }[], extra = 0): number {
     const first = this.used;
     this.used += items.length;
     if (this.used * 16 > this.data.length) {
@@ -184,7 +184,7 @@ export class Batch {
     }
     items.forEach((it, k) => {
       const e = it.m.elements;
-      this.data.set([e[0], e[1], e[2], it.c.r, e[4], e[5], e[6], it.c.g, e[8], e[9], e[10], it.c.b, e[12], e[13], e[14], 0], (first + k) * 16);
+      this.data.set([e[0], e[1], e[2], it.c.r, e[4], e[5], e[6], it.c.g, e[8], e[9], e[10], it.c.b, e[12], e[13], e[14], extra], (first + k) * 16);
     });
     return first;
   }
@@ -248,6 +248,11 @@ export class Batch {
 
   geometryOf(shape: number) {
     return this.shapes[shape];
+  }
+
+  /** is it there, and not taken away? */
+  shown(i: number) {
+    return !this.hidden.has(i);
   }
 
   /** Take one copy away, or put it back. */

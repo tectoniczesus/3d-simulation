@@ -4,6 +4,7 @@ import { CAR_COLORS } from '../style/propColor';
 import { BUS_DIMS, busGeometry, paintedCar, TRUCK_DIMS, truckGeometry } from './Cars';
 import type { CityLayout } from './City';
 import type { Batch } from './Batch';
+import { packLean } from './Blasts';
 import { CAR_DIMS, type PropMaterials } from './Props';
 
 /**
@@ -116,6 +117,14 @@ export interface Vehicle {
   wait: number;
   /** seconds it hasn't moved on yet */
   owed: number;
+  /** the body on its springs: nose up and leaning over (rad), and how fast that changes */
+  pitch: number;
+  roll: number;
+  dPitch: number;
+  dRoll: number;
+  yaw: number;
+  /** pull of the last step along its way (m/s2) */
+  pull: number;
 }
 
 /** Traffic lights: the same 24 s cycle and phases as PROP_COLOR in propColor.ts. */
@@ -189,6 +198,12 @@ export class Traffic {
         committed: false,
         wait: 0,
         owed: 0,
+        pitch: 0,
+        roll: 0,
+        dPitch: 0,
+        dRoll: 0,
+        yaw: NaN,
+        pull: 0,
       });
     }
 
@@ -337,6 +352,8 @@ export class Traffic {
       // already slow enough to stop at the line
       v.v = Math.min(v.cruise * 0.8, Math.sqrt(5 * (LINK - u)));
       v.active = true;
+      v.pitch = v.roll = v.dPitch = v.dRoll = v.pull = 0;
+      v.yaw = NaN;
       return;
     }
   }
@@ -482,6 +499,7 @@ export class Traffic {
       move = gap; // never into anything
       v.v = dt > 0 ? move / dt : 0;
     }
+    v.pull = dt > 0 ? THREE.MathUtils.clamp((v.v - was) / dt, -9, 5) : 0;
     const braking = v.v < 0.3 || was - v.v > 0.7 * dt ? 1 : 0;
     v.brake += (braking - v.brake) * Math.min(1, dt * 12);
 
@@ -520,6 +538,27 @@ export class Traffic {
   }
   private at = { x: 0, z: 0, yaw: 0 };
 
+  /** The body on its springs: the nose dips when it brakes, it leans out of a bend, and rocks to a stop. */
+  private sway(v: Vehicle, yaw: number, dt: number) {
+    let r = yaw - v.yaw;
+    v.yaw = yaw;
+    if (!(dt > 0) || Number.isNaN(r)) return;
+    if (r > Math.PI) r -= 2 * Math.PI;
+    else if (r < -Math.PI) r += 2 * Math.PI;
+    const long = v.type >= BUS;
+    const w = long ? 6.5 : 9.5;
+    const pitch = v.pull * (long ? 0.0035 : 0.007);
+    const roll = THREE.MathUtils.clamp((r / dt) * v.v, -8, 8) * (long ? 0.011 : 0.009);
+    const n = Math.ceil(dt * 60);
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      v.dPitch += (w * w * (pitch - v.pitch) - 0.6 * w * v.dPitch) * h;
+      v.dRoll += (w * w * (roll - v.roll) - 0.6 * w * v.dRoll) * h;
+      v.pitch += v.dPitch * h;
+      v.roll += v.dRoll * h;
+    }
+  }
+
   /** note who is in the road near the camera */
   private findWalkers(people: readonly { x: number; z: number }[], cam: THREE.Vector3) {
     this.roadCount = 0;
@@ -552,6 +591,7 @@ export class Traffic {
     for (let i = 0; i < COUNT; i++) {
       const v = this.vehicles[i];
       let d = 0;
+      let gone = 0;
       if (v.active) {
         d = Math.hypot(v.x - cam.x, v.z - cam.z);
         // (one stuck for ages, far off, is quietly moved too)
@@ -565,11 +605,14 @@ export class Traffic {
         v.owed += dt;
         if (d > 100 && dt < 0.012 && (turn + i) % 2) continue;
         this.drive(v, v.owed, hero);
+        gone = v.owed;
         v.owed = 0;
       }
       if (v.active) {
         const p = this.pose(v, this.at);
-        this.batch.move(this.drawn[i], this.m.makeRotationY(p.yaw).setPosition(p.x, 0, p.z), v.brake);
+        if (d < NEAR) this.sway(v, p.yaw, gone);
+        else v.yaw = NaN;
+        this.batch.move(this.drawn[i], this.m.makeRotationY(p.yaw).setPosition(p.x, 0, p.z), packLean(v.brake, v.pitch, v.roll));
       } else this.batch.move(this.drawn[i], null);
     }
   }

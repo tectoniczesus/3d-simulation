@@ -90,6 +90,8 @@ export class Combat {
   onRam: (at: THREE.Vector3, speed: number) => void = () => {};
   /** a wreck's last bits burn out */
   onGone: (at: THREE.Vector3) => void = () => {};
+  /** what is left of a drone slams into something */
+  onWreck: (d: Drone, vel: THREE.Vector3, speed: number) => void = () => {};
 
   constructor(
     scene: THREE.Scene,
@@ -163,6 +165,7 @@ export class Combat {
     d.pilot = new Bot(d, this.world, this.rockets);
     player.onHit = (vel, speed) => {
       damage.hit(vel, speed, player);
+      if (!d.alive && speed > 12 && !d.visual.suit.gone) this.onWreck(d, vel, speed);
       if (d.alive && speed > 18) this.hurt(d, (speed - 18) * B.crashDamage, chest(d, _a), _d.copy(vel).normalize());
     };
     player.onRepulsor = (shot) => {

@@ -221,7 +221,7 @@ export class GameAudio {
   /** Blast landing somewhere: quieter with distance. */
   blastHit(power: number, distance: number) {
     const att = 1 / (1 + distance / 35);
-    this.burst('lowpass', 1800, 80, 0.45 + power * 0.4, (0.35 + power * 0.6) * att, 0.004);
+    this.burst('lowpass', 260 + 1540 * Math.exp(-distance / 130), 80, 0.45 + power * 0.4, (0.35 + power * 0.6) * att, 0.004);
     this.tone('sine', 90, 30, 0.35, 0.5 * power * att);
   }
 
@@ -312,8 +312,10 @@ export class GameAudio {
   /** A rocket going off: a crack, a deep thump and a long rumble. */
   rocketBlast(distance: number) {
     const att = 1 / (1 + distance / 55);
-    this.burst('highpass', 3500, 900, 0.12, 0.45 * att, 0.001);
-    this.burst('lowpass', 2200, 60, 0.9, 1.0 * att, 0.003);
+    // far off, the air has swallowed the crack and the rumble is left
+    const crisp = Math.exp(-distance / 130);
+    this.burst('highpass', 3500, 900, 0.12, 0.45 * att * crisp, 0.001);
+    this.burst('lowpass', 300 + 1900 * crisp, 60, 1.5 - 0.6 * crisp, 1.0 * att, 0.003 + 0.05 * (1 - crisp));
     this.tone('sine', 78, 24, 0.7, 0.9 * att);
     setTimeout(() => this.burst('lowpass', 260, 50, 1.6, 0.4 * att, 0.05), 90);
   }
@@ -434,6 +436,12 @@ export class GameAudio {
     const att = 1 / (1 + distance / 35);
     this.burst('bandpass', 3000, 900, 0.1, (0.25 + force * 0.4) * att, 0.001);
     this.ring(430 + Math.random() * 120, [1, 2.3, 3.7], 0.25, (0.1 + force * 0.12) * att);
+  }
+
+  /** a parked car's alarm, for five seconds */
+  alarm(distance: number) {
+    const gain = 0.05 / (1 + distance / 22);
+    for (let i = 0; i < 16; i++) setTimeout(() => this.tone('square', i % 2 ? 640 : 820, i % 2 ? 620 : 800, 0.24, gain), i * 312);
   }
 
   /** Soft click for menus. */

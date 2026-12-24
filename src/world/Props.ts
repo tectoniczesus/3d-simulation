@@ -1,3 +1,4 @@
+import { ALARM, BLAST, BLAST_AGE, BRAKE_LIGHT, PARKED, POLE, SHAKE_DECL, SHAKE_MOVE, SWAY_MOVE } from './Blasts';
 import { SMOOTH } from '../style/Style';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -658,7 +659,11 @@ export const WASH = { value: new THREE.Vector4(0, 0, 0, 0) };
 const WIND_DECL = /* glsl */ `
 attribute float aKind;
 uniform float uTime;
-uniform vec4 uWash;`;
+uniform vec4 uWash;
+uniform vec3 uAlarm;
+${SHAKE_DECL}`;
+/** what all of that needs */
+const windUniforms = (sh: { uniforms: Record<string, THREE.IUniform> }, time: { value: number }) => Object.assign(sh.uniforms, { uTime: time, uWash: WASH, uAlarm: ALARM, uBlast: BLAST, uBlastAge: BLAST_AGE });
 const WIND_MOVE = /* glsl */ `#include <begin_vertex>
         #if defined(WIND) && defined(USE_INSTANCING)
           // trees sway from the trunk up, leaves flutter
@@ -684,14 +689,15 @@ const WIND_MOVE = /* glsl */ `#include <begin_vertex>
               if (aKind > 4.5 && aKind < 5.5) transformed += normal * sin(uTime * 19.0 + position.y * 5.0 + ip.x) * 0.08 * wf;
             }
           }
-        #endif`;
+          ${SWAY_MOVE}
+        #endif
+        ${SHAKE_MOVE}`;
 
 function propMaterial(time: { value: number }, wind = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
   if (wind) mat.defines = { WIND: '' };
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = time;
-    sh.uniforms.uWash = WASH;
+    windUniforms(sh, time);
     sh.vertexShader = sh.vertexShader
       .replace(
         '#include <common>',
@@ -709,7 +715,7 @@ function propMaterial(time: { value: number }, wind = false) {
         #endif
         vKind = aKind;
         #ifdef BATCH
-          vBrake = batchExtra; // (moving traffic: how hard it brakes)
+          ${BRAKE_LIGHT}
         #else
           vBrake = 0.0;
         #endif
@@ -739,6 +745,8 @@ export class ChunkedSet {
     /** goes into this many of the four shadow maps, the sharpest first */
     casts: number,
     size = 160,
+    /** how a blast shakes it (PARKED or POLE; 0: it stands firm) */
+    shakes = 0,
   ) {
     this.copy = new Int32Array(items.length);
     const groups = new Map<string, { x: number; z: number; list: number[] }>();
@@ -755,10 +763,14 @@ export class ChunkedSet {
     const levels = versions.map(([g, range]) => ({ shape: batch.shape(g), range }));
     // neighbours next to each other: the batch draws a run of them as one
     for (const { x, z, list } of [...groups.values()].sort((a, b) => a.x - b.x || a.z - b.z)) {
-      const first = batch.add(list.map((k) => items[k]));
+      const first = batch.add(list.map((k) => items[k]), shakes);
       list.forEach((k, i) => (this.copy[k] = first + i));
       batch.patches.push({ levels, first, count: list.length, x: (x + 0.5) * size, z: (z + 0.5) * size, half: size / 2, casts });
     }
+  }
+
+  shown(k: number) {
+    return this.batch.shown(this.copy[k]);
   }
 
   /** Take one item away (smashed), or put it back. */
@@ -783,8 +795,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
   const still = new Batch(scene, propMaterial(time), attributes);
   // (their shadows move in the wind with them)
   const wind = new Batch(scene, propMaterial(time, true), attributes, (sh) => {
-    sh.uniforms.uTime = time;
-    sh.uniforms.uWash = WASH;
+    windUniforms(sh, time);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${WIND_DECL}`).replace('#include <begin_vertex>', WIND_MOVE);
   });
   /** prop -> the set that draws it, and its number there */
@@ -804,17 +815,17 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
       // signals keep their axis in the instance colour (red = axis, green = phase)
       c: p.kind === 'signal' ? new THREE.Color(p.v, 0, 0) : new THREE.Color(p.c),
     }));
-  const set = (key: string, versions: [THREE.BufferGeometry, number][], casts: number, size = 160, batch = still) => {
+  const set = (key: string, versions: [THREE.BufferGeometry, number][], casts: number, size = 160, batch = still, shakes = 0) => {
     const list = by.get(key);
     if (!list?.length) return;
-    const s = new ChunkedSet(batch, versions.map(([g, r]) => [g, r * REACH]), items(list), casts, size);
+    const s = new ChunkedSet(batch, versions.map(([g, r]) => [g, r * REACH]), items(list), casts, size, shakes);
     list.forEach((p, k) => drawn.set(p, { set: s, k }));
   };
   // (thin things only throw a shadow you can see close by: a pole is thinner than a texel of the far maps)
   for (const t of ['tree', 'oak'] as const) set(t, SMOOTH ? [[treeGeometry(t, 0), 42], [treeGeometry(t, 1), 130], [treeGeometry(t, 2), 1300]] : [[treeGeometry(t, 0), 200], [treeGeometry(t, 2), 1300]], 4, 64, wind);
   set('pine', [[treeGeometry('pine', 0), 170], [treeGeometry('pine', 2), 1300]], 4, 96, wind);
-  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, [[paintedCar(v, false), 120], [paintedCar(v, true), 650]], 3, 80);
-  set('signal', [[signalGeometry(), 90], [signalGeometry(true), 340]], 2);
+  for (let v = 0; v < CAR_DIMS.length; v++) set(`car${v}`, [[paintedCar(v, false), 120], [paintedCar(v, true), 650]], 3, 80, still, PARKED);
+  set('signal', [[signalGeometry(), 90], [signalGeometry(true), 340]], 2, 160, still, POLE);
   set('bench', [[benchGeometry(), 130]], 2, 96);
   set('hydrant', [[hydrantGeometry(), 110]], 2, 96);
   set('bin', [[binGeometry(), 110]], 2, 96);
@@ -824,7 +835,7 @@ export function buildPropMeshes(layout: CityLayout, scene: THREE.Scene) {
     m: new THREE.Matrix4().makeRotationY(Math.atan2(-s.dz, s.dx)).setPosition(s.x, 0, s.z),
     c: new THREE.Color(1, 1, 1),
   }));
-  const lamps = new ChunkedSet(still, SMOOTH ? [[lampGeometry(), 70], [lampGeometry(true), 500]] : [[lampGeometry(), 170]], lampItems, 2);
+  const lamps = new ChunkedSet(still, SMOOTH ? [[lampGeometry(), 70], [lampGeometry(true), 500]] : [[lampGeometry(), 170]], lampItems, 2, 160, POLE);
 
   // one-off props: one merged mesh
   const parts: THREE.BufferGeometry[] = [];

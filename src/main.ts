@@ -16,6 +16,8 @@ import { GasParticles } from './fx/Exhaust';
 import { AdaptiveQuality, LEVELS } from './fx/Quality';
 import { addBridgeCollision, buildBridge } from './world/Bridge';
 import { WASH } from './world/Props';
+import { ALARM, blastFrom, SOUND, stepBlasts } from './world/Blasts';
+import { Litter } from './fx/Litter';
 import { applyLoadout, damageTaken, loadLoadout, saveLoadout } from './player/Loadout';
 import { SuitDamage } from './player/SuitDamage';
 import { DamagePanel } from './ui/DamagePanel';
@@ -184,6 +186,7 @@ const fireballs = SMOOTH ? new Fireballs(scene) : null;
 const debris = new Debris(scene, world);
 const shards = new Shards(scene, world);
 const streaks = new Streaks(scene);
+const litter = new Litter(scene, world, makeSurfaceHeight(layout));
 const smoke = new Particles(scene, 260, 3.4, 'smoke', 0.9, -2.2);
 const washRings = new DownwashRings(scene);
 const craters = new ImpactDecals(scene);
@@ -208,6 +211,42 @@ const _abPts: THREE.Vector3[] = [];
 let washTimer = 0;
 let wakeTimer = 0;
 let ringTimer = 0;
+
+// --- blasts travel: far ones are seen first, then heard and felt
+const late: { left: number; run: () => void }[] = [];
+/** when a bang d metres away reaches you */
+function reaches(d: number, run: () => void) {
+  if (d < 25) run();
+  else late.push({ left: d / SOUND, run });
+}
+function stepLate(dt: number) {
+  for (let i = late.length - 1; i >= 0; i--) {
+    if ((late[i].left -= dt) > 0) continue;
+    late.splice(i, 1)[0].run();
+  }
+}
+let alarmRest = 0;
+const parked = layout.props.filter((p) => p.kind === 'car');
+/** cars rock, lamps sway, trees bend and leaves fly as it passes. power: 1 is a rocket */
+function wave(at: THREE.Vector3, power: number) {
+  blastFrom(at, power);
+  litter.gust(at, power);
+  if (power < 0.6 || alarmRest > 0) return;
+  // now and then it sets off the alarm of a parked car
+  let best = 26 * Math.sqrt(power);
+  let car = null;
+  for (const p of parked) {
+    const d = Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z);
+    if (d > 7 && d < best && city.props.drawn.get(p)?.set.shown(city.props.drawn.get(p)!.k)) {
+      best = d;
+      car = p;
+    }
+  }
+  if (!car) return;
+  alarmRest = 25;
+  ALARM.value.set(car.x, car.z, 5);
+  audio.alarm(Math.hypot(car.x - camera.position.x, car.y - camera.position.y, car.z - camera.position.z));
+}
 
 // --- game events
 player.onMessage = (t) => hud.flash(t);
@@ -242,7 +281,7 @@ wreckage.onSmash = ({ at, dir, force, kind, color, pieces, fresh }) => {
   const d = at.distanceTo(camera.position);
   const k = Math.min(1, force / 80);
   const back = _d.copy(dir).multiplyScalar(-0.35).setY(0.5);
-  cam.shake((8 + force * 0.7) / (1 + d / 25));
+  reaches(d, () => cam.shake((8 + force * 0.7) / (1 + d / 25)));
   streaks.emit(at, _v.copy(dir).multiplyScalar(6 + force * 0.12).setY(4), 25 + Math.round(k * 130), 16 + force * 0.4, 0.25, 1.0);
   if (kind === TANK) {
     // a barrel full of water bursts; later it's just wood hitting the ground
@@ -275,7 +314,7 @@ wreckage.onSmash = ({ at, dir, force, kind, color, pieces, fresh }) => {
     if (force > 14) shards.burst(at, dir, 14, 5 + force * 0.1, GLASS_BIT, true, 0.3);
     return;
   }
-  audio.carCrash(k, d);
+  reaches(d, () => audio.carCrash(k, d));
   if (force > 9) {
     audio.glassShatter(0.12 + k * 0.4, d);
     shards.burst(_center.copy(at).setY(Math.max(at.y, 1)), back, 20 + Math.round(k * 90), 4 + force * 0.12, GLASS_BIT, true, 0.9);
@@ -288,7 +327,8 @@ wreckage.onSmash = ({ at, dir, force, kind, color, pieces, fresh }) => {
   if (force > 55 && pieces > 5) {
     fireballs?.blast(_center.copy(at).setY(at.y + 0.4), _v.set(dir.x * 0.4, 1, dir.z * 0.4).normalize(), 0.55 + k * 0.45);
     flashes.trigger(at, 0.9);
-    audio.blastHit(0.9, d);
+    reaches(d, () => audio.blastHit(0.9, d));
+    wave(at, 0.8);
     for (let i = 0; i < 14; i++) smoke.emit(at, _v.set(0, 5, 0), 1, 7, 1.6, 3.4);
   }
 };
@@ -334,6 +374,7 @@ player.onSonicBoom = () => {
   _center.set(player.pos.x, player.pos.y + BODY_CENTER, player.pos.z);
   shockwaves.trigger(_center, _v.copy(player.vel).normalize(), 48, 0.8);
   audio.sonicBoom();
+  wave(_center, 2.2);
   // the boom blows out windows all around, if there are buildings close by
   if (glass.blast(_center, CONFIG.flight.boomShatterRadius, _v, CONFIG.flight.boomShatterNear) > 0) {
     hud.flash('SONIC BOOM - GLASS SHATTERED');
@@ -388,7 +429,10 @@ function shotHits(shot: RepulsorShot) {
   }
   if (!metal) debris.burst(shot.end, shot.normal, Math.round(3 + shot.power * 12), 8 + shot.power * 10);
   dust.emit(shot.end, _d.copy(shot.normal).multiplyScalar(3), 6 + shot.power * 14, 8, 1.0, 2.2);
-  audio.blastHit(shot.power, camera.position.distanceTo(shot.end));
+  const d = camera.position.distanceTo(shot.end);
+  const { power } = shot;
+  reaches(d, () => audio.blastHit(power, d));
+  if (power > 0.3) wave(shot.end, power * 0.4);
   if (shot.box === -3) audio.armorHit(shot.power, camera.position.distanceTo(shot.end));
   people.scare(shot.end, 25 + shot.power * 25, 2 + shot.power * 4);
 }
@@ -413,8 +457,11 @@ fight.onFlares = (at) => audio.flares(at.distanceTo(camera.position));
 fight.hero.weapons.onLock = () => audio.lockTone();
 fight.onBlast = (at, n, _by, box) => {
   const d = at.distanceTo(camera.position);
-  audio.rocketBlast(d);
-  cam.shake(46 / (1 + d / 22));
+  reaches(d, () => {
+    audio.rocketBlast(d);
+    cam.shake(46 / (1 + d / 22));
+  });
+  wave(at, 1);
   flashes.trigger(at, 1);
   fireballs?.blast(_center.copy(at).addScaledVector(n, 0.5), n, 1);
   shockwaves.trigger(at, n, 15, 0.45);
@@ -492,8 +539,11 @@ fight.onStrike = (kind, _by, at, n, box) => {
 fight.guns.onBounce = (at, speed) => audio.clank(Math.min(12, speed), 3, at.distanceTo(camera.position));
 fight.onShock = (at) => {
   const d = at.distanceTo(camera.position);
-  audio.shock(d);
-  cam.shake(30 / (1 + d / 20));
+  reaches(d, () => {
+    audio.shock(d);
+    cam.shake(30 / (1 + d / 20));
+  });
+  wave(at, 0.7);
   flashes.trigger(at, 0.8);
   shockwaves.trigger(at, _d.set(0, 1, 0), CONFIG.arms.shock.radius, 0.45);
   streaks.emit(at, _v.set(0, 3, 0), 70, 34, 0.2, 0.7);
@@ -508,9 +558,12 @@ fight.onRam = (at, speed) => {
 fight.onDestroyed = (d, at, left) => {
   const far = at.distanceTo(camera.position);
   hud.flash(`${d.name} destroyed`);
-  audio.rocketBlast(far * 0.6);
-  audio.carCrash(0.7, far);
-  cam.shake(40 / (1 + far / 30));
+  reaches(far, () => {
+    audio.rocketBlast(far * 0.6);
+    audio.carCrash(0.7, far);
+    cam.shake(40 / (1 + far / 30));
+  });
+  wave(at, 0.8);
   flashes.trigger(at, 1);
   fireballs?.blast(at, _d.set(0, 1, 0), 0.85);
   shockwaves.trigger(at, _d.set(0, 1, 0), 11, 0.4);
@@ -535,9 +588,12 @@ moves.onThrow = (at, dir) => {
 };
 moves.onCrash = (at, car) => {
   const d = at.distanceTo(camera.position);
-  if (car) audio.rocketBlast(d);
-  audio.carCrash(car ? 1 : 0.5, d);
-  cam.shake((car ? 45 : 25) / (1 + d / 25));
+  reaches(d, () => {
+    if (car) audio.rocketBlast(d);
+    audio.carCrash(car ? 1 : 0.5, d);
+    cam.shake((car ? 45 : 25) / (1 + d / 25));
+  });
+  wave(at, car ? 1 : 0.4);
   flashes.trigger(at, car ? 1 : 0.6);
   if (car) fireballs?.blast(at, _d.set(0, 1, 0), 0.9);
   shockwaves.trigger(at, _d.set(0, 1, 0), car ? 12 : 7, 0.4);
@@ -564,6 +620,7 @@ moves.onSlam = (at, power) => {
     city.ocean.addWake(at.x, at.z, 14, 1);
     return;
   }
+  wave(_p, 0.9 + power * 0.6);
   flashes.trigger(_p, 0.8);
   craters.place(at, _d, 7 + power * 6);
   debris.burst(_p, _d, 24, 16 + power * 6);
@@ -579,6 +636,22 @@ moves.onSlam = (at, power) => {
 };
 fight.onGone = (at) => {
   for (let i = 0; i < 8; i++) smoke.emit(at, _v.set(0, 2, 0), 1, 2.4, 1.2, 2.4);
+};
+// a wreck comes down like the lump of metal it is
+fight.onWreck = (d, vel, speed) => {
+  const far = d.player.pos.distanceTo(camera.position);
+  _center.set(d.player.pos.x, d.player.pos.y + BODY_CENTER, d.player.pos.z);
+  reaches(far, () => {
+    audio.carCrash(Math.min(1, speed / 60), far);
+    cam.shake((speed * 0.6) / (1 + far / 18));
+  });
+  if (!world.raycast(_center, _d.copy(vel).normalize(), 5, _hit)) return;
+  streaks.emit(_hit.point, _v.copy(_hit.normal).multiplyScalar(6), 24 + Math.min(70, Math.round(speed)), 13, 0.2, 0.8);
+  wave(_hit.point, 0.35);
+  if (metalAt(_hit.box) || _hit.water) return;
+  craters.place(_hit.point, _hit.normal, Math.min(6, 1.6 + speed / 14));
+  debris.burst(_hit.point, _hit.normal, Math.min(14, Math.round(speed / 5)), 9);
+  dust.emit(_hit.point, _v.copy(_hit.normal).multiplyScalar(3), Math.min(26, 8 + Math.round(speed / 3)), 8, 0.9, 2.3);
 };
 for (const d of fight.drones) {
   d.damage.onSpark = (at, n) => streaks.emit(at, _v.set(0, 2.5, 0), n, 9, 0.12, 0.5);
@@ -625,6 +698,7 @@ let acc = 0;
 let last = performance.now();
 const renderPos = new THREE.Vector3();
 let wasBoosting = false;
+const _air = { wash: WASH.value, hero: renderPos, vel: player.vel };
 let venting = false;
 
 function frame(now: number) {
@@ -811,6 +885,14 @@ function frame(now: number) {
   _center.set(renderPos.x, renderPos.y + BODY_CENTER, renderPos.z);
   vapor.update(fdt, _center, player.vel, player.powered ? Math.exp(-x * x) : 0);
 
+  if (!paused) {
+    stepLate(fdt);
+    stepBlasts(fdt);
+    alarmRest -= fdt;
+    _air.hero = renderPos;
+    _air.vel = player.vel;
+    litter.update(fdt, _air);
+  }
   glass.update(fdt);
   if (!paused) people.update(fdt, player.pos, player.vel, camera.position);
   if (!paused) traffic.update(fdt, performance.now() / 1000, player.pos, people.people, camera.position);
@@ -967,6 +1049,8 @@ if (import.meta.env.DEV) {
     dressing,
     traffic,
     wreckage,
+    litter,
+    wave,
     people,
     visual,
     fight,
