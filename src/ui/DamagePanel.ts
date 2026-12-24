@@ -1,3 +1,5 @@
+import { PHONE } from '../core/Phone';
+
 /**
  * Suit damage diagram (bottom right): each body part colored by its damage, with the
  * overall integrity and a REPAIRING note while the suit fixes itself.
@@ -28,15 +30,17 @@ export class DamagePanel {
     this.ctx.clearRect(0, 0, W, H);
     if (!visible) return;
     this.time += dt;
-    this.drawDamage(damage, W, H, H / 900);
+    if (PHONE) this.drawDamage(damage, W, 0, H / 640);
+    else this.drawDamage(damage, W, H, H / 900);
   }
 
   /** Little body diagram, each part colored by its damage. */
   private drawDamage(dmg: { zones: number[]; integrity: number; repairing: boolean }, W: number, H: number, S: number) {
     const c = this.ctx;
     const any = dmg.zones.some((z) => z > 0.01);
-    const x0 = W - 90 * S;
-    const y0 = H - 150 * S;
+    // (on phones the buttons have that corner: it goes to the top, beside the pause button)
+    const x0 = W - (PHONE ? 190 : 90) * S;
+    const y0 = PHONE ? 14 * S : H - 150 * S;
     const col = (d: number) => {
       // green -> yellow -> orange -> red as damage builds
       const h = 120 * (1 - Math.min(1, d * 1.15));

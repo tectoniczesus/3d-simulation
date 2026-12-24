@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
 import { Input } from './core/Input';
+import { fillScreen, PHONE } from './core/Phone';
 import { buildCityCollision, buildCityMeshes, generateCity, makeSurfaceHeight } from './world/City';
 import { GlassBreaker } from './fx/GlassBreaker';
 import { Pedestrians } from './world/Pedestrians';
@@ -22,6 +23,7 @@ import { Glows } from './fx/Glows';
 import { applyLoadout, damageTaken, loadLoadout, saveLoadout } from './player/Loadout';
 import { SuitDamage } from './player/SuitDamage';
 import { DamagePanel } from './ui/DamagePanel';
+import { Touch } from './ui/Touch';
 import { Visor } from './ui/Visor';
 import { Garage } from './ui/Garage';
 import { DownwashRings, ImpactDecals } from './fx/Ground';
@@ -46,7 +48,8 @@ installPainterlyShaders(); // the DESIGN.md look: before anything renders
 const renderer = new THREE.WebGLRenderer({ antialias: false });
 // render resolution: the screen's own (so big pixels come out even), scaled by the
 // adaptive quality
-const BASE_RATIO = window.devicePixelRatio;
+// (a phone's screen has more pixels than its chip can fill: at that size nobody sees the difference)
+const BASE_RATIO = PHONE ? Math.min(1.5, window.devicePixelRatio) : window.devicePixelRatio;
 renderer.setPixelRatio(BASE_RATIO);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
@@ -125,12 +128,21 @@ const audio = new GameAudio();
 let paused = true;
 const hud = new Hud(app, () => {
   audio.start(); // browsers only allow sound after a click
+  if (PHONE) void fillScreen();
   input.requestLock();
 });
+input.touch = PHONE;
+const touch = PHONE ? new Touch(app, input, () => input.unlock()) : null;
+if (PHONE) {
+  document.body.classList.add('phone');
+  // a call, another app, the screen going dark: the fight waits
+  document.addEventListener('visibilitychange', () => document.hidden && input.unlock());
+}
 input.onLockChange = (locked) => {
   if (locked && garage.open) garage.hide(); // back in the game
   paused = !locked;
   hud.setPaused(paused && !garage.open);
+  touch?.show(!paused);
 };
 
 // --- suit garage (Tab): the game pauses and the camera circles the suit
@@ -150,7 +162,7 @@ function openGarage() {
   garage.show();
   paused = true;
   hud.setPaused(false);
-  if (document.pointerLockElement) document.exitPointerLock();
+  input.unlock();
 }
 function closeGarage(fly: boolean) {
   garage.hide();
@@ -711,7 +723,7 @@ const quality = SMOOTH
       renderer.setPixelRatio(BASE_RATIO * q.scale);
       applySize();
       if (hud.showDebug) hud.flash(`Quality ${q.name}`);
-    })
+    }, PHONE ? 42 : 55)
   : null;
 window.addEventListener('keydown', (e) => {
   if (e.code === 'F1' || e.code === 'Backquote') hud.showDebug = !hud.showDebug;
@@ -976,6 +988,7 @@ function frame(now: number) {
   }
   renderer.info.reset(); // (after the line above has read the last frame's counts)
   hud.update(dt, player);
+  if (!paused) touch?.update(dt, fight);
   skyDome.update(camera.position, performance.now() / 1000);
   // (not on the very first frame: three only knows how many lights there are after it, and
   // would build the shadows' shaders for none)

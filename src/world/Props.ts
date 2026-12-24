@@ -1,3 +1,4 @@
+import { PHONE } from '../core/Phone';
 import { ALARM, BLAST, BLAST_AGE, BRAKE_LIGHT, PARKED, POLE, SHAKE_DECL, SHAKE_MOVE, SWAY_MOVE } from './Blasts';
 import { SMOOTH } from '../style/Style';
 import * as THREE from 'three';
@@ -748,6 +749,8 @@ export class ChunkedSet {
     /** how a blast shakes it (PARKED or POLE; 0: it stands firm) */
     shakes = 0,
   ) {
+    // (all of a patch is drawn as finely as its nearest corner: smaller ones for a phone)
+    if (PHONE) size /= 2;
     this.copy = new Int32Array(items.length);
     const groups = new Map<string, { x: number; z: number; list: number[] }>();
     const pos = new THREE.Vector3();

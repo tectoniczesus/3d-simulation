@@ -1,3 +1,4 @@
+import { PHONE } from '../core/Phone';
 import * as THREE from 'three';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { CONFIG } from '../config';
@@ -90,7 +91,8 @@ export class Sun {
       this.reach = ends.map((e, i) => [i ? ends[i - 1] * (1 - BLEND / 2) : camera.near, e * (1 + (i === ends.length - 1 ? LAST_BLEND : BLEND) / 2)]);
       this.csm.lights.forEach((l, i) => {
         l.color.set(SUN_COLOR);
-        l.shadow.camera.userData.cascade = i; // (Batch.ts draws simpler shapes into the far ones)
+        // (Batch.ts draws simpler shapes into the far ones; a phone has one map less)
+        l.shadow.camera.userData.cascade = PHONE && i ? i + 1 : i;
         l.shadow.autoUpdate = false;
         this.drawn.push(null);
         this.count.push(0);

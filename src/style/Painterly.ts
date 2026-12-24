@@ -9,6 +9,7 @@
  *  - PainterlySky, PixelPipeline: the sunset sky, and the low-resolution picture blown
  *    up in whole pixels
  */
+import { PHONE } from '../core/Phone';
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
@@ -354,7 +355,7 @@ export class PixelPipeline {
     minFilter: THREE.NearestFilter,
     magFilter: THREE.NearestFilter,
     generateMipmaps: false,
-    samples: SMOOTH ? 4 : 0, // smooth edges only at full resolution; big pixels stay crisp
+    samples: SMOOTH && !PHONE ? 4 : 0, // smooth edges only at full resolution; big pixels stay crisp
     depthTexture: SMOOTH ? new THREE.DepthTexture(480, 270, THREE.UnsignedIntType) : null,
   });
   /** soft shadow in corners, rays of the sun */

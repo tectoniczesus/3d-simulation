@@ -1,3 +1,4 @@
+import { PHONE } from '../core/Phone';
 import * as THREE from 'three';
 
 /**
@@ -80,6 +81,10 @@ export interface Patch {
   /** how far it reaches from its own middle */
   reach?: number;
 }
+
+/** on a small screen things look as good from half as far: how far each shape is drawn, and the last one */
+const NEAR = PHONE ? 0.45 : 1;
+const LAST = PHONE ? 0.7 : 1;
 
 const _m = new THREE.Matrix4();
 const _b = new THREE.Box3();
@@ -353,11 +358,13 @@ export class Batch {
       const d2 = dx * dx + dz * dz;
       const l = p.levels;
       let lod = 0;
-      for (let i = 0; i < l.length && !p.away; i++)
-        if (d2 < l[i].range * l[i].range) {
+      for (let i = 0; i < l.length && !p.away; i++) {
+        const range = l[i].range * (i === l.length - 1 ? LAST : NEAR);
+        if (d2 < range * range) {
           lod = i + 1;
           break;
         }
+      }
       this.lod[k] = lod;
     }
   }
@@ -386,7 +393,7 @@ export class Batch {
         if (a.x * (a.x > 0 ? B[o + 3] : B[o]) + a.y * (a.y > 0 ? B[o + 4] : B[o + 1]) + a.z * (a.z > 0 ? B[o + 5] : B[o + 2]) + constant < 0) continue patches;
       }
       // (the further out a shadow map reaches, the less detail its texels can hold)
-      const shape = p.levels[Math.min(p.levels.length, Math.max(lod, cascade + 1)) - 1].shape;
+      const shape = p.levels[Math.min(p.levels.length, cascade < 0 ? lod : Math.max(lod, cascade + (PHONE ? 2 : 1))) - 1].shape;
       list.triangles += (this.shapeCount[shape] / 3) * p.count;
       if (shape === lastShape && p.first === lastEnd) copies[n - 1] += p.count;
       else {

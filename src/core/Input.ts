@@ -17,6 +17,8 @@ export class Input implements Controls {
   private mouseDX = 0;
   private mouseDY = 0;
   locked = false;
+  /** played with fingers (see ui/Touch.ts): no pointer to lock, and the mouse events phones make up are ignored */
+  touch = false;
   onLockChange: (locked: boolean) => void = () => {};
 
   constructor(private el: HTMLElement) {
@@ -27,12 +29,12 @@ export class Input implements Controls {
     });
     window.addEventListener('keyup', (e) => this.release(e.code));
     el.addEventListener('mousedown', (e) => {
-      if (!this.locked) return;
+      if (!this.locked || this.touch) return;
       this.press('Mouse' + e.button);
     });
-    window.addEventListener('mouseup', (e) => this.release('Mouse' + e.button));
+    window.addEventListener('mouseup', (e) => !this.touch && this.release('Mouse' + e.button));
     window.addEventListener('mousemove', (e) => {
-      if (!this.locked) return;
+      if (!this.locked || this.touch) return;
       this.mouseDX += e.movementX;
       this.mouseDY += e.movementY;
     });
@@ -40,15 +42,29 @@ export class Input implements Controls {
     el.addEventListener('wheel', (e) => this.locked && this.pressed.add(e.deltaY > 0 ? 'WheelDown' : 'WheelUp'), { passive: true });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => this.down.clear());
-    document.addEventListener('pointerlockchange', () => {
-      this.locked = document.pointerLockElement === this.el;
-      if (!this.locked) this.down.clear();
-      this.onLockChange(this.locked);
-    });
+    document.addEventListener('pointerlockchange', () => this.setLocked(document.pointerLockElement === this.el));
+  }
+
+  private setLocked(on: boolean) {
+    this.locked = on;
+    if (!on) this.down.clear();
+    this.onLockChange(on);
   }
 
   requestLock() {
-    this.el.requestPointerLock();
+    if (this.touch) this.setLocked(true);
+    else this.el.requestPointerLock();
+  }
+
+  unlock() {
+    if (this.touch) this.setLocked(false);
+    else if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** turn the view, as the mouse would (px) */
+  look(dx: number, dy: number) {
+    this.mouseDX += dx;
+    this.mouseDY += dy;
   }
 
   /** Also used by the dev console hooks to drive the game without a real keyboard. */

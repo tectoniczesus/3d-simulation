@@ -1,3 +1,4 @@
+import { PHONE } from '../core/Phone';
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Player, View } from '../player/Player';
@@ -183,13 +184,15 @@ export class Visor {
     } catch {
       // storage blocked: use the default
     }
-    this.on = saved !== 'off';
+    // (on a phone nobody could read it, and the buttons say what is in the racks)
+    this.on = !PHONE && saved !== 'off';
+    if (PHONE) this.racks.el.style.display = 'none';
     const fit = () => {
       const r = Math.min(1.5, window.devicePixelRatio || 1);
       this.canvas.width = Math.round(window.innerWidth * r);
       this.canvas.height = Math.round(window.innerHeight * r);
       // narrow windows: shrink so the two sides never meet
-      this.S = Math.min(this.canvas.height / 1080, this.canvas.width / 1500);
+      this.S = Math.min(this.canvas.height / (PHONE ? 640 : 1080), this.canvas.width / (PHONE ? 1000 : 1500));
       this.W = this.canvas.width / this.S;
       this.R = r;
       const { W, H, S } = this;

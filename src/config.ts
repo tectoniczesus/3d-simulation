@@ -1,3 +1,5 @@
+import { PHONE } from './core/Phone';
+
 // Every gameplay number lives here so we can tune the feel in one place.
 // Units: meters, seconds, meters/second.
 
@@ -385,3 +387,14 @@ export const CONFIG = {
 };
 
 export type Config = typeof CONFIG;
+
+// phones: the same game, with less to draw
+if (PHONE) {
+  const G = CONFIG.graphics;
+  G.pixels = 'smooth';
+  G.shadowSplits = [22, 130];
+  G.shadowMapSize = 1024;
+  G.shadowDistance = 420;
+  CONFIG.city.pedestriansPerBlock = 3;
+  CONFIG.bots.count = 3;
+}

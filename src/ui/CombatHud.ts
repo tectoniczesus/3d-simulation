@@ -1,3 +1,4 @@
+import { PHONE } from '../core/Phone';
 import * as THREE from 'three';
 import { ARMS, ROCKETS, SPECS, type Combat, type Fighter } from '../combat/Combat';
 import { CONFIG } from '../config';
@@ -233,11 +234,12 @@ export class CombatHud {
     }
     const ty = y + 196;
     this.text('ROCKET', x, ty, 27, RED, 0.45 + 0.55 * blink, 'center', 700);
-    this.text(charges > 0 ? `${Math.round(near)} M   E: FLARES` : `${Math.round(near)} M   NO FLARES, TURN HARD`, x, ty + 22, 15, INK, 0.95, 'center');
+    this.text(charges > 0 ? `${Math.round(near)} M   ${PHONE ? 'USE FLARES' : 'E: FLARES'}` : `${Math.round(near)} M   NO FLARES, TURN HARD`, x, ty + 22, 15, INK, 0.95, 'center');
   }
 
   /** what your hands could do: beside the car or drone itself */
   private hands(fight: Combat, camera: THREE.PerspectiveCamera) {
+    if (PHONE) return; // (the button lights up)
     const c = this.c;
     const chip = (key: string, text: string, x: number, y: number, a = 1) => {
       this.path([x, y - 13, x + 22, y - 13, x + 22, y + 9, x, y + 9], true);

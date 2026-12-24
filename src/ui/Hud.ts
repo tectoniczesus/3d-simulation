@@ -1,3 +1,4 @@
+import { PHONE } from '../core/Phone';
 import type { Player } from '../player/Player';
 
 const STATE_LABEL: Record<string, string> = {
@@ -29,6 +30,21 @@ const CONTROLS = `
   <div><b>Tab</b> suit garage: modules, paint and tuning · crashes damage the suit (stand still to repair)</div>
   <div><b>Space</b> get up / reboot thrusters · <b>R</b> respawn · <b>M</b> sound · <b>V</b> helmet view · <b>H</b> suit display on/off · <b>F3</b> pixel size · <b>F1</b> debug · <b>Esc</b> pause</div>`;
 
+const TOUCH_CONTROLS = `
+  <div><b>Left thumb</b> move · push up to fly · <b>push further</b> to boost · pull down to brake</div>
+  <div><b>Right thumb</b> slide to look and steer · slide on FIRE to aim while you shoot</div>
+  <div><b>UP</b> take off and climb, get up after a crash · <b>DOWN</b> descend</div>
+  <div><b>ROCKETS</b> look at a drone, wait for LOCK · <b>TYPE</b> changes the kind · <b>FLARES</b> when a rocket comes</div>
+  <div><b>Top weapon button</b> changes what FIRE does · <b>hold FIRE</b> to charge the repulsor</div>`;
+/** what the keyboard does on a computer, as buttons on the menu: name, key, back into the game first */
+const MENU: [string, string, boolean][] = [
+  ['Suit garage', 'Tab', false],
+  ['Respawn', 'KeyR', true],
+  ['Helmet view', 'KeyV', true],
+  ['Drones on / off', 'KeyB', true],
+  ['Sound on / off', 'KeyM', true],
+];
+
 /** Plain DOM overlay: start/pause screen, crosshair, speed/state readout, messages. */
 export class Hud {
   private overlay: HTMLDivElement;
@@ -59,8 +75,9 @@ export class Hud {
          <div class="panel">
            <h1>Skyline Flight</h1>
            <p class="sub">Prototype · jet suit</p>
-           <div class="controls">${CONTROLS}</div>
-           <button class="play">Click to play</button>
+           <div class="controls">${PHONE ? TOUCH_CONTROLS : CONTROLS}</div>
+           <button class="play">${PHONE ? 'Tap' : 'Click'} to play</button>
+           ${PHONE ? `<div class="menu">${MENU.map(([name], i) => `<button data-i="${i}">${name}</button>`).join('')}</div>` : ''}
          </div>
        </div>`,
     );
@@ -71,6 +88,15 @@ export class Hud {
     this.charge = parent.querySelector('.charge')!;
     this.chargeFill = this.charge.querySelector('div')!;
     this.overlay.addEventListener('click', onStart);
+    this.overlay.querySelectorAll<HTMLButtonElement>('.menu button').forEach((b) =>
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const [, code, play] = MENU[Number(b.dataset.i)];
+        if (play) onStart();
+        window.dispatchEvent(new KeyboardEvent('keydown', { code }));
+        window.dispatchEvent(new KeyboardEvent('keyup', { code }));
+      }),
+    );
   }
 
   setPaused(paused: boolean) {
