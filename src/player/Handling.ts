@@ -221,6 +221,11 @@ export class Handling {
       const k = clamp(this.heave / 0.45, 0, 1);
       this.spine.target.x += 0.7 * k;
       this.neck.target.x -= 0.45 * k;
+    } else if (this.carrying && this.wound > 0) {
+      // bent back like a bow
+      this.wound -= dt;
+      this.spine.target.x -= 0.5;
+      this.neck.target.x += 0.25;
     } else if (!this.carrying) {
       // the shoulder that shoots goes forward; the free arm balances it, further for the beam
       for (const [a, o] of [[l, r], [r, l]]) {
@@ -326,9 +331,20 @@ export class Handling {
     else if (kind === SHOCK) this.tube.x = 1;
   }
 
+  /** Swings back before a throw, for this long (s). */
+  windUp(time: number) {
+    this.wound = time;
+  }
+  private wound = 0;
+  /** in the middle of a throw */
+  get heaving() {
+    return this.wound > 0 || this.heave > 0;
+  }
+
   /** Let go of a load, that way. */
   threw() {
     this.heave = 0.45;
+    this.wound = 0;
     this.carrying = false;
     for (const a of this.arms) a.time = 0.45;
   }

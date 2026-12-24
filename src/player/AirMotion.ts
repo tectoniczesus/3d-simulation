@@ -46,7 +46,7 @@ export class AirMotion {
   constructor(private rig: Rig) {}
 
   /** Turns `q` toward `goal`; powered: hovering or flying (otherwise at `rate` 1/s, no swing). */
-  turn(dt: number, q: THREE.Quaternion, goal: THREE.Quaternion, player: Player, rate: number) {
+  turn(dt: number, q: THREE.Quaternion, goal: THREE.Quaternion, player: Player, rate: number, quick = 0) {
     const flight = player.state === 'flight';
     const air = flight || player.state === 'hover';
     if (air) {
@@ -54,13 +54,13 @@ export class AirMotion {
         this.body.q.copy(q);
         this.body.w.set(0, 0, 0);
       }
-      this.body.step(Math.min(dt, 0.1), goal, flight ? 15 : 12, 0.74);
+      this.body.step(Math.min(dt, 0.1), goal, quick || (flight ? 15 : 12), quick ? 0.95 : 0.74);
       q.copy(this.body.q);
     } else q.slerp(goal, 1 - Math.exp(-rate * dt));
     this.flying = air;
 
     const k = 1 - Math.exp(-11 * dt);
-    if (air) this.body.w.clampLength(0, 9);
+    if (air) this.body.w.clampLength(0, quick ? 22 : 9);
     _q.copy(q).invert();
     const w = air ? _w.copy(this.body.w).applyQuaternion(_q) : _w.set(0, 0, 0);
     this.rate.lerp(w, k);

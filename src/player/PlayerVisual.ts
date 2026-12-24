@@ -91,6 +91,7 @@ const _inv = new THREE.Quaternion();
 const _inv4 = new THREE.Matrix4();
 const _local = new THREE.Vector3();
 const _kick = new THREE.Vector3();
+const _hitAt = new THREE.Vector3();
 const _look = new THREE.Vector3();
 
 /** A spot that shoots thruster flame along its local -Y axis. */
@@ -110,6 +111,8 @@ class Foot {
   /** height of the ground under it, and how far the sole is above that */
   floor = 0;
   lift = 0;
+  /** heel up, standing on the toes (rad) */
+  tip = 0;
   planted = true;
   /** progress of a swing or a settling step (1 = done) */
   t = 1;
@@ -295,6 +298,16 @@ export class PlayerVisual {
   private readonly lean = new THREE.Vector3();
   private readonly accel = new THREE.Vector3();
   private readonly prevVel = new THREE.Vector3();
+  /** the whole body rocked by a hit or a blast: a turn about these world axes (rad), and how fast */
+  private readonly rock = new THREE.Vector3();
+  private readonly rockVel = new THREE.Vector3();
+  /** the way he slides or skids along the ground */
+  private readonly slideDir = new THREE.Vector3(0, 0, 1);
+  /** 0..1: skidding, smoothed; carrying something heavy on foot */
+  private skid = 0;
+  private burden = 0;
+  /** feet further apart, front and back: set for shooting or throwing, 0..1 */
+  private brace = 0;
   /** knees giving under a touchdown (m) */
   private crouch = 0;
   private crouchVel = 0;
@@ -792,7 +805,7 @@ export class PlayerVisual {
       }
       // cutting the thrusters: the body comes upright over a moment rather than whipping round
       const falling = player.state === 'airborne' || player.state === 'freefall';
-      this.air.turn(dt, this.baseQ, _q, player, grounded ? 4.5 : falling ? Math.min(12, 3 + player.stateTime * 18) : 12);
+      this.air.turn(dt, this.baseQ, _q, player, grounded ? 4.5 : falling ? Math.min(12, 3 + player.stateTime * 18) : 12, player.rush && player.rush.flip > 0 ? 34 : undefined);
     }
     this.leanBody(dt, player);
     const onFeet = player.state === 'grounded' || player.state === 'landing';
@@ -949,6 +962,18 @@ export class PlayerVisual {
         this.elbowL.set(-0.3 - amp * 0.35 - run * (1.0 - s * 0.25));
         this.elbowR.set(-0.3 - amp * 0.35 - run * (1.0 + s * 0.25));
         for (const h of this.hands) h.curl = L(0.45, 1.25, Math.min(1, hs / 10));
+        if (this.skid > 0.01) {
+          // digging the heels in: arms thrown out, chest forward over the knees
+          const k = this.skid;
+          const w = Math.sin(this.time * 17) * 0.08;
+          this.pelvis.target.multiplyScalar(1 - k);
+          this.spine.target.set(L(this.spine.target.x, 0.42, k), L(this.spine.target.y, 0.2, k), 0);
+          this.neck.target.x = L(this.neck.target.x, -0.2, k);
+          this.shoulderL.target.set(L(this.shoulderL.target.x, 0.35 + w, k), 0, L(-0.22, -1.0, k));
+          this.shoulderR.target.set(L(this.shoulderR.target.x, -0.5 - w, k), 0, L(0.22, 0.85, k));
+          this.elbowL.target.x = L(this.elbowL.target.x, -0.6, k);
+          this.elbowR.target.x = L(this.elbowR.target.x, -0.9, k);
+        }
         break;
       }
       case 'hover': {
@@ -1027,9 +1052,50 @@ export class PlayerVisual {
         this.kneeR.set(L(0.12, 0.42, b));
         this.ankleL.set(L(0.25, -0.35, b));
         this.ankleR.set(L(0.25, -0.35, b));
+        if (player.rush) {
+          // the slam: one fist ahead of him, then feet down, knees up and the fist drawn back
+          const f = smooth(player.rush.flip);
+          flexL = L(1, 0.2, f);
+          flexR = 0;
+          this.spine.set(L(-0.08, 0.35, f), L(-0.25, 0.3, f), 0);
+          this.neck.set(L(-0.3, 0.2, f));
+          this.shoulderR.set(L(-2.85, 0.9, f), 0, L(0.1, 0.55, f));
+          this.elbowR.set(L(-0.1, -1.7, f));
+          this.shoulderL.set(L(0.2, -0.5, f), 0, L(-0.25, -0.9, f));
+          this.elbowL.set(L(-0.1, -0.5, f));
+          this.hipL.set(L(0.03, -1.3, f), 0, -0.08);
+          this.kneeL.set(L(0.1, 1.5, f));
+          this.hipR.set(L(0.12, -0.35, f), 0, 0.08);
+          this.kneeR.set(L(0.3, 1.1, f));
+          this.hands[1].curl = 1.6;
+        }
         break;
       }
       case 'landing':
+        if (player.landStyle === 'crouch') {
+          // both boots down, sunk into the knees, arms dropping after him
+          this.spine.set(0.45);
+          this.neck.set(-0.35);
+          this.shoulderL.set(0.1, 0, -0.55);
+          this.shoulderR.set(-0.25, 0, 0.5);
+          this.elbowL.set(-0.5);
+          this.elbowR.set(-0.7);
+          for (const h of this.hands) h.curl = 0.6;
+          break;
+        }
+        if (player.landStyle === 'slide') {
+          // side on, leaning back against it: a hand trailing over the ground, one out ahead
+          this.pelvis.set(0, 0.15, 0);
+          this.spine.set(0.5, 0.3, 0);
+          this.neck.set(-0.3, -0.2);
+          this.shoulderR.set(0.55, 0, 0.6);
+          this.elbowR.set(-0.12);
+          this.shoulderL.set(-0.75, 0, -0.6);
+          this.elbowL.set(-0.75);
+          this.hands[1].curl = 0.2;
+          this.hands[0].curl = 0.5;
+          break;
+        }
         // hero landing: one knee down, fist to the ground, other arm out for balance
         this.spine.set(0.55, 0.1, 0);
         this.neck.set(-0.45);
@@ -1142,6 +1208,24 @@ export class PlayerVisual {
     this.spine.target.y += this.turnLead * 0.3;
     this.neck.target.y += this.turnLead * 0.55;
     this.air.bend(player);
+    if (player.shaken > 0.01 && (player.state === 'hover' || player.state === 'flight')) {
+      // thrown about: arms out to catch himself, legs kicking for balance
+      const k = Math.min(1, player.shaken * 1.4) * (player.state === 'hover' ? 1 : 0.7);
+      const t = this.time * 11;
+      [this.shoulderL, this.shoulderR].forEach((s, i) => {
+        const side = i ? 1 : -1;
+        s.target.x += (-0.35 + Math.sin(t + i * 2.1) * 0.5) * k;
+        s.target.z += side * (0.75 + Math.sin(t * 0.8 + i) * 0.25) * k;
+      });
+      this.elbowL.target.x -= (0.5 + Math.sin(t * 1.1) * 0.3) * k;
+      this.elbowR.target.x -= (0.5 + Math.cos(t * 1.1) * 0.3) * k;
+      const kick = Math.sin(t * 0.9) * 0.4;
+      this.hipL.target.x += (-0.3 + kick) * k;
+      this.hipR.target.x += (-0.3 - kick) * k;
+      this.kneeL.target.x += (0.7 - kick) * k;
+      this.kneeR.target.x += (0.7 + kick) * k;
+      this.spine.target.x += 0.2 * k;
+    }
     this.idle.pose(dt, player, player.charging || this.handling.busy(1) || this.handling.busy(-1));
 
     // weapons and loads; a hand that has neither bends back so its thruster points along the arm
@@ -1157,7 +1241,10 @@ export class PlayerVisual {
     const wasOnFeet = this.prevState === 'grounded' || this.prevState === 'landing';
     if (onFeet && !wasOnFeet && this.prevState !== 'rolling' && this.prevState !== 'ragdoll' && this.prevState !== '') {
       const impact = Math.max(0, this.fallSpeed);
-      if (st === 'landing') this.heroDip = clamp(0.12 + impact * 0.02, M.heroDipMin, M.heroDipMax);
+      if (st === 'landing') {
+        const low = player.landStyle === 'crouch' ? 0.06 + impact * 0.018 : player.landStyle === 'slide' ? 0.34 : 0.34 + impact * 0.005;
+        this.heroDip = clamp(low, player.landStyle === 'crouch' ? 0.16 : M.heroDipMin, M.heroDipMax);
+      }
       // (a spring kicked at this speed bottoms out at the dip we want)
       else this.crouchVel += Math.min(M.landDipMax, impact * M.landDipPerSpeed) * M.kneeSpring * Math.E;
     }
@@ -1181,10 +1268,11 @@ export class PlayerVisual {
     let d = this.crouch;
     if (player.state === 'landing') {
       // drop fast (not instantly), hold, then rise
-      const t = Math.min(1, player.stateTime / CONFIG.flight.heroLandingTime);
+      const t = Math.min(1, player.stateTime / player.landTime);
       d += this.heroDip * smooth(Math.min(1, player.stateTime / 0.09)) * (t < 0.6 ? 1 : 1 - smooth((t - 0.6) / 0.4));
       this.crouch = Math.min(this.crouch, 0.05);
     }
+    if (player.state === 'grounded') d += 0.13 * this.skid + 0.07 * this.burden;
     if (player.tookOff && player.stateTime < M.takeoffTime) d += M.takeoffDip * Math.sin((Math.PI * player.stateTime) / M.takeoffTime);
     return d;
   }
@@ -1204,16 +1292,66 @@ export class PlayerVisual {
       const hs = Math.hypot(player.vel.x, player.vel.z);
       if (hs > 0.1) {
         const run = clamp((hs - 7) / 9, 0, 1);
-        _v.x += (player.vel.x / hs) * M.sprintLean * run;
-        _v.z += (player.vel.z / hs) * M.sprintLean * run;
+        // (skidding he leans back against it)
+        const lean = M.sprintLean * run * (1 - this.skid) - 0.16 * this.skid;
+        _v.x += (player.vel.x / hs) * lean;
+        _v.z += (player.vel.z / hs) * lean;
       }
       if (_v.length() > M.leanMax) _v.setLength(M.leanMax);
     }
+    if (player.state === 'landing' && player.landStyle === 'slide') _v.copy(this.slideDir).multiplyScalar(-0.3 * (1 - smooth(Math.min(1, player.stateTime / player.landTime))));
     this.lean.lerp(_v, 1 - Math.exp(-M.leanRate * dt));
     const a = this.lean.length();
     if (a > 1e-4) _leanQ.setFromAxisAngle(_local.crossVectors(UP_Y, this.lean).normalize(), a);
     else _leanQ.identity();
+    this.sway(dt, player);
+    const r = this.rock.length();
+    if (r > 1e-4) _leanQ.premultiply(_q.setFromAxisAngle(_local.copy(this.rock).divideScalar(r), r));
     this.root.quaternion.multiplyQuaternions(_leanQ, this.baseQ);
+  }
+
+  /** Rocked off balance, the body swings back like something heavy on a spring. */
+  private sway(dt: number, player: Player) {
+    const S = player.state === 'ragdoll' ? 0 : player.shaken * player.shaken;
+    const n = Math.max(1, Math.ceil(dt * 120));
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      const t = this.time * 7;
+      this.rockVel.x += (Math.sin(t) + Math.sin(t * 1.7 + 2)) * 16 * S * h;
+      this.rockVel.y += Math.sin(t * 0.8 + 4) * 10 * S * h;
+      this.rockVel.z += (Math.sin(t * 1.2 + 1) + Math.sin(t * 2.1)) * 16 * S * h;
+      this.rockVel.addScaledVector(this.rock, -85 * h).multiplyScalar(Math.max(0, 1 - 8 * h));
+      this.rock.addScaledVector(this.rockVel, h);
+    }
+    this.rock.clampLength(0, player.state === 'grounded' || player.state === 'landing' ? 0.3 : 0.6);
+  }
+
+  /** Shoves the whole body over that way (world), 1 = about 12 degrees; at: where from his middle. */
+  shove(dir: THREE.Vector3, force: number, at?: THREE.Vector3) {
+    _v.set(0, 0.7, 0);
+    if (at && this.lastState !== 'grounded' && this.lastState !== 'landing') _v.multiplyScalar(0.4).add(_local.copy(at).clampLength(0, 0.8));
+    this.rockVel.addScaledVector(_v.cross(dir), 4.6 * force).clampLength(0, 6);
+  }
+
+  /** Took hold of something: down into the knees for it, then up with it. */
+  took(heavy: boolean) {
+    this.idle.wake();
+    this.crouchVel += heavy ? 5.5 : 2.5;
+    this.spine.vel.x += heavy ? 9 : 4;
+    this.neck.vel.x -= heavy ? 5 : 2;
+  }
+
+  /** The whole body follows a throw through, that way. */
+  threw(dir: THREE.Vector3) {
+    this.handling.threw();
+    this.shove(dir, 1.1);
+    this.crouchVel += 2.2;
+    // the hips drive it: one leg steps in, the other pushes off behind
+    this.hipL.vel.x -= 8;
+    this.kneeL.vel.x += 6;
+    this.hipR.vel.x += 6;
+    this.kneeR.vel.x += 3;
+    this.pelvis.vel.y += 4;
   }
 
   /**
@@ -1224,7 +1362,15 @@ export class PlayerVisual {
   private updateFeet(dt: number, player: Player, at: THREE.Vector3) {
     const M = CONFIG.motion;
     const moved = Math.hypot(at.x - this.prevFeetAt.x, at.z - this.prevFeetAt.z);
+    const mx = at.x - this.prevFeetAt.x;
+    const mz = at.z - this.prevFeetAt.z;
     this.prevFeetAt.copy(at);
+    const ground = Math.hypot(player.vel.x, player.vel.z);
+    if (ground > 2) this.slideDir.set(player.vel.x / ground, 0, player.vel.z / ground);
+    this.skid += ((player.state === 'grounded' ? player.skid : 0) - this.skid) * (1 - Math.exp(-14 * dt));
+    const set = player.state !== 'grounded' ? 0 : this.handling.heaving ? 1 : player.aimTime > 0 || player.charging ? 0.4 : 0;
+    this.brace += (set - this.brace) * (1 - Math.exp(-(set > this.brace ? 16 : 4) * dt));
+    this.burden += ((player.hold && player.quick < 1 ? 1 : 0) - this.burden) * (1 - Math.exp(-6 * dt));
     // shooting on the move: the hips turn to run the way you're going while the chest
     // stays on the target (backwards: back-pedal)
     let twist = 0;
@@ -1237,6 +1383,38 @@ export class PlayerVisual {
     this.hipYaw += (twist - this.hipYaw) * (1 - Math.exp(-12 * dt));
     // the hips' right, on the flat
     _right.set(1, 0, 0).applyAxisAngle(UP_Y, this.hipYaw).applyQuaternion(this.baseQ).setY(0).normalize();
+
+    // sliding: both boots stay down and go along, one dug in ahead; crouched: planted wide
+    const crouched = player.state === 'landing';
+    const kneels = crouched && player.landStyle === 'fist';
+    if (crouched || (player.state === 'grounded' && this.skid > 0.35)) {
+      const slides = player.state === 'grounded' || player.landStyle === 'slide';
+      const k = crouched && this.legIK === 0 ? 1 : 1 - Math.exp(-13 * dt);
+      for (const f of this.feet) {
+        const ahead = slides ? (f.side > 0 ? 0.42 : -0.2) : kneels ? (f.side < 0 ? 0.3 : -0.46) : -f.side * 0.14;
+        const sx = slides ? this.slideDir.x : -_right.z;
+        const sz = slides ? this.slideDir.z : _right.x;
+        const wide = M.footApart * (slides || kneels ? 1.25 : 1.35);
+        if (moved < 2) {
+          f.pos.x += mx;
+          f.pos.z += mz;
+        }
+        f.pos.x += (at.x + _right.x * f.side * wide + sx * ahead - f.pos.x) * k;
+        f.pos.z += (at.z + _right.z * f.side * wide + sz * ahead - f.pos.z) * k;
+        f.floor = player.floorAt(f.pos.x, f.pos.z, at.y + 0.45, 0.9) ?? at.y;
+        // down on one knee: that boot stands on its toes, and comes flat again as he rises
+        const up = kneels ? 1 - smooth(clamp((player.stateTime / player.landTime - 0.6) / 0.4, 0, 1)) : 0;
+        f.tip = f.side > 0 ? up * 0.95 : 0;
+        f.lift = f.lift * (1 - k) + (f.side > 0 ? up * 0.1 * k : 0);
+        f.planted = true;
+        f.t = 1;
+      }
+      this.legIK = Math.min(1, this.legIK + dt / M.legBlendTime);
+      this.walking = false;
+      this.hipDrop *= Math.exp(-14 * dt);
+      this.root.position.y -= this.hipDrop * this.legIK;
+      return;
+    }
 
     if (player.state !== 'grounded') {
       // follow along under the body, ready for the next touchdown
@@ -1253,6 +1431,7 @@ export class PlayerVisual {
       return;
     }
     this.legIK = Math.min(1, this.legIK + dt / M.legBlendTime);
+    for (const f of this.feet) f.tip *= Math.exp(-14 * dt);
 
     const hs = Math.hypot(player.vel.x, player.vel.z);
     const run = clamp((hs - 7) / 9, 0, 1);
@@ -1273,7 +1452,8 @@ export class PlayerVisual {
       this.stride.down = down;
       this.stride.under = under;
       if (!this.walking) {
-        // setting off: stand on the left, swing the right
+        // setting off: a dip to push off from, stand on the left, swing the right
+        this.crouchVel += Math.min(1.1, this.accel.length() * 0.02);
         this.cycle = down / 2;
         const r = this.feet[1];
         this.liftOff(r, this.cycle + 0.5, at, dx, dz, apart);
@@ -1341,7 +1521,7 @@ export class PlayerVisual {
       }
       for (const f of this.feet) {
         // standing ready: one boot a little ahead of the other
-        const ahead = -f.side * M.idleStagger;
+        const ahead = -f.side * (M.idleStagger + 0.17 * this.brace);
         const homeX = at.x + _right.x * f.side * M.footApart - _right.z * ahead;
         const homeZ = at.z + _right.z * f.side * M.footApart + _right.x * ahead;
         const off = Math.hypot(f.pos.x - homeX, f.pos.z - homeZ);
@@ -1400,7 +1580,7 @@ export class PlayerVisual {
 
   /** Two-bone reach from each hip to its boot (overrides the leg springs on foot). */
   private placeLegs(player: Player) {
-    if (this.legIK <= 0 || player.state !== 'grounded' || this.getUp < CONFIG.motion.getUpTime * 0.7) return;
+    if (this.legIK <= 0 || (player.state !== 'grounded' && player.state !== 'landing') || this.getUp < CONFIG.motion.getUpTime * 0.7) return;
     const a = RIG.thigh;
     const b = RIG.shin;
     // how far the body tips forward, so the soles can stay flat
@@ -1420,7 +1600,7 @@ export class PlayerVisual {
       const x = Math.atan2(-_local.z, -_local.y) - Math.acos(clamp((a * a + D * D - b * b) / (2 * a * D), -1, 1));
       const bend = Math.acos(clamp((D * D - a * a - b * b) / (2 * a * b), -1, 1));
       // swinging: toe hangs after push-off
-      const toe = f.planted ? 0 : Math.min(1, f.lift * 5) * 0.7 * (1 - f.t);
+      const toe = f.planted ? f.tip : Math.min(1, f.lift * 5) * 0.7 * (1 - f.t);
       const w = this.legIK;
       hip.force(x, 0, z, w);
       knee.force(bend, 0, 0, w);
@@ -1541,6 +1721,11 @@ export class PlayerVisual {
       turn = clamp((_local.z * x - _local.x * z) * 3, -1, 1);
     }
     const any = () => 0.6 + Math.random() * 0.8;
+    this.shove(dir, Math.min(1.2, force) * 0.9, at && _hitAt.subVectors(at, this.root.position));
+    // (from his middle: which side, how high; the shoulder, arm or leg that caught it is thrown back)
+    const sideHit = at ? clamp(_local.x / 0.25, -1, 1) : 0;
+    const high = at ? clamp((_local.y + 0.05) / 0.35, -1, 1) : 0;
+    const share = (side: number, up: number) => 1 + 1.1 * Math.max(0, side * sideHit) * Math.max(0, up);
     this.spine.vel.x += z * 9;
     this.spine.vel.z -= x * 8;
     this.spine.vel.y += turn * 9;
@@ -1550,12 +1735,13 @@ export class PlayerVisual {
     this.neck.vel.z += x * 9;
     this.neck.vel.y -= turn * 6;
     for (const [s, e, side] of [[this.shoulderL, this.elbowL, -1], [this.shoulderR, this.elbowR, 1]] as const) {
-      s.vel.x += z * 13 * any();
-      s.vel.z += side * force * 5 * any() - x * 6;
-      e.vel.x -= force * 7 * any();
+      const k = share(side, high);
+      s.vel.x += z * 13 * any() * k;
+      s.vel.z += side * force * 5 * any() - x * 6 * k;
+      e.vel.x -= force * 7 * any() * k;
     }
-    for (const [h, k] of [[this.hipL, this.kneeL], [this.hipR, this.kneeR]]) {
-      h.vel.x += z * 8 * any();
+    for (const [h, k, side] of [[this.hipL, this.kneeL, -1], [this.hipR, this.kneeR, 1]] as const) {
+      h.vel.x += z * 8 * any() * share(side, -high);
       h.vel.z -= x * 4;
       k.vel.x += force * 7 * any();
     }

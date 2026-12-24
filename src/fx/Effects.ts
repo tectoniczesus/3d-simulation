@@ -283,8 +283,19 @@ export class VaporCone {
   private time = 0;
 
   constructor(scene: THREE.Scene) {
-    const g = new THREE.ConeGeometry(1.6, 3.2, 32, 1, true);
-    this.mesh = new THREE.Mesh(g, glowMaterial(0xffffff, 0, false));
+    const g = new THREE.ConeGeometry(1.6, 3.2, 32, 10, true);
+    // thickest just behind the point, thinning out to nothing at the open end
+    const c = new Float32Array(g.attributes.position.count * 4).fill(1);
+    for (let i = 0; i * 4 < c.length; i++) {
+      // (rounding must not take it past 1: a negative number to a broken power is no number,
+      // and one such pixel turns the whole picture black)
+      const k = THREE.MathUtils.clamp(0.5 - g.attributes.position.getY(i) / 3.2, 0, 1);
+      c[i * 4 + 3] = Math.min(1, k * 4) * (1 - k) ** 1.6;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(c, 4));
+    const m = glowMaterial(0xffffff, 0, false);
+    m.vertexColors = true;
+    this.mesh = new THREE.Mesh(g, m);
     this.mesh.visible = false;
     scene.add(this.mesh);
   }

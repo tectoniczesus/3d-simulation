@@ -258,6 +258,18 @@ player.onImpact = (speed) => {
   // a hard landing sends people running (and flattens anyone right there)
   if (speed > 14) people.scare(player.pos, 10 + speed * 0.6, speed > 30 ? 3 : 0);
 };
+// boots on the ground: dust kicked up all round, more the harder he comes down
+player.onLand = (impact) => {
+  if (impact < 3 || world.isWater(player.pos.x, player.pos.z)) return;
+  const k = Math.min(1, impact / 22);
+  const n = 4 + Math.round(k * 14);
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
+    _center.set(player.pos.x + Math.sin(a) * 0.35, player.pos.y + 0.08, player.pos.z + Math.cos(a) * 0.35);
+    _v.set(Math.sin(a) * (2 + k * 5) + player.vel.x * 0.4, 0.5 + k, Math.cos(a) * (2 + k * 5) + player.vel.z * 0.4);
+    dust.emit(_center, _v, 1, 1, 0.5 + k * 0.3, 1.1 + k * 0.6);
+  }
+};
 // --- suit damage: hits land on the parts that led into them, in layers
 /** cars, lights and the like: metal, so no concrete chunks or cracked walls */
 const metalAt = (box: number) => box <= -2 || world.propBox.has(box) || world.lampBox.has(box) || world.signBox.has(box);
@@ -1045,10 +1057,17 @@ function scrapeAlong(dt: number) {
   _center.set(player.pos.x, player.pos.y + (player.state === 'ragdoll' ? 0.6 : BODY_CENTER), player.pos.z);
   if (!world.raycast(_center, _d.copy(n).negate(), 1.7, _hit)) return;
   grindLeft += dt * (90 + s * 330);
+  // (boots skidding over the road: a few sparks, mostly dust)
+  const soles = player.state === 'grounded' || player.state === 'landing';
   const count = Math.min(24, Math.floor(grindLeft));
   grindLeft -= count;
   // thrown back off the wall, half carried along
   _v.copy(player.vel).multiplyScalar(0.5).addScaledVector(n, 5 + s * 6);
+  if (soles) {
+    if (Math.random() < 0.35) streaks.emit(_hit.point, _v, 1, 4, 0.1, 0.35, player.vel);
+    if (Math.random() < 60 * dt) dust.emit(_hit.point, _v.copy(player.vel).multiplyScalar(0.35).setY(0.9), 2, 1.5, 0.45, 1.1);
+    return;
+  }
   streaks.emit(_hit.point, _v, count, 10 + s * 12, 0.2, 0.7, player.vel);
   if (Math.random() < s * 0.8) dust.emit(_hit.point, _v.copy(player.vel).multiplyScalar(0.15).addScaledVector(n, 2.5), 1, 3, 0.5, 1.2);
   cam.shake(3 + s * 6);

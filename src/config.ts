@@ -11,6 +11,8 @@ export const CONFIG = {
     walkSpeed: 7,
     sprintSpeed: 16,
     groundAccel: 70,
+    skidSpeed: 8, // stopping or turning back from faster than this on foot, he skids...
+    skidDecel: 34, // ...slowing down this fast (m/s^2)
     airAccel: 16,
     airControlSpeed: 14, // air control can't push you faster than this
     airDrag: 0.0099, // quadratic drag -> ~55 m/s terminal velocity
@@ -101,6 +103,10 @@ export const CONFIG = {
     heroLandingCancel: 0.3, // after this long in a hero landing, WASD runs out of it
     heroLandingSpeed: 7, // powered landings harder than this get the hero landing
     heroLandingTime: 0.55,
+    fistSpeed: 13, // ...from this fall speed on with a fist to the ground, softer ones in a crouch
+    slideSpeed: 8, // coming in with more speed than this along the ground, he slides out of it
+    shakeTime: 1.0, // thrown by a blast, it takes this long to get steady again (s)...
+    shakePush: 22, // ...in full from a push this strong (m/s)
   },
 
   repulsor: {
@@ -152,6 +158,7 @@ export const CONFIG = {
       push: 34, // ...and throws them this fast (m/s)
       cooldown: 2.2,
     },
+    windUp: 0.14, // a throw swings back this long first (s)
   },
 
   // plates torn off the armor (see player/SuitDamage.ts)
@@ -260,6 +267,7 @@ export const CONFIG = {
   },
 
   ragdoll: {
+    brace: 0.05, // knocked out but alive, he still tucks in to protect himself, this firmly
     iterations: 8,
     friction: 0.25,
     bounce: 0.25,
@@ -289,7 +297,7 @@ export const CONFIG = {
     stepTime: 0.17, // a settling or turning step while standing takes this long
     stepTrigger: 0.11, // standing: step when a boot is this far from where it belongs
     leanPerAccel: 0.0034, // body lean (rad) per m/s^2 of speeding up, stopping or turning
-    leanMax: 0.26,
+    leanMax: 0.32,
     leanRate: 9, // how quickly the lean follows
     sprintLean: 0.2, // steady forward lean at full sprint
     landDipPerSpeed: 0.022, // hips sink this much (m) per m/s of touchdown speed
@@ -313,8 +321,10 @@ export const CONFIG = {
 
   camera: {
     distance: 6,
-    distancePerSpeed: 0.06,
-    maxExtraDistance: 6,
+    // (the view widens with speed, which makes him smaller: it moves in to make up for that)
+    closerPerSpeed: 0.012,
+    minDistance: 4.8,
+    maxTrail: 1.5, // at speed the view falls behind by at most this much on top (m)
     targetHeight: 1.9,
     shoulderOffset: 0.9,
     // (a wide view makes everything far away tiny)

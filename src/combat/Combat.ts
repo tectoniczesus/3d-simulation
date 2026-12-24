@@ -438,6 +438,8 @@ export class Combat {
   frame(dt: number, alpha: number, camera: THREE.Vector3) {
     for (const d of this.drones) {
       const parked = this.parked(d);
+      // (dead or out cold, nothing tucks in)
+      d.player.ragdoll.muscle = d.alive && d.stun <= 0 && d !== this.carried ? 1 : 0;
       d.visual.suit.group.visible = !parked || d.visual.suit.looseCount > 0;
       // (nothing to pose while it waits its turn)
       if (parked) {

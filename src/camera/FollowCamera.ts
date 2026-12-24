@@ -107,15 +107,17 @@ export class FollowCamera implements View {
       _want.y += this.stepOffset;
       // follow tightly, the same at any frame rate: the exact answer for a target that
       // moved in a straight line during the frame
-      const e = Math.exp(-C.follow * dt);
-      _aim.subVectors(_want, this.lastWant).multiplyScalar((1 - e) / (C.follow * dt));
+      // (it may trail behind him only so far, or he shrinks to a dot at top speed)
+      const follow = Math.max(C.follow, speed / C.maxTrail);
+      const e = Math.exp(-follow * dt);
+      _aim.subVectors(_want, this.lastWant).multiplyScalar((1 - e) / (follow * dt));
       this.target.sub(this.lastWant).multiplyScalar(e).add(_want).sub(_aim);
       this.lastWant.copy(_want);
     }
 
     this.aimBlend += ((this.aiming ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-10 * dt));
     const wantDist =
-      (C.distance + Math.min(speed * C.distancePerSpeed, C.maxExtraDistance)) * (1 - 0.45 * this.aimBlend);
+      Math.max(C.minDistance, C.distance - speed * C.closerPerSpeed) * (1 - 0.45 * this.aimBlend);
     this.distance += (wantDist - this.distance) * (1 - Math.exp(-3 * dt));
 
     // desired camera spot: behind and over the right shoulder

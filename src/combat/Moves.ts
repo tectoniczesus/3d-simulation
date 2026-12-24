@@ -42,6 +42,8 @@ export class Moves {
   load: Load | null = null;
   private thrown: Thrown[] = [];
   private slamRest = 0;
+  /** swinging back for a throw: seconds left, 0 = not */
+  private wind = 0;
   private look = 0;
   /** what you could pick up now */
   private near: { at: THREE.Vector3; take: () => Load | null } | null = null;
@@ -83,7 +85,13 @@ export class Moves {
     // --- grab and throw
     if (this.load) {
       if (limp || (this.load.drone && this.fight.parked(this.load.drone)) || (this.load.piece && !this.wreckage.pieces.includes(this.load.piece))) this.drop();
-      else if (this.load.time > M.grab.time && (input.wasPressed('KeyT') || input.wasPressed('Mouse0'))) this.throwIt(view);
+      else if (this.wind > 0) {
+        this.wind -= dt;
+        if (this.wind <= 0) this.throwIt(view);
+      } else if (this.load.time > M.grab.time && (input.wasPressed('KeyT') || input.wasPressed('Mouse0'))) {
+        this.wind = M.windUp;
+        this.fight.hero.visual.handling.windUp(M.windUp);
+      }
     } else {
       // (the trigger has to come up before a gun fires again)
       if (this.fight.handsFull && !input.isDown('Mouse0')) this.fight.handsFull = false;
@@ -136,6 +144,11 @@ export class Moves {
         this.reach = 0.95 - 0.42 * this.flat;
         this.grip.copy(_b).multiplyScalar(this.reach + this.thick).addScaledVector(view.forward, 0.5 * this.flat);
       }
+      // swinging back: it goes behind his head first
+      if (this.wind > 0) {
+        const w = Math.sin((1 - this.wind / M.windUp) * Math.PI * 0.5);
+        this.grip.addScaledVector(view.forward, -0.55 * w).addScaledVector(_b, -0.12 * w);
+      }
       if (l.piece) {
         const b = l.piece.body!;
         const k = ease(l.time / M.grab.time);
@@ -147,6 +160,8 @@ export class Moves {
         b.vel.copy(p.vel);
       }
       p.hold = (p.hold ?? new THREE.Vector3()).copy(at).setY(at.y + 0.95).addScaledVector(this.grip, 1);
+      // the hands go out to it, and come up with it
+      if (l.time < M.grab.time) p.hold.lerp(l.from, 1 - ease(l.time / M.grab.time));
       if (l.piece) p.hold.addScaledVector(_b, -this.thick);
     } else p.hold = null;
 
@@ -205,12 +220,15 @@ export class Moves {
     this.fight.carried = l.drone;
     this.player.disarmed = true;
     this.player.quick = l.piece ? M.grab.heavy : 1;
+    this.wind = 0;
+    this.fight.hero.visual.took(!!l.piece);
     this.onGrab(l.from, !!l.piece);
   }
 
   private drop() {
     const l = this.load!;
     this.load = this.fight.carried = null;
+    this.wind = 0;
     this.player.quick = 1;
     if (l.piece && this.wreckage.pieces.includes(l.piece)) this.wreckage.release(l.piece, this.player.vel, _a.set(0, 0, 0));
   }
@@ -251,7 +269,7 @@ export class Moves {
     p.aimHand = 1;
     p.aimTime = 0.35;
     p.aimTarget.copy(from).addScaledVector(dir, 60);
-    this.fight.hero.visual.handling.threw();
+    this.fight.hero.visual.threw(dir);
     this.onThrow(from, dir);
   }
 

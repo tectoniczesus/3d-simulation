@@ -82,6 +82,20 @@ const LIMITS: [number, number, number][] = [
   [J.hipR, J.knR, J.ftR],
 ];
 
+/** where the limbs go to protect him: [joint, x, y, z] in body space */
+const BRACE: [number, number, number, number][] = [
+  [J.elL, -0.3, 0.25, 0.2],
+  [J.haL, -0.12, 0.5, 0.32],
+  [J.elR, 0.3, 0.25, 0.2],
+  [J.haR, 0.12, 0.5, 0.32],
+  [J.knL, -0.12, -0.35, 0.35],
+  [J.ftL, -0.12, -0.62, 0.13],
+  [J.knR, 0.12, -0.35, 0.35],
+  [J.ftR, 0.12, -0.62, 0.13],
+];
+const TRUNK = [J.head, J.neck, J.pelvis, J.shL, J.shR, J.hipL, J.hipR];
+
+const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _r = new THREE.Vector3();
@@ -107,6 +121,7 @@ export class Ragdoll {
   private prev = LOCAL.map(() => new THREE.Vector3());
   private normals = LOCAL.map(() => new THREE.Vector3());
   private hit = LOCAL.map(() => false);
+  private airTime = 0;
   private rest: number[];
   private minDist: number[];
   /** seconds since the ragdoll started */
@@ -115,6 +130,8 @@ export class Ragdoll {
   stillTime = 0;
   /** fastest joint speed this step (m/s) */
   maxSpeed = 0;
+  /** 1: alive, he tucks in while he tumbles through the air; 0: limp */
+  muscle = 1;
   /** hardest hit this step (m/s into a surface), for camera shake */
   impact = 0;
 
@@ -142,6 +159,26 @@ export class Ragdoll {
   push(v: THREE.Vector3) {
     this.stillTime = 0;
     for (const p of this.prev) p.addScaledVector(v, -(0.6 + Math.random() * 0.8) / CONFIG.physicsHz);
+  }
+
+  /** Sets the whole body turning, about its middle (rad/s, world axes). */
+  tumble(w: THREE.Vector3) {
+    _c.copy(this.p[J.pelvis]).lerp(this.p[J.neck], 0.4);
+    for (let i = 0; i < this.p.length; i++) this.prev[i].addScaledVector(_v.crossVectors(w, _r.subVectors(this.p[i], _c)), -1 / CONFIG.physicsHz);
+  }
+
+  /** In the air: arms up before the face, knees drawn in. What the limbs gain the trunk gives. */
+  private brace(amount: number) {
+    this.torsoRotation(_q);
+    _c.copy(this.p[J.pelvis]).lerp(this.p[J.neck], 0.4);
+    _w.set(0, 0, 0);
+    for (const [i, x, y, z] of BRACE) {
+      _v.set(x, y - 0.17, z).applyQuaternion(_q).add(_c).sub(this.p[i]).multiplyScalar(amount);
+      this.p[i].add(_v);
+      _w.add(_v);
+    }
+    _w.divideScalar(-7);
+    for (const i of TRUNK) this.p[i].add(_w);
   }
 
   /** Held up by the chest at a place that moves at v: the limbs swing after it. */
@@ -215,6 +252,10 @@ export class Ragdoll {
       this.hit[i] = false;
     }
 
+    // (not once he touches something, or the last stretch: then he just lies there)
+    const m = this.muscle * CONFIG.ragdoll.brace * Math.min(1, Math.max(0, (this.airTime - 0.08) * 6)) * Math.min(1, this.time * 3);
+    if (m > 0) this.brace(m * dt * CONFIG.physicsHz);
+
     for (let iter = 0; iter < iterations; iter++) {
       this.bendRightWay();
       for (let s = 0; s < STICKS.length; s++) {
@@ -233,6 +274,7 @@ export class Ragdoll {
       }
     }
 
+    this.airTime = this.hit.includes(true) ? 0 : this.airTime + dt;
     // friction and bounce for joints touching something
     for (let i = 0; i < this.p.length; i++) {
       _v.subVectors(this.p[i], this.prev[i]);

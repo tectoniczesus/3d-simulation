@@ -56,6 +56,8 @@ export interface Rush {
   peak: number;
   /** ran into a wall */
   blocked: boolean;
+  /** about to hit the ground: swinging round to come down feet first, 0..1 */
+  flip: number;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -122,6 +124,15 @@ export class Player {
   bank = 0;
   /** air brake flaps, 0 = closed, 1 = fully open */
   airbrake = 0;
+  /** thrown off balance by a blast: 1 = badly, 0 = steady */
+  shaken = 0;
+  /** skidding to a stop on foot, 0..1 */
+  skid = 0;
+  /** how he comes down hard: in a crouch, with a fist to the ground, or sliding; out of a dive it takes longer */
+  landStyle: 'crouch' | 'fist' | 'slide' = 'fist';
+  landTime = 0.55;
+  /** touchdown: fall speed (m/s) */
+  onLand: (impact: number) => void = () => {};
   /** how many g you're pulling in a turn (1 = straight and level) */
   gLoad = 1;
   /** thruster output for effects: ~1 = holding your weight, more = pushing hard */
@@ -213,6 +224,7 @@ export class Player {
 
   respawn() {
     this.rush = null;
+    this.shaken = this.skid = 0;
     this.onRespawn();
     this.pos.copy(this.spawn);
     this.prevPos.copy(this.spawn);
@@ -255,6 +267,8 @@ export class Player {
   step(dt: number, input: Controls, view: View) {
     this.stateTime += dt;
     this.scrape = Math.max(0, this.scrape - dt * 5);
+    this.shaken = Math.max(0, this.shaken - dt / CONFIG.flight.shakeTime);
+    if (this.state !== 'grounded') this.skid = 0;
     // the suit won't stand on the sea: touching down on water relights the thrusters
     // (standing on a pier is fine)
     if ((this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') && this.world.isWater(this.pos.x, this.pos.z) && this.pos.y < 0) {
@@ -355,7 +369,7 @@ export class Player {
     if (this.state === 'grounded' || this.state === 'landing' || this.state === 'rolling') this.pos.y += 0.05;
     this.setState('flight');
     this.brakeBlend = 0;
-    return (this.rush = { vel: vel.clone(), accel, time: 0, peak: 0, blocked: false });
+    return (this.rush = { vel: vel.clone(), accel, time: 0, peak: 0, blocked: false, flip: 0 });
   }
 
   /** Back to flying by hand. */
@@ -378,6 +392,11 @@ export class Player {
     if (this.vel.lengthSq() > 1) this.flightDir.copy(this.vel).normalize();
     _tmp.set(this.flightDir.x, 0, this.flightDir.z);
     if (_tmp.lengthSq() > 0.01) this.facing.copy(_tmp.normalize());
+    // head first all the way, and round to the feet in the last moment
+    const sp = this.vel.length();
+    _tmp.set(this.pos.x, this.pos.y + BODY_CENTER, this.pos.z);
+    const left = sp > 20 && this.vel.y < 0 && this.world.raycast(_tmp, this.flightDir, sp * 0.3, _hit) ? _hit.dist / sp : 1;
+    r.flip = THREE.MathUtils.clamp(Math.max(r.flip - dt * 6, 1 - (left - 0.06) / 0.2), 0, 1);
     this.clearContacts();
     const steps = this.moveSteps(dt);
     for (let i = 0; i < steps; i++) {
@@ -394,7 +413,7 @@ export class Player {
       const speed = Math.max(r.peak * 0.9, _before.length()); // (a car in the way doesn't soften it)
       this.rush = null;
       this.vel.set(0, 0, 0);
-      this.setState('landing');
+      this.touchDown('fist', 0.75);
       this.onSlam(speed);
       return;
     }
@@ -443,6 +462,11 @@ export class Player {
           _fwd.copy(_tmp).multiplyScalar(Math.cos(this.brakeLean)).addScaledVector(UP, Math.sin(this.brakeLean));
           basisQuat(_up, _fwd, out);
           return out.slerp(_qFlight.clone(), 1 - b).normalize();
+        }
+        if (this.rush && this.rush.flip > 0) {
+          basisQuat(_up, _fwd, _qFlight);
+          basisQuat(_up.copy(UP).addScaledVector(this.facing, -0.25).normalize(), _fwd.copy(this.facing), out);
+          return out.slerp(_qFlight.clone(), 1 - this.rush.flip).normalize();
         }
         break;
       }
@@ -510,7 +534,7 @@ export class Player {
     _acc.set(wish.x * F.hoverSpeed * this.quick - this.vel.x, vy * this.quick - this.vel.y, wish.z * F.hoverSpeed * this.quick - this.vel.z);
     _acc.multiplyScalar(F.hoverGain);
     // thrusters spool up after ignition, so the catch isn't instant
-    const maxAccel = F.hoverMaxAccel * this.quick * (0.25 + 0.75 * this.spool) * (0.6 + 0.4 * this.power);
+    const maxAccel = F.hoverMaxAccel * this.quick * (0.25 + 0.75 * this.spool) * (0.6 + 0.4 * this.power) * (1 - 0.65 * this.shaken);
     if (_acc.length() > maxAccel) _acc.setLength(maxAccel);
     this.hoverAccel.lerp(_acc, Math.min(1, dt * 6));
     this.thrust = Math.min(3, _tmp.copy(_acc).setY(_acc.y + g).length() / g);
@@ -536,7 +560,7 @@ export class Player {
     // at high speed, whipping the aim far off course yanks the body around faster than
     // your momentum can follow: gentle turns carve, violent ones stall and bleed speed
     const yank = 1 + Math.max(0, angle - F.yankAngle) * F.yankFactor * THREE.MathUtils.clamp((sp - 60) / 40, 0, 1);
-    const baseRate = THREE.MathUtils.lerp(F.turnRateLow, F.turnRateHigh, Math.min(1, sp / 120));
+    const baseRate = THREE.MathUtils.lerp(F.turnRateLow, F.turnRateHigh, Math.min(1, sp / 120)) * (1 - 0.5 * this.shaken);
     const prevYaw = Math.atan2(this.flightDir.x, this.flightDir.z);
     rotateToward(this.flightDir, view.forward, baseRate * yank * dt);
     let dYaw = Math.atan2(this.flightDir.x, this.flightDir.z) - prevYaw;
@@ -587,7 +611,7 @@ export class Player {
     // thrust spools toward the target instead of jumping (boost takes longer to wind up)
     const spoolTime = target > this.flightThrust && this.boosting ? F.boostSpoolTime : F.spoolTime;
     this.flightThrust += (target - this.flightThrust) * Math.min(1, dt / spoolTime);
-    const thrust = this.flightThrust;
+    const thrust = this.flightThrust * (1 - 0.5 * this.shaken);
     // reverse thrust while flared: the suit holds you up (g) and the lean turns the
     // rest into braking, g*tan(lean) - exactly what a body leaning that far can push
     const reverse = g / Math.cos(this.brakeLean);
@@ -619,7 +643,7 @@ export class Player {
     // turbulence: smooth random gusts that grow with speed
     this.gustTime += dt;
     const gt = this.gustTime;
-    const gust = F.turbulence * (sp / 100) * (this.stalling ? 4 : 1);
+    const gust = F.turbulence * (sp / 100) * (this.stalling ? 4 : 1) + 9 * this.shaken * this.shaken;
     _acc.x += (Math.sin(gt * 1.7) + Math.sin(gt * 4.3 + 1.1) * 0.5) * gust;
     _acc.y += (Math.sin(gt * 2.3 + 2.0) + Math.sin(gt * 5.1 + 0.4) * 0.5) * gust;
     _acc.z += (Math.sin(gt * 1.9 + 4.0) + Math.sin(gt * 3.7 + 2.6) * 0.5) * gust;
@@ -780,14 +804,24 @@ export class Player {
   /** Touchdown with thrusters on: soft = land, harder = hero landing. */
   private landPowered(preVel: THREE.Vector3) {
     const impact = Math.max(0, -preVel.y);
+    const F = CONFIG.flight;
     this.bank = 0;
-    if (impact > CONFIG.flight.heroLandingSpeed) {
+    this.onLand(impact);
+    if (impact > F.heroLandingSpeed) {
       this.onImpact(impact * 0.8);
       this.onHit(preVel, impact * 0.6);
-      this.setState('landing');
+      if (Math.hypot(preVel.x, preVel.z) > F.slideSpeed) this.touchDown('slide', 0.62);
+      else if (impact > F.fistSpeed) this.touchDown('fist', F.heroLandingTime);
+      else this.touchDown('crouch', 0.42);
     } else {
       this.setState('grounded');
     }
+  }
+
+  private touchDown(style: Player['landStyle'], time: number) {
+    this.landStyle = style;
+    this.landTime = time;
+    this.setState('landing');
   }
 
   private stepLanding(dt: number, input: Controls, wish: THREE.Vector3) {
@@ -800,15 +834,25 @@ export class Player {
       this.setState('grounded'); // run straight out of the crouch
       return;
     }
-    this.vel.x *= Math.max(0, 1 - dt * 10);
-    this.vel.z *= Math.max(0, 1 - dt * 10);
+    // (sliding, the boots grip little by little)
+    const grip = this.landStyle === 'slide' ? 2 + 5 * (this.stateTime / this.landTime) : 10;
+    this.vel.x *= Math.max(0, 1 - dt * grip);
+    this.vel.z *= Math.max(0, 1 - dt * grip);
+    this.grind(Math.hypot(this.vel.x, this.vel.z));
     this.vel.y -= CONFIG.gravity * dt;
     this.pos.addScaledVector(this.vel, dt);
     this.world.resolveCapsule(this.pos, this.vel, P.radius, P.height, this.contacts);
     if (!this.contacts.ground) {
       // (if what he came down on gives way, he drops the last bit still in his crouch)
       if (this.world.floorY(this.pos.x, this.pos.z, P.radius, this.pos.y, P.vaultHeight) === null) this.setState('airborne');
-    } else if (this.stateTime > CONFIG.flight.heroLandingTime) this.setState('grounded');
+    } else if (this.stateTime > this.landTime) this.setState('grounded');
+  }
+
+  /** Metal soles over asphalt, at this speed: sparks and noise. */
+  private grind(speed: number) {
+    if (speed < 5) return;
+    this.scrape = Math.max(this.scrape, Math.min(0.55, speed / 30));
+    this.scrapeNormal.set(0, 1, 0);
   }
 
   // ---------------------------------------------------------------- repulsors
@@ -1015,6 +1059,7 @@ export class Player {
     const wl = wish.length();
     const rolling = this.state === 'rolling';
 
+    if (wl > 0.1 && hs <= speed + 0.5 && !rolling) this.skid = Math.max(0, this.skid - dt * 3);
     if (hs > speed + 0.5 && (wl > 0.1 || rolling)) {
       // carrying more speed than you can run: keep it, fading gradually, steer gently
       const friction = rolling ? F.rollFriction : P.momentumFriction;
@@ -1028,7 +1073,12 @@ export class Player {
     const dvx = wish.x * speed - this.vel.x;
     const dvz = wish.z * speed - this.vel.z;
     const dl = Math.hypot(dvx, dvz);
-    const maxDv = P.groundAccel * dt;
+    // stopping or turning back at a run: the boots lose their grip and he skids
+    const against = wl < 0.1 || (this.vel.x * wish.x + this.vel.z * wish.z) / (hs * wl || 1) < -0.2;
+    const skids = !rolling && against && hs > P.skidSpeed;
+    this.skid = THREE.MathUtils.clamp(this.skid + (skids ? dt * 9 : hs > 3 && against ? 0 : -dt * 7), 0, 1);
+    if (skids) this.grind(hs);
+    const maxDv = (skids ? P.skidDecel : P.groundAccel) * dt;
     const k = dl > maxDv ? maxDv / dl : 1;
     this.vel.x += dvx * k;
     this.vel.z += dvz * k;
@@ -1051,6 +1101,7 @@ export class Player {
     const impact = Math.max(0, -preVel.y);
     const hs = Math.hypot(preVel.x, preVel.z);
 
+    this.onLand(impact);
     if (F.ragdollOnImpact && impact >= F.ragdollSpeed) {
       this.startRagdoll(preVel, dt);
       return true;
@@ -1065,9 +1116,7 @@ export class Player {
         this.vel.x = _tmp.x * out;
         this.vel.z = _tmp.z * out;
         this.setState('rolling');
-      } else {
-        this.setState('landing');
-      }
+      } else this.touchDown('fist', CONFIG.flight.heroLandingTime);
       return false;
     }
     this.setState('grounded');
@@ -1081,11 +1130,19 @@ export class Player {
       return;
     }
     this.vel.add(push);
+    if (this.powered && !this.rush) {
+      // off balance: the thrusters point the wrong way for a moment
+      const k = Math.min(1, push.length() / CONFIG.flight.shakePush);
+      this.shaken = Math.max(this.shaken, k);
+      if (this.state === 'flight' && k > 0.1) rotateToward(this.flightDir, _tmp.copy(push).normalize(), 0.3 * k);
+    }
     if (this.state === 'grounded' && push.y > 2) {
       this.pos.y += 0.05;
       this.setState('airborne');
     }
-    if (out) this.startRagdoll(this.vel, 1 / CONFIG.physicsHz, false);
+    if (!out) return;
+    this.startRagdoll(this.vel, 1 / CONFIG.physicsHz, false);
+    this.ragdoll.tumble(_tmp.crossVectors(UP, push).multiplyScalar(0.3).clampLength(0, 7));
   }
 
   // ---------------------------------------------------------------- ragdoll
