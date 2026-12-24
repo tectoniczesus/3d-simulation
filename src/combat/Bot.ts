@@ -5,7 +5,7 @@ import type { View } from '../player/Player';
 import { makeRayHit, type World } from '../world/Collision';
 import { BEAM, CANNON, REPULSOR, SHOCK } from './Arms';
 import { chest, turnToward, type Fighter } from './Fighter';
-import type { Rockets } from './Rockets';
+import { DART, HEAVY, HOMING, SWARM, type Rockets } from './Rockets';
 
 /**
  * How good the drones are. CONFIG.bots.level picks a row (1 = first).
@@ -344,6 +344,10 @@ export class Bot implements Controls {
     }
     if (on && w.locked && w.target === foe && this.rocketTime <= 0 && dist > 35 && this.rockets.after(foe).length < 4) {
       this.rocketTime = L.rockets * (0.7 + Math.random() * 0.6);
+      // mostly the ordinary ones
+      const r = Math.random();
+      w.kind = r < 0.55 ? HOMING : r < 0.77 ? SWARM : r < 0.93 ? DART : HEAVY;
+      if (!w.ready) w.kind = HOMING;
       w.fire();
     }
   }

@@ -120,7 +120,7 @@ if (part('rockets')) {
   a.fight.onDestroyed = () => (killed = true);
   const hp = d.health;
   for (let i = 0; i < 4 / dt; i++) a.step(i * dt < 0.5 ? target : target.clone().add(new THREE.Vector3(80, 40, 0)));
-  check('a salvo leaves the launchers and hits', fired === CONFIG.rockets.salvo && d.health < hp * 0.6, `${fired} rockets, health ${hp} -> ${d.health.toFixed(0)}`);
+  check('a salvo leaves the launchers and hits', fired === CONFIG.rockets.kinds.homing.tubes && d.health < hp * 0.6, `${fired} rockets, health ${hp} -> ${d.health.toFixed(0)}`);
   check('the blasts tear armor off', d.visual.suit.plateOn.some((on) => !on));
   // empty the racks, then see them refill
   for (let k = 0; k < 6; k++) {
@@ -143,6 +143,90 @@ if (part('rockets')) {
   w.raycast = () => true;
   for (let i = 0; i < 3 / dt; i++) a.step(target);
   check('no lock through a building', a.fight.hero.weapons.target === null);
+}
+
+// ---------------------------------------------------------------- the kinds of rocket
+if (part('kinds')) {
+  const you = new THREE.Vector3(0, 80, 0);
+  /** one press of a kind at drones held still (or moved by `move`), everyone looked at the first */
+  const press = (kind: number, spots: THREE.Vector3[], opt: { flares?: boolean; vel?: THREE.Vector3; secs?: number } = {}) => {
+    const a = arena(empty(), spots.length);
+    a.player.launch(you.clone(), new THREE.Vector3(0, 0, -10));
+    a.player.step = () => {};
+    a.player.vel.set(0, 0, 0);
+    const ds = spots.map((at, i) => still(a, i, at));
+    if (opt.vel) {
+      ds[0].player.step = () => {
+        ds[0].player.pos.addScaledVector(opt.vel!, dt);
+        ds[0].player.vel.copy(opt.vel!);
+      };
+    }
+    const w = a.fight.hero.weapons;
+    for (let i = 0; i < 4 / dt && !(w.locked && w.target === ds[0]); i++) a.step(ds[0].player.pos);
+    for (let i = 0; i < kind; i++) {
+      a.keys.pressed.add('KeyZ');
+      a.step(ds[0].player.pos);
+    }
+    const before = w.loaded;
+    let out = 0;
+    let blasts = 0;
+    let bomblets = 0;
+    let first = -1;
+    a.fight.onLaunch = () => out++;
+    a.fight.onBlast = () => blasts++;
+    a.fight.rockets.onOpen = () => (bomblets = a.fight.rockets.live.filter((r) => r.kind === 5).length);
+    a.keys.pressed.add('KeyQ');
+    let used = 0;
+    const secs = opt.secs ?? 6;
+    for (let i = 0; i < secs / dt; i++) {
+      a.step(ds[0].player.pos);
+      used = Math.max(used, before - w.loaded);
+      if (opt.flares && out && i % 30 === 0) a.fight.flares.drop(ds[0], ds[0].player.pos);
+      if (first < 0 && ds[0].health < CONFIG.bots.health) first = i * dt;
+    }
+    return { a, w, out, used, blasts, bomblets, first, lost: ds.map((d) => Math.round(CONFIG.bots.health - Math.max(0, d.health))) };
+  };
+  const far = new THREE.Vector3(0, 85, -150);
+  const homing = press(0, [far]);
+  const swarm = press(1, [far, new THREE.Vector3(45, 85, -150)]);
+  const heavy = press(2, [far, new THREE.Vector3(9, 85, -152)]);
+  const dart = press(3, [far]);
+  // (bomblets fall where they fall: the middle of several)
+  const many = Array.from({ length: 8 }, () => press(4, [far, new THREE.Vector3(10, 86, -152), new THREE.Vector3(-10, 84, -148)], { secs: 4 }));
+  const cluster = many[0];
+  const mean = [0, 1, 2].map((i) => Math.round(many.reduce((s, c) => s + c.lost[i], 0) / many.length));
+  const say = (k: typeof homing) => `${k.out} out of ${k.used} tubes, ${k.lost.join(' and ')} health lost, there after ${k.first.toFixed(1)} s`;
+  check('homing rockets do what they always did', homing.out === 2 && homing.used === 2 && homing.lost[0] > 40, say(homing));
+  check('a swarm shares itself out between two drones', swarm.out === 8 && swarm.used === 2 && swarm.lost[0] > 12 && swarm.lost[1] > 12, say(swarm));
+  check('one heavy rocket destroys a drone, and hurts the one beside it', heavy.out === 1 && heavy.used === 3 && heavy.lost[0] === 100 && heavy.lost[1] > 30 && heavy.first > homing.first, say(heavy));
+  check('a dart is there in no time', dart.out === 1 && dart.used === 1 && dart.lost[0] > 30 && dart.first < homing.first * 0.6, say(dart));
+  check('a cluster rocket opens and its bomblets go off all around', cluster.out === 1 && cluster.used === 2 && cluster.bomblets === CONFIG.rockets.bomblets && mean[0] > 60 && mean[1] + mean[2] > 16 && many.every((c) => c.lost[1] + c.lost[2] > 0), `${cluster.bomblets} bomblets; health lost by the one aimed at and two 10 m beside it: ${mean.join(', ')} (${many.map((c) => c.lost.join('/')).join(' ')})`);
+
+  let hits = 0;
+  for (let i = 0; i < 6; i++) if (press(3, [far.clone()], { vel: new THREE.Vector3(i % 2 ? 50 : -50, 0, 0), flares: true, secs: 2 }).lost[0] > 0) hits++;
+  check('a dart leads its target, and flares do not fool it', hits >= 5, `${hits} of 6 crossing at 50 m/s, with flares`);
+
+  // not enough in the tubes for a heavy one
+  const w = heavy.w;
+  w.kind = 2;
+  w.tubes.fill(false);
+  w.tubes[0] = w.tubes[1] = true;
+  check('a heavy rocket needs three tubes', !w.ready && !w.fire() && w.loaded === 2);
+
+  // the drones have them too
+  CONFIG.bots.level = 5;
+  const a = arena(empty(), 4, new THREE.Vector3(0, 90, 0));
+  const kinds = new Set<number>();
+  a.fight.onLaunch = (_at, _d, by) => !by.hero && kinds.add(by.weapons.firing);
+  a.player.launch(new THREE.Vector3(0, 90, 0), new THREE.Vector3(0, 0, -20));
+  let nan = 0;
+  for (let i = 0; i < 100 / dt; i++) {
+    if (!a.player.powered && i % 60 === 0) a.keys.pressed.add('Space');
+    a.step(new THREE.Vector3(Math.sin(i * 0.002) * 200, 95, Math.cos(i * 0.002) * 200));
+    for (const r of a.fight.rockets.live) if (!Number.isFinite(r.pos.x + r.vel.y + r.dir.z)) nan++;
+  }
+  check('drones fire different kinds as well', kinds.size >= 3 && nan === 0, `kinds ${[...kinds].sort().join(', ')}`);
+  CONFIG.bots.level = 3;
 }
 
 // ---------------------------------------------------------------- 3. flares

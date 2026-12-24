@@ -37,7 +37,7 @@ import { BEAM_MINE, THEIRS } from './combat/Arms';
 import { Moves } from './combat/Moves';
 import { BILL, prepareNext, SIGNAL, TANK } from './physics/models';
 import { Shards, Streaks } from './fx/Shards';
-import { ARMS, BEAM, CANNON, Combat, level, REPULSOR, SHOCK } from './combat/Combat';
+import { ARMS, BEAM, CANNON, Combat, level, REPULSOR, ROCKETS, SHOCK, SPECS } from './combat/Combat';
 
 const app = document.getElementById('app')!;
 installPainterlyShaders(); // the DESIGN.md look: before anything renders
@@ -460,38 +460,53 @@ fight.onShot = (shot, by) => {
   shotHits(shot);
 };
 fight.onLaunch = (at, dir, by) => {
-  audio.rocketLaunch(at.distanceTo(camera.position));
-  // the back-blast
-  dust.emit(at, _v.copy(dir).multiplyScalar(-7).addScaledVector(by.player.vel, 0.6), 7, 3, 0.4, 0.9);
-  fireballs?.muzzle(at, dir, 0.4, by.player.vel);
-  if (by.hero) cam.shake(9);
+  const size = SPECS[by.weapons.firing].size;
+  audio.rocketLaunch(at.distanceTo(camera.position), size);
+  // the back-blast (eight small ones together must not hide the street)
+  const small = Math.min(1, size * size * size);
+  dust.emit(at, _v.copy(dir).multiplyScalar(-7).addScaledVector(by.player.vel, 0.6), Math.round(7 * small), 3, 0.4, 0.9);
+  fireballs?.muzzle(at, dir, 0.4 * small, by.player.vel);
+  if (by.hero) cam.shake(9 * size);
 };
-fight.rockets.onIgnite = (r) => fireballs?.muzzle(r.pos, _d.copy(r.dir).negate(), 0.8);
+fight.rockets.onIgnite = (r) => fireballs?.muzzle(r.pos, _d.copy(r.dir).negate(), 0.8 * Math.min(1, SPECS[r.kind].size ** 3));
 fight.onFlares = (at) => audio.flares(at.distanceTo(camera.position));
 fight.hero.weapons.onLock = () => audio.lockTone();
-fight.onBlast = (at, n, _by, box) => {
+fight.onRocket = (kind) => {
+  audio.pick();
+  hud.flash(`${ROCKETS[kind][0] + ROCKETS[kind].slice(1).toLowerCase()} rockets`);
+};
+fight.rockets.onOpen = (at) => {
+  const d = at.distanceTo(camera.position);
+  audio.flares(d);
+  flashes.trigger(at, 0.35);
+  fireballs?.blast(at, _d.set(0, 1, 0), 0.15);
+  streaks.emit(at, _v.set(0, 2, 0), 26, 22, 0.15, 0.5);
+};
+fight.onBlast = (at, n, _by, box, power) => {
   const d = at.distanceTo(camera.position);
   reaches(d, () => {
-    audio.rocketBlast(d);
-    cam.shake(46 / (1 + d / 22));
+    audio.rocketBlast(d, power);
+    cam.shake((46 * power) / (1 + d / 22));
   });
-  wave(at, 1);
-  flashes.trigger(at, 1);
-  fireballs?.blast(_center.copy(at).addScaledVector(n, 0.5), n, 1);
-  shockwaves.trigger(at, n, 15, 0.45);
-  streaks.emit(at, _v.copy(n).multiplyScalar(9).setY(6), 90, 27, 0.25, 1.0);
-  for (let i = 0; i < 9; i++) smoke.emit(at, _v.copy(n).multiplyScalar(3).setY(4), 1, 7, 1.4, 2.8);
+  wave(at, power);
+  flashes.trigger(at, Math.min(1.6, power));
+  const big = Math.sqrt(power);
+  fireballs?.blast(_center.copy(at).addScaledVector(n, 0.5), n, power);
+  // (a swarm's rings would only get in each other's way)
+  if (power > 0.5) shockwaves.trigger(at, n, 15 * power, 0.45 * big);
+  streaks.emit(at, _v.copy(n).multiplyScalar(9).setY(6), Math.round(90 * power), 27 * big, 0.25, 1.0);
+  for (let i = 0; i < Math.round(9 * power); i++) smoke.emit(at, _v.copy(n).multiplyScalar(3).setY(4), 1, 7 * big, 1.4, 2.8 * big);
   if (box === -9 || box === -3) return; // in the air
   _p.copy(at).addScaledVector(n, 1.5);
-  wreckage.blast(at, _p, 1);
+  wreckage.blast(at, _p, power);
   if (!metalAt(box)) {
-    craters.place(at, n, 6.5);
-    debris.burst(at, n, 18, 17);
-    dust.emit(at, _v.copy(n).multiplyScalar(4), 22, 9, 1.0, 2.4);
+    craters.place(at, n, 6.5 * big);
+    debris.burst(at, n, Math.round(18 * power), 17 * big);
+    dust.emit(at, _v.copy(n).multiplyScalar(4), Math.round(22 * power), 9, 1.0, 2.4 * big);
   }
   // windows close by
-  if (Math.abs(n.y) < 0.5) glass.blast(_p, 11, _d.copy(n).negate(), 4);
-  people.scare(at, 55, 7);
+  if (Math.abs(n.y) < 0.5) glass.blast(_p, 11 * power, _d.copy(n).negate(), 4 * big);
+  people.scare(at, 55 * big, 7 * power);
 };
 fight.onHurt = (force) => cam.shake(force < 0.2 ? 3 + force * 25 : 20 + force * 40);
 fight.onPick = (kind) => {

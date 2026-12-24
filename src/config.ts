@@ -175,9 +175,7 @@ export const CONFIG = {
   rockets: {
     rack: 6, // tubes: three on each shoulder
     reloadTime: 3, // seconds to make one new rocket
-    salvo: 2, // rockets per press, one from each shoulder
     salvoGap: 0.12,
-    cooldown: 0.8,
     deployTime: 0.22, // the launchers swing up this fast
     lockRange: 260,
     lockCone: 0.32, // rad off the crosshair within which a target is picked up...
@@ -186,10 +184,7 @@ export const CONFIG = {
     loseTime: 1.0, // out of sight this long: lock lost
     eject: 16, // m/s out of the tube, before the motor lights
     ignite: 0.14,
-    accel: 150,
-    speed: 131, // just faster than you flat out (~126), so you see them fly beside you
     settle: 14, // m/s^2: faster than that when fired, it slows down to it
-    turnRate: 1.3, // rad/s: turn harder than this and it misses
     wander: 0.065, // guidance error: metres off per m/s the target flies at...
     maxWander: 4.5, // ...up to this
     // between buildings the seeker takes a wall for its target:
@@ -198,10 +193,29 @@ export const CONFIG = {
     losesSight: 0.15, // hidden behind something this long (s): it has lost you
     life: 7.5,
     fuse: 2.0, // goes off this close to its target (m)
-    blastRadius: 8.5,
-    push: 26, // m/s next to the blast
     knockOut: 0.8, // blasts this strong knock you out cold...
     knockRest: 9, // ...but not again for this long (s)
+    /**
+     * The kinds (Z changes): tubes used per press, rockets out of each, m/s, how hard it turns
+     * (rad/s), damage of a direct hit, blast radius (m) and push (m/s), how strong the blast
+     * looks and breaks things, how big it is, seconds until the next press.
+     */
+    kinds: {
+      // just faster than you flat out (~126), so you see them fly beside you; turn harder and it misses
+      homing: { tubes: 2, each: 1, speed: 131, accel: 150, turn: 1.3, wander: 1, damage: 45, radius: 8.5, push: 26, power: 1, size: 1, rest: 0.8 },
+      // small ones, shared out among whoever is in front of you
+      swarm: { tubes: 2, each: 4, speed: 122, accel: 170, turn: 2.1, wander: 1.4, damage: 12, radius: 4.5, push: 8, power: 0.4, size: 0.6, rest: 0.9 },
+      // one, out of three tubes: slow and clumsy, but stay away from where it lands
+      heavy: { tubes: 3, each: 1, speed: 92, accel: 70, turn: 0.8, wander: 0.5, damage: 130, radius: 20, push: 44, power: 2, size: 2.2, rest: 1.6 },
+      // straight ahead of where they are going, too quick for flares
+      dart: { tubes: 1, each: 1, speed: 420, accel: 3000, turn: 0, wander: 0, damage: 50, radius: 3.5, push: 16, power: 0.55, size: 0.85, rest: 0.45 },
+      // opens up on the way and scatters bomblets
+      cluster: { tubes: 2, each: 1, speed: 115, accel: 130, turn: 1.1, wander: 0.6, damage: 30, radius: 7, push: 18, power: 0.8, size: 1.4, rest: 1.2 },
+      bomblet: { tubes: 0, each: 1, speed: 0, accel: 0, turn: 0, wander: 0, damage: 26, radius: 8, push: 14, power: 0.5, size: 0.55, rest: 0 },
+    },
+    opensAt: 34, // a cluster rocket opens this far from its target (m)...
+    bomblets: 10,
+    scatter: 20, // ...and throws them apart this fast (m/s)
   },
   // hand weapons besides the repulsor, picked with 1-4 or the mouse wheel (see combat/Arms.ts)
   arms: {

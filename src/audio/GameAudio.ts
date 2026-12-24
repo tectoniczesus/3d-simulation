@@ -299,25 +299,28 @@ export class GameAudio {
   }
 
   /** A rocket kicked out of its tube, then the motor tearing off. */
-  rocketLaunch(distance: number) {
-    const att = 1 / (1 + distance / 40);
-    this.burst('lowpass', 900, 200, 0.12, 0.5 * att, 0.002);
-    this.tone('triangle', 240, 90, 0.12, 0.3 * att);
+  /** size: 1 = ordinary; small ones are higher and shorter, a big one is a deep roar */
+  rocketLaunch(distance: number, size = 1) {
+    const att = Math.min(1.5, size) / (1 + distance / 40);
+    const low = 1 / Math.sqrt(size);
+    this.burst('lowpass', 900 * low, 200 * low, 0.12, 0.5 * att, 0.002);
+    this.tone('triangle', 240 * low, 90 * low, 0.12, 0.3 * att);
     setTimeout(() => {
-      this.burst('bandpass', 700, 2600, 0.9, 0.55 * att, 0.03);
-      this.burst('lowpass', 500, 120, 0.8, 0.5 * att, 0.02);
+      this.burst('bandpass', 700 * low, 2600 * low, 0.9 * size, 0.55 * att, 0.03);
+      this.burst('lowpass', 500 * low, 120 * low, 0.8 * size, 0.5 * att, 0.02);
     }, 130);
   }
 
   /** A rocket going off: a crack, a deep thump and a long rumble. */
-  rocketBlast(distance: number) {
-    const att = 1 / (1 + distance / 55);
+  rocketBlast(distance: number, power = 1) {
+    const att = Math.min(1.5, Math.sqrt(power)) / (1 + distance / 55);
+    const low = 1 / Math.sqrt(power);
     // far off, the air has swallowed the crack and the rumble is left
     const crisp = Math.exp(-distance / 130);
     this.burst('highpass', 3500, 900, 0.12, 0.45 * att * crisp, 0.001);
-    this.burst('lowpass', 300 + 1900 * crisp, 60, 1.5 - 0.6 * crisp, 1.0 * att, 0.003 + 0.05 * (1 - crisp));
-    this.tone('sine', 78, 24, 0.7, 0.9 * att);
-    setTimeout(() => this.burst('lowpass', 260, 50, 1.6, 0.4 * att, 0.05), 90);
+    this.burst('lowpass', (300 + 1900 * crisp) * low, 60, (1.5 - 0.6 * crisp) * Math.sqrt(power), 1.0 * att, 0.003 + 0.05 * (1 - crisp));
+    this.tone('sine', 78 * low, 24, 0.7 * Math.sqrt(power), 0.9 * att);
+    if (power > 0.6) setTimeout(() => this.burst('lowpass', 260, 50, 1.6 * Math.sqrt(power), 0.4 * att, 0.05), 90);
   }
 
   /** Flares popping out one after another, and their fizz. */

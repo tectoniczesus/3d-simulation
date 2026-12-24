@@ -11,11 +11,12 @@ import { Arms, BEAM, CANNON, Guns, REPULSOR } from './Arms';
 import { Bot } from './Bot';
 import { chest, rayMeets, type Fighter } from './Fighter';
 import { Flares } from './Flares';
-import { Rockets } from './Rockets';
+import { Rockets, ROCKETS, SPECS } from './Rockets';
 import { Weapons } from './Weapons';
 
 export { level, LEVELS } from './Bot';
 export type { Fighter } from './Fighter';
+export { ROCKETS, SPECS } from './Rockets';
 export { ARMS, BEAM, CANNON, REPULSOR, SHOCK } from './Arms';
 
 /** the drones' own paint: dark, with hot eyes, so you can tell them from yourself */
@@ -77,7 +78,9 @@ export class Combat {
   active = true;
   private readonly trail: Fireballs | null;
 
-  onBlast: (at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number) => void = () => {};
+  onBlast: (at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number, power: number) => void = () => {};
+  /** you changed to another kind of rocket */
+  onRocket: (kind: number) => void = () => {};
   /** you took up another weapon */
   onPick: (kind: number) => void = () => {};
   /** a cannon round or beam hits something */
@@ -118,7 +121,7 @@ export class Combat {
       if (victim) this.struck(kind, by, at, dir, victim);
     };
     this.guns.onShock = (at, by) => this.shock(at.clone(), by);
-    this.rockets.onBlast = (at, n, owner, _hitWho, box) => this.explode(at.clone(), n.clone(), owner, box);
+    this.rockets.onBlast = (at, n, owner, _hitWho, box, kind) => this.explode(at.clone(), n.clone(), owner, box, kind);
     this.hero = this.enlist({ ...hero, name: 'YOU', hero: true, health: B.health, alive: true, knockRest: 0, size: 1 });
     for (let i = 0; i < count; i++) this.build(scene, i);
   }
@@ -288,9 +291,14 @@ export class Combat {
     const up = this.hero.player.state !== 'ragdoll';
     if (up && input.wasPressed('KeyQ')) {
       said.fired = this.hero.weapons.fire();
-      said.empty = !said.fired && !this.hero.weapons.loaded;
+      said.empty = !said.fired && !this.hero.weapons.ready;
     }
     if (up && input.wasPressed('KeyE')) this.hero.weapons.drop();
+    if (input.wasPressed('KeyZ')) {
+      const w = this.hero.weapons;
+      w.kind = (w.kind + 1) % ROCKETS.length;
+      this.onRocket(w.kind);
+    }
     const arms = this.hero.arms;
     for (let i = 0; i < 4; i++) if (input.wasPressed(`Digit${i + 1}`)) this.pick(i);
     if (input.wasPressed('WheelDown')) this.pick((arms.kind + 1) % 4);
@@ -428,30 +436,34 @@ export class Combat {
   }
 
   /** A rocket goes off. */
-  private explode(at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number) {
-    this.onBlast(at, normal, owner, box);
+  private explode(at: THREE.Vector3, normal: THREE.Vector3, owner: Fighter, box: number, kind: number) {
+    const S = SPECS[kind];
+    // how it compares to an ordinary rocket: what it does to armor and to someone's balance
+    const hard = THREE.MathUtils.clamp(S.damage / B.rocketDamage, 0.2, 1.4);
+    this.onBlast(at, normal, owner, box, S.power);
     for (const f of this.fighters) {
       chest(f, _c);
-      f.visual.suit.shove(at, R.blastRadius, 16);
+      f.visual.suit.shove(at, S.radius, 16 * S.power);
       const d = _c.distanceTo(at);
-      if (d > R.blastRadius || (!f.alive && this.parked(f as Drone))) continue;
-      const near = 1 - d / R.blastRadius;
+      if (d > S.radius || (!f.alive && this.parked(f as Drone))) continue;
+      const near = 1 - d / S.radius;
       const dir = _d.subVectors(_c, at).normalize().clone();
-      const push = _a.copy(dir).multiplyScalar(R.push * near);
-      push.y += 5 * near;
+      const push = _a.copy(dir).multiplyScalar(S.push * near);
+      push.y += 5 * near * Math.min(1, hard);
       if (!f.alive) {
         f.player.blow(push, false);
         continue;
       }
       // direct hits go off a body's length away
       const force = Math.min(1, near * 1.3) * (f === owner ? 0.5 : 1);
-      const out = force > R.knockOut && f.knockRest <= 0;
+      const felt = force * hard;
+      const out = felt > R.knockOut && f.knockRest <= 0;
       if (out) f.knockRest = R.knockRest;
-      f.damage.strike(_b.copy(_c).addScaledVector(dir, -0.45), dir, (f.hero ? B.fury : 0.85) * force, 0.5 + force * 1.1, f.player.vel);
-      f.visual.flinch(dir, 0.3 + force * 0.9);
+      f.damage.strike(_b.copy(_c).addScaledVector(dir, -0.45), dir, (f.hero ? B.fury : 0.85) * felt, 0.5 + Math.min(1.2, felt) * 1.1, f.player.vel);
+      f.visual.flinch(dir, 0.15 + Math.min(1.2, felt) * 1.05);
       f.player.blow(push, out);
-      if (f.hero) this.hurtYou(force, at);
-      else this.hurt(f as Drone, B.rocketDamage * force * (owner.hero ? 1 : B.feud), at, dir, owner);
+      if (f.hero) this.hurtYou(Math.min(1, felt), at);
+      else this.hurt(f as Drone, S.damage * force * (owner.hero ? 1 : B.feud), at, dir, owner);
     }
   }
 

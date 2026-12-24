@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ARMS, type Combat, type Fighter } from '../combat/Combat';
+import { ARMS, ROCKETS, SPECS, type Combat, type Fighter } from '../combat/Combat';
 import { CONFIG } from '../config';
 import type { View } from '../player/Player';
 
@@ -287,15 +287,23 @@ export class CombatHud {
       this.text(name, px - 88, y - 12, 15);
       this.text(key, px + 88, y - 11, 15, ICE, 0.95, 'right');
     };
-    plate(x - 110, 'ROCKETS', 'Q');
+    plate(x - 110, ROCKETS[w.kind], 'Q');
+    this.text('Z', x - 146 + 20, y - 11, 13, ICE, 0.8);
+    this.text('TYPE', x - 114, y - 11, 11, INK, 0.7);
     const n = w.tubes.length;
     const loaded = w.loaded;
+    // the ones the next press will use
+    const next = w.ready ? Math.min(loaded, SPECS[w.kind].tubes) : 0;
     for (let i = 0; i < n; i++) {
       const px = x - 198 + i * 27 + 8;
       const full = i < loaded;
       this.path([px, y - 2, px + 7, y + 6, px + 7, y + 22, px - 7, y + 22, px - 7, y + 6], true);
-      c.fillStyle = full ? `rgba(${w.locked ? RED : INK},0.95)` : `rgba(${INK},0.18)`;
+      c.fillStyle = full ? `rgba(${w.locked ? RED : INK},${w.ready ? (i >= loaded - next ? 1 : 0.6) : 0.4})` : `rgba(${INK},0.18)`;
       c.fill();
+      if (full && i >= loaded - next) {
+        c.fillStyle = `rgba(${ICE},0.95)`;
+        c.fillRect(px - 7, y + 25, 14, 3);
+      }
       if (i === loaded) {
         // the next one being made
         c.fillStyle = `rgba(${AMBER},0.9)`;

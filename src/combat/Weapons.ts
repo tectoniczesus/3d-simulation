@@ -4,7 +4,7 @@ import type { View } from '../player/Player';
 import { makeRayHit, type World } from '../world/Collision';
 import { chest, type Fighter } from './Fighter';
 import type { Flares } from './Flares';
-import type { Rockets } from './Rockets';
+import { HEAVY, HOMING, CLUSTER, SPECS, SWARM, type Rockets } from './Rockets';
 
 const R = CONFIG.rockets;
 const F = CONFIG.flares;
@@ -27,7 +27,13 @@ export class Weapons {
   lock = 0;
   private lost = 0;
   private look = Math.random() * 0.1;
-  private salvo: { wait: number; side: number }[] = [];
+  /** which rockets come next (see ROCKETS) */
+  kind = HOMING;
+  /** takes: how many tubes this one empties */
+  private salvo: { wait: number; side: number; kind: number; takes: number }[] = [];
+  private lastTube = 0;
+  /** everyone it could go for (for sharing out a swarm) */
+  private seen: Fighter[] = [];
   private wait = 0;
   private flareWait = 0;
   private nextSide = 1;
@@ -49,6 +55,10 @@ export class Weapons {
   get loaded() {
     return this.tubes.filter(Boolean).length;
   }
+  /** enough in the tubes for one press */
+  get ready() {
+    return this.loaded >= (this.kind === HEAVY || this.kind === CLUSTER ? SPECS[this.kind].tubes : 1);
+  }
   get locked() {
     return this.target !== null && this.lock >= 1;
   }
@@ -58,18 +68,26 @@ export class Weapons {
     this.charges = F.charges;
     this.reload = this.recharge = this.lock = 0;
     this.target = null;
+    this.kind = HOMING;
     this.salvo.length = 0;
   }
 
   /** Fires a salvo: at the locked target, or straight at what you aim at. False: nothing to fire. */
   fire(): boolean {
-    if (this.wait > 0 || this.salvo.length || !this.loaded) return false;
-    const n = Math.min(R.salvo, this.loaded);
-    for (let i = 0; i < n; i++) {
-      this.salvo.push({ wait: i * R.salvoGap, side: this.nextSide });
-      this.nextSide = -this.nextSide;
+    if (this.wait > 0 || this.salvo.length || !this.ready) return false;
+    const kind = this.kind;
+    const S = SPECS[kind];
+    // (a heavy or a cluster rocket is put together from several tubes)
+    const one = kind === HEAVY || kind === CLUSTER;
+    const n = one ? 1 : Math.min(S.tubes, this.loaded);
+    for (let j = 0; j < S.each; j++) {
+      for (let i = 0; i < n; i++) {
+        this.salvo.push({ wait: (j * n + i) * (S.each > 1 ? 0.06 : R.salvoGap), side: this.nextSide, kind, takes: j ? 0 : one ? S.tubes : 1 });
+        this.nextSide = -this.nextSide;
+      }
+      if (n % 2 && S.each > 1) this.nextSide = -this.nextSide;
     }
-    this.wait = R.cooldown;
+    this.wait = S.rest;
     this.armed = 1.6;
     return true;
   }
@@ -113,6 +131,7 @@ export class Weapons {
     if (this.look <= 0) {
       this.look += 0.1;
       if (up) this.seek(0.1, view, fighters);
+      this.seen = fighters;
     }
 
     // the launchers come up when there is something to shoot at
@@ -124,28 +143,50 @@ export class Weapons {
 
     if (this.salvo.length && visual.launcherOut > 0.9) {
       for (const s of this.salvo) s.wait -= dt;
-      while (this.salvo.length && this.salvo[0].wait <= 0) this.launch(this.salvo.shift()!.side, view);
+      while (this.salvo.length && this.salvo[0].wait <= 0) this.launch(this.salvo.shift()!, view);
     }
   }
 
-  private launch(side: number, view: View) {
+  private shared = 0;
+  /** the kind that is leaving the tubes */
+  firing = HOMING;
+  private launch({ side, kind, takes }: { side: number; kind: number; takes: number }, view: View) {
     const me = this.me();
     const first = side < 0 ? 0 : 3;
-    let i = [0, 1, 2].map((k) => first + k).find((k) => this.tubes[k]);
-    if (i === undefined) i = this.tubes.indexOf(true);
+    // (the rest of a tube's swarm comes out of any on that side)
+    let i = takes ? -1 : first + (this.lastTube++ % 3);
+    for (let n = 0; n < takes; n++) {
+      let k = [0, 1, 2].map((q) => first + q).find((q) => this.tubes[q]);
+      if (k === undefined) k = this.tubes.indexOf(true);
+      if (k < 0) break;
+      this.tubes[k] = false;
+      if (i < 0) i = k;
+    }
     if (i < 0) return;
-    this.tubes[i] = false;
     const real = i < 3 ? -1 : 1;
     me.visual.tube(real, i % 3, _at, _d);
     let target: Fighter | THREE.Vector3 | null = this.locked ? this.target : null;
+    if (target && kind === SWARM && me.hero && this.shared++ % 2) target = this.another(view) ?? target;
     if (!target) {
       // unguided: at whatever is under the crosshair
       const far = this.world.shoot(view.position, view.forward, 500, _hit) ? _hit.dist : 500;
       target = view.position.clone().addScaledVector(view.forward, far);
     }
-    this.rockets.launch(me, _at, _d, target, Math.random() * Math.PI * 2);
+    this.rockets.launch(me, _at, _d, target, Math.random() * Math.PI * 2, kind);
+    this.firing = kind;
     this.onLaunch(_at, _d);
     me.visual.launched(real);
+  }
+
+  /** Someone else in front of you, in turn (half a swarm goes for the others). */
+  private another(view: View): Fighter | null {
+    const me = this.me();
+    const near = this.seen.filter((f) => {
+      if (!f.alive || f === me || f === this.target) return false;
+      const d = chest(f, _c).sub(view.position).length();
+      return d < R.lockRange && _c.angleTo(view.forward) < 0.6 && !this.world.raycast(view.position, _c.divideScalar(d), d - 1, _hit);
+    });
+    return near.length ? near[(this.shared >> 1) % near.length] : null;
   }
 
   /** Auto-lock: picks whoever is nearest the crosshair and in plain sight, and holds on. */
